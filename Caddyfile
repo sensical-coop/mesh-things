@@ -1,5 +1,16 @@
 # The readings role owns /readings/*; the registry role serves everything else.
 {$CADDY_SITE_ADDRESS::80} {
+	# Both API roles answer through here, so neither compresses on its own. The
+	# schema's OpenAPI content types are not in Caddy's default list.
+	encode zstd gzip {
+		match {
+			header Content-Type application/json*
+			header Content-Type application/vnd.oai.openapi*
+			header Content-Type application/javascript*
+			header Content-Type text/*
+		}
+	}
+
 	handle / {
 		header Content-Type application/json
 		respond `{
