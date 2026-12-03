@@ -93,7 +93,6 @@ from .serializers import (
     DeviceUpdateSerializer,
     GatewayBrokerSerializer,
     OwnerDevicesSerializer,
-    OwnerProfileSerializer,
     MeasurementTypeCreateSerializer,
     MeasurementTypeReadSerializer,
     MeasurementTypeUpdateSerializer,
@@ -604,17 +603,17 @@ class CsrfCookieView(APIView):
 
 
 class OwnerLoginView(APIView):
-    """Sign in with email and password, returning the owner profile and a session cookie.
+    """Sign in with email and password, returning the owner's record and a session cookie.
 
     An owner whose email is not verified yet is signed in too, with `is_active`
-    false in the profile, and can only reach its own account until it verifies.
+    false in the record, and can only reach its own account until it verifies.
     Attempts are limited per email and source address; once the limit is
     reached even the correct password is refused with `429` for about a minute.
     """
 
     permission_classes = [AllowAny]
 
-    @extend_schema(request=OwnerLoginSerializer, responses=OwnerProfileSerializer)
+    @extend_schema(request=OwnerLoginSerializer, responses=OwnerReadSerializer)
     def post(self, request):
         serializer = OwnerLoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -624,9 +623,7 @@ class OwnerLoginView(APIView):
             raise AuthenticationFailed("Invalid email or password")
 
         auth_login(request, owner)
-        data = OwnerReadSerializer(owner).data
-        data["devices"] = _devices_for_owner(owner)
-        return Response(data)
+        return Response(OwnerReadSerializer(owner).data)
 
 
 class OwnerLogoutView(APIView):
@@ -837,12 +834,10 @@ class OwnerDetailView(APIView):
 class OwnerMeView(APIView):
     permission_classes = [IsAuthenticated]
 
-    @extend_schema(responses=OwnerProfileSerializer)
+    @extend_schema(responses=OwnerReadSerializer)
     def get(self, request):
-        """Return the authenticated owner's own record, including their devices."""
-        data = OwnerReadSerializer(request.user).data
-        data["devices"] = _devices_for_owner(request.user)
-        return Response(data)
+        """Return the authenticated owner's own record."""
+        return Response(OwnerReadSerializer(request.user).data)
 
     @extend_schema(request=OwnerUpdateSerializer, responses=OwnerReadSerializer)
     def put(self, request):
@@ -966,7 +961,7 @@ def _devices_for_owner(owner: Owner) -> list[dict]:
     ).data
 
 
-class OwnerDeviceIdsView(APIView):
+class OwnerDevicesView(APIView):
     """List the devices the authenticated owner may access."""
 
     permission_classes = [IsVerifiedOwner]

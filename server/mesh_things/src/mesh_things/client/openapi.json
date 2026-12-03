@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.8.2"
+    "version": "0.9.0"
   },
   "paths": {
     "/algorithms": {
@@ -2294,7 +2294,7 @@
     "/owners/login": {
       "post": {
         "operationId": "owners_login_create",
-        "description": "Sign in with email and password, returning the owner profile and a session cookie.\n\nAn owner whose email is not verified yet is signed in too, with `is_active`\nfalse in the profile, and can only reach its own account until it verifies.\nAttempts are limited per email and source address; once the limit is\nreached even the correct password is refused with `429` for about a minute.",
+        "description": "Sign in with email and password, returning the owner's record and a session cookie.\n\nAn owner whose email is not verified yet is signed in too, with `is_active`\nfalse in the record, and can only reach its own account until it verifies.\nAttempts are limited per email and source address; once the limit is\nreached even the correct password is refused with `429` for about a minute.",
         "tags": [
           "owners"
         ],
@@ -2332,7 +2332,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OwnerProfile"
+                  "$ref": "#/components/schemas/OwnerRead"
                 }
               }
             },
@@ -2368,7 +2368,7 @@
     "/owners/me": {
       "get": {
         "operationId": "owners_me_retrieve",
-        "description": "Return the authenticated owner's own record, including their devices.",
+        "description": "Return the authenticated owner's own record.",
         "tags": [
           "owners"
         ],
@@ -2385,7 +2385,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OwnerProfile"
+                  "$ref": "#/components/schemas/OwnerRead"
                 }
               }
             },
@@ -8407,123 +8407,6 @@
         "required": [
           "email",
           "password"
-        ]
-      },
-      "OwnerProfile": {
-        "type": "object",
-        "description": "An owner's own record together with the devices they may access.",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "readOnly": true
-          },
-          "name": {
-            "type": "string",
-            "readOnly": true
-          },
-          "email": {
-            "type": "string",
-            "format": "email",
-            "readOnly": true
-          },
-          "is_superuser": {
-            "type": "boolean",
-            "readOnly": true,
-            "title": "Superuser status",
-            "description": "Designates that this user has all permissions without explicitly assigning them."
-          },
-          "is_staff": {
-            "type": "boolean",
-            "readOnly": true
-          },
-          "role": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/RoleEnum"
-              }
-            ],
-            "readOnly": true
-          },
-          "is_active": {
-            "type": "boolean",
-            "readOnly": true
-          },
-          "email_verified_at": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true,
-            "nullable": true
-          },
-          "email_verification_sent_at": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true,
-            "nullable": true
-          },
-          "last_login": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true,
-            "nullable": true
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true
-          },
-          "alarm_email_cooldown_seconds": {
-            "type": "integer",
-            "readOnly": true,
-            "nullable": true
-          },
-          "status_alerts_enabled": {
-            "type": "boolean",
-            "readOnly": true
-          },
-          "source_rate_alerts_enabled": {
-            "type": "boolean",
-            "readOnly": true
-          },
-          "terms_accepted_version": {
-            "type": "string",
-            "nullable": true,
-            "description": "Version of the account terms last accepted. Null if never accepted. They never lapse.",
-            "readOnly": true
-          },
-          "terms_accepted_at": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true,
-            "description": "When the account terms were last accepted. Null if never accepted.",
-            "readOnly": true
-          },
-          "devices": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DeviceRead"
-            },
-            "readOnly": true
-          }
-        },
-        "required": [
-          "alarm_email_cooldown_seconds",
-          "created_at",
-          "devices",
-          "email",
-          "email_verification_sent_at",
-          "email_verified_at",
-          "id",
-          "is_active",
-          "is_staff",
-          "is_superuser",
-          "last_login",
-          "name",
-          "role",
-          "source_rate_alerts_enabled",
-          "status_alerts_enabled",
-          "terms_accepted_at",
-          "terms_accepted_version"
         ]
       },
       "OwnerPublic": {
