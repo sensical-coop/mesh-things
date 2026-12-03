@@ -268,16 +268,18 @@ class MeshDeviceCountTests(MeshVisibilityTestCase):
 
         self.assertEqual(self.counts(listed), (2, 1))
 
-    def test_the_list_counts_every_mesh_in_one_query(self):
+    def test_the_list_makes_no_query_per_mesh(self):
+        with CaptureQueriesContext(connection) as captured:
+            self.client.get("/meshes", **self.auth_headers(self.owner))
+        one_mesh = len(captured)
         other = self.create_mesh(self.owner, channel_id="other")
         self.create_node(self.owner, other, device_id=3)
 
-        with CaptureQueriesContext(connection) as captured:
+        with self.assertNumQueries(one_mesh):
             listed = self.client.get("/meshes", **self.auth_headers(self.owner)).json()
-        device_queries = [q["sql"] for q in captured.captured_queries if '"devices"' in q["sql"]]
 
-        self.assertEqual(len(device_queries), 1)
         self.assertEqual({m["id"]: m["device_count"] for m in listed}, {self.mesh["id"]: 2, other["id"]: 1})
+        self.assertTrue(all(m["terms_accepted_version"] for m in listed))
 
     def test_a_new_mesh_starts_at_zero(self):
         created = self.create_mesh(self.owner, channel_id="fresh")
