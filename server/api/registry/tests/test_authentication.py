@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.test import override_settings
 from rest_framework.test import APIClient
 
 from registry.authentication import FAILED_AUTH_RATE_WINDOW_SECONDS, OwnerBearerAuthentication
@@ -69,3 +70,20 @@ class OwnerSessionAuthenticationTests(RegistryTestCase):
 
         self.assertEqual(without_token.status_code, 403)
         self.assertEqual(with_token.status_code, 200)
+
+    @override_settings(SESSION_COOKIE_NAME="staging_sessionid", CSRF_COOKIE_NAME="staging_csrftoken")
+    def test_renamed_cookies_sign_in_and_pass_the_csrf_check(self):
+        client = APIClient(enforce_csrf_checks=True)
+        client.post(
+            "/owners",
+            {**SIGNUP_TERMS, "name": "Uma", "email": "renamed-cookies@example.com", "password": self.DEFAULT_PASSWORD},
+            format="json",
+        )
+        client.get("/owners/csrf-cookie")
+
+        self.assertNotIn("sessionid", client.cookies)
+        self.assertNotIn("csrftoken", client.cookies)
+        resp = client.post(
+            "/owners/me/resend-verification", HTTP_X_CSRFTOKEN=client.cookies["staging_csrftoken"].value
+        )
+        self.assertEqual(resp.status_code, 200)
