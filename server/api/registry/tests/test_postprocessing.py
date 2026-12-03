@@ -1,7 +1,9 @@
 import uuid
+from datetime import timedelta
 from io import StringIO
 
 from django.core.management import call_command
+from django.utils import timezone
 
 from registry.models import (
     BlueprintVersion,
@@ -736,6 +738,14 @@ class ResyncCommandTests(PostprocessingTestCase):
         self.assertEqual(self.fake_publisher.publish_postprocessing_plans.call_args[0][0].id, uuid.UUID(self.node["uuid"]))
 
 
+def _iso(moment) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# Relative to today: a backfill with no stop runs up to now and must fit in MAX_BACKFILL_SPAN.
+BACKFILL_START = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=30)
+
+
 class BackfillTests(PostprocessingTestCase):
     def setUp(self):
         super().setUp()
@@ -747,7 +757,7 @@ class BackfillTests(PostprocessingTestCase):
 
     def request_backfill(self, expect=202, **fields):
         resp = self.client.post(
-            self.url, {"start": "2026-09-01T00:00:00Z", **fields}, format="json", **self.auth_headers(self.owner)
+            self.url, {"start": _iso(BACKFILL_START), **fields}, format="json", **self.auth_headers(self.owner)
         )
         self.assertEqual(resp.status_code, expect, resp.content)
         return resp.json()
@@ -758,7 +768,7 @@ class BackfillTests(PostprocessingTestCase):
         return resp.json()
 
     def test_request_is_queued_and_listed(self):
-        backfill = self.request_backfill(stop="2026-09-02T00:00:00Z")
+        backfill = self.request_backfill(stop=_iso(BACKFILL_START + timedelta(days=1)))
 
         self.assertEqual(backfill["status"], "pending")
         listed = self.client.get(self.url, **self.auth_headers(self.owner)).json()
@@ -775,7 +785,7 @@ class BackfillTests(PostprocessingTestCase):
 
         resp = self.client.post(
             f"/devices/{self.node['uuid']}/postprocessings/{attached['id']}/backfills",
-            {"start": "2026-09-01T00:00:00Z"},
+            {"start": _iso(BACKFILL_START)},
             format="json",
             **self.auth_headers(self.owner),
         )
@@ -784,11 +794,11 @@ class BackfillTests(PostprocessingTestCase):
         self.assertIn("needs a calibration", str(resp.json()))
 
     def test_range_must_be_ordered_and_bounded(self):
-        self.request_backfill(stop="2026-08-01T00:00:00Z", expect=400)
+        self.request_backfill(stop=_iso(BACKFILL_START - timedelta(days=31)), expect=400)
         self.request_backfill(start="2025-01-01T00:00:00Z", stop="2026-01-01T00:00:00Z", expect=400)
 
     def test_claim_hands_over_the_resolved_plan_once(self):
-        backfill = self.request_backfill(stop="2026-09-02T00:00:00Z")
+        backfill = self.request_backfill(stop=_iso(BACKFILL_START + timedelta(days=1)))
 
         claimed = self.claim(backfill)
 
@@ -825,8 +835,6 @@ class BackfillTests(PostprocessingTestCase):
         self.assertEqual(again.status_code, 409)
 
     def test_abandoned_run_can_be_claimed_again(self):
-        from django.utils import timezone
-
         from registry.models import PostprocessingBackfill
         from registry.postprocessing import BACKFILL_CLAIM_TIMEOUT
 
@@ -849,6 +857,6 @@ class BackfillTests(PostprocessingTestCase):
         other = self.create_owner(name="B", email="backfill-viewer@example.com")
         self.client.put(f"/meshes/{self.mesh['id']}", {"is_public": True}, format="json", **self.auth_headers(self.owner))
 
-        resp = self.client.post(self.url, {"start": "2026-09-01T00:00:00Z"}, format="json", **self.auth_headers(other))
+        resp = self.client.post(self.url, {"start": _iso(BACKFILL_START)}, format="json", **self.auth_headers(other))
 
         self.assertEqual(resp.status_code, 403)
