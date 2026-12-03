@@ -227,6 +227,8 @@ __marimo__/
 caddy/credentials/*
 # Placeholder credentials (committed to avoid non-auth'd deployment to boot.)
 !caddy/credentials/00-locked.txt
+# Extra Caddy sites for one host; the committed *.example files are templates.
+caddy/sites/*.caddy
 
 # Convention to avoid commiting local files
 *ignore.*

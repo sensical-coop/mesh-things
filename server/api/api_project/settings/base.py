@@ -218,6 +218,12 @@ if COOKIE_DOMAIN:
     SESSION_COOKIE_DOMAIN = COOKIE_DOMAIN
     CSRF_COOKIE_DOMAIN = COOKIE_DOMAIN
 
+# A staging API under production's cookie domain names its cookies apart, or a browser
+# signed in to both sends each API the other's. Readings reads registry's session cookie,
+# so both roles need the same names.
+SESSION_COOKIE_NAME = env_str(f"{ENV_PREFIX}__SESSION_COOKIE_NAME", "sessionid")
+CSRF_COOKIE_NAME = env_str(f"{ENV_PREFIX}__CSRF_COOKIE_NAME", "csrftoken")
+
 # Prefix under PUBLIC_FRONTEND_URL of the frontend's authenticated pages (meshes, devices, ...).
 FRONTEND_CONSOLE_PATH = env_str("REGISTRY__FRONTEND_CONSOLE_PATH", "/console")
 # Frontend paths a verification link may send the owner back to, such as the onboarding flow.

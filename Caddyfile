@@ -67,3 +67,6 @@
 {$CADDY_S3_ADDRESS::8185} {
 	reverse_proxy minio:9000
 }
+
+# Other sites on this host, one file each in caddy/sites/ (see compose/edge.yml).
+import /etc/caddy/sites/*.caddy
