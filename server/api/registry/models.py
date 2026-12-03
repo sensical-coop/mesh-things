@@ -145,6 +145,19 @@ def visible_meshes_for(user):
     return Mesh.objects.filter(is_public=True)
 
 
+def with_device_counts(meshes, viewer_id=None, viewer_is_superuser=False):
+    """Annotate each mesh with `device_count` and `archived_device_count`.
+
+    `device_count` follows the device listing: rejected registrations count only
+    for the mesh's owner and superusers.
+    """
+    visible = None if viewer_is_superuser else models.Q(devices__is_allowed=True) | models.Q(owner_id=viewer_id)
+    return meshes.annotate(
+        device_count=models.Count("devices", filter=visible, distinct=True),
+        archived_device_count=models.Count("devices", filter=models.Q(devices__archive_enabled=True), distinct=True),
+    )
+
+
 def can_view_mesh(user, mesh) -> bool:
     """Whether the caller may read the mesh; anonymous callers read public meshes only."""
     return mesh.is_public or (user.is_authenticated and user.can_view_mesh(mesh))

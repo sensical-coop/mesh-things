@@ -313,7 +313,8 @@ class Meshes:
         """Return one mesh.
 
         A public mesh is readable without credentials. The pre-shared key, the
-        source and the terms status are included only for the mesh's owner.
+        source, the terms status and the count of archived devices are included
+        only for the mesh's owner.
         """
 
     def links_list(self, mesh_id: str, *, node_id: int | str | None = None, since: Literal['24h', '30d', '7d'] | None = None) -> Any:
@@ -336,8 +337,9 @@ class Meshes:
         """List the meshes the caller may read, or every mesh for a superuser.
 
         Alongside their own, this includes public meshes. Without credentials,
-        only public meshes are listed. The pre-shared key, the source and the
-        terms status are included only for meshes the caller owns.
+        only public meshes are listed. The pre-shared key, the source, the
+        terms status and the count of archived devices are included only for
+        meshes the caller owns.
 
         Args:
             owned: Restrict to meshes the caller owns. Defaults to false.
@@ -1487,7 +1489,8 @@ class AsyncMeshes:
         """Return one mesh.
 
         A public mesh is readable without credentials. The pre-shared key, the
-        source and the terms status are included only for the mesh's owner.
+        source, the terms status and the count of archived devices are included
+        only for the mesh's owner.
         """
 
     async def links_list(self, mesh_id: str, *, node_id: int | str | None = None, since: Literal['24h', '30d', '7d'] | None = None) -> Any:
@@ -1510,8 +1513,9 @@ class AsyncMeshes:
         """List the meshes the caller may read, or every mesh for a superuser.
 
         Alongside their own, this includes public meshes. Without credentials,
-        only public meshes are listed. The pre-shared key, the source and the
-        terms status are included only for meshes the caller owns.
+        only public meshes are listed. The pre-shared key, the source, the
+        terms status and the count of archived devices are included only for
+        meshes the caller owns.
 
         Args:
             owned: Restrict to meshes the caller owns. Defaults to false.

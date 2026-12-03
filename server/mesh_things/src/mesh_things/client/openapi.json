@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.8.2"
+    "version": "0.9.1"
   },
   "paths": {
     "/algorithms": {
@@ -1376,7 +1376,7 @@
     "/meshes": {
       "get": {
         "operationId": "meshes_list",
-        "description": "List the meshes the caller may read, or every mesh for a superuser.\n\nAlongside their own, this includes public meshes. Without credentials,\nonly public meshes are listed. The pre-shared key, the source and the\nterms status are included only for meshes the caller owns.\n\nArgs:\n    owned: Restrict to meshes the caller owns. Defaults to false.\n    source_id: Restrict to meshes bridged from one source. Matches\n        only meshes the caller owns, or any mesh for a superuser.",
+        "description": "List the meshes the caller may read, or every mesh for a superuser.\n\nAlongside their own, this includes public meshes. Without credentials,\nonly public meshes are listed. The pre-shared key, the source, the\nterms status and the count of archived devices are included only for\nmeshes the caller owns.\n\nArgs:\n    owned: Restrict to meshes the caller owns. Defaults to false.\n    source_id: Restrict to meshes bridged from one source. Matches\n        only meshes the caller owns, or any mesh for a superuser.",
         "parameters": [
           {
             "in": "query",
@@ -1474,7 +1474,7 @@
     "/meshes/{mesh_id}": {
       "get": {
         "operationId": "meshes_retrieve",
-        "description": "Return one mesh.\n\nA public mesh is readable without credentials. The pre-shared key, the\nsource and the terms status are included only for the mesh's owner.",
+        "description": "Return one mesh.\n\nA public mesh is readable without credentials. The pre-shared key, the\nsource, the terms status and the count of archived devices are included\nonly for the mesh's owner.",
         "parameters": [
           {
             "in": "path",
@@ -7366,6 +7366,16 @@
             "nullable": true,
             "description": "Date the mesh's protocol version stops being offered, or null when none is set."
           },
+          "device_count": {
+            "type": "integer",
+            "readOnly": true,
+            "description": "Devices registered on the mesh. Rejected registrations count only for its owner."
+          },
+          "archived_device_count": {
+            "type": "integer",
+            "readOnly": true,
+            "description": "Devices on the mesh with archiving enabled."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -7380,6 +7390,7 @@
         "required": [
           "channel_id",
           "created_at",
+          "device_count",
           "id",
           "owner_id",
           "protocol_status",
@@ -7539,6 +7550,16 @@
             "nullable": true,
             "description": "Date the mesh's protocol version stops being offered, or null when none is set."
           },
+          "device_count": {
+            "type": "integer",
+            "readOnly": true,
+            "description": "Devices registered on the mesh. Rejected registrations count only for its owner."
+          },
+          "archived_device_count": {
+            "type": "integer",
+            "readOnly": true,
+            "description": "Devices on the mesh with archiving enabled."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -7551,8 +7572,10 @@
           }
         },
         "required": [
+          "archived_device_count",
           "channel_id",
           "created_at",
+          "device_count",
           "id",
           "owner_id",
           "paused_at",
