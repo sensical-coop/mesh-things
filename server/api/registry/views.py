@@ -78,6 +78,8 @@ from .models import (
     can_edit_mesh,
     can_view_mesh,
     visible_meshes_for,
+    with_device_counts,
+    with_mesh_terms,
 )
 from .permissions import IsOperator, IsSuperuser, IsVerifiedOwner, ReadOnlyOrVerifiedOwner
 from .serializers import (
@@ -1016,8 +1018,9 @@ class MeshListCreateView(APIView):
         """List the meshes the caller may read, or every mesh for a superuser.
 
         Alongside their own, this includes public meshes. Without credentials,
-        only public meshes are listed. The pre-shared key, the source and the
-        terms status are included only for meshes the caller owns.
+        only public meshes are listed. The pre-shared key, the source, the
+        terms status and the count of archived devices are included only for
+        meshes the caller owns.
 
         Args:
             owned: Restrict to meshes the caller owns. Defaults to false.
@@ -1036,7 +1039,9 @@ class MeshListCreateView(APIView):
             # The source is hidden from viewers, so the filter must not reveal it either.
             if not request.user.is_superuser:
                 qs = qs.filter(owner_id=request.user.id)
-        return Response(MeshSerializer(qs, many=True, context=_viewer_context(request)).data)
+        context = _viewer_context(request)
+        qs = with_mesh_terms(with_device_counts(qs, context["viewer_id"], context["viewer_is_superuser"]))
+        return Response(MeshSerializer(qs, many=True, context=context).data)
 
     @extend_schema(request=MeshCreateSerializer, responses={201: MeshSerializer})
     def post(self, request):
@@ -1110,7 +1115,8 @@ class MeshDetailView(APIView):
         """Return one mesh.
 
         A public mesh is readable without credentials. The pre-shared key, the
-        source and the terms status are included only for the mesh's owner.
+        source, the terms status and the count of archived devices are included
+        only for the mesh's owner.
         """
         mesh = _get_mesh_or_404(mesh_id)
         _require_mesh_visible(mesh, request.user)

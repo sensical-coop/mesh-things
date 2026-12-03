@@ -145,6 +145,28 @@ def visible_meshes_for(user):
     return Mesh.objects.filter(is_public=True)
 
 
+def with_device_counts(meshes, viewer_id=None, viewer_is_superuser=False):
+    """Annotate each mesh with `device_count` and `archived_device_count`.
+
+    `device_count` follows the device listing: rejected registrations count only
+    for the mesh's owner and superusers.
+    """
+    visible = None if viewer_is_superuser else models.Q(devices__is_allowed=True) | models.Q(owner_id=viewer_id)
+    return meshes.annotate(
+        device_count=models.Count("devices", filter=visible, distinct=True),
+        archived_device_count=models.Count("devices", filter=models.Q(devices__archive_enabled=True), distinct=True),
+    )
+
+
+MESH_TERMS_PREFETCH = "prefetched_mesh_terms"
+
+
+def with_mesh_terms(meshes):
+    """Prefetch each mesh's terms acceptances, newest first, for `current_terms_acceptance`."""
+    acceptances = TermsAcceptance.objects.filter(kind=TermsKind.MESH).order_by("-accepted_at")
+    return meshes.prefetch_related(models.Prefetch("terms_acceptances", queryset=acceptances, to_attr=MESH_TERMS_PREFETCH))
+
+
 def can_view_mesh(user, mesh) -> bool:
     """Whether the caller may read the mesh; anonymous callers read public meshes only."""
     return mesh.is_public or (user.is_authenticated and user.can_view_mesh(mesh))
@@ -370,6 +392,9 @@ class Mesh(models.Model):
 
     @property
     def current_terms_acceptance(self):
+        prefetched = getattr(self, MESH_TERMS_PREFETCH, None)
+        if prefetched is not None:
+            return prefetched[0] if prefetched else None
         return self.terms_acceptances.filter(kind="mesh").order_by("-accepted_at").first()
 
 

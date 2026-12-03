@@ -49,6 +49,7 @@ from .models import (
     TermsKind,
     TelemetryVariant,
     TelemetryVariantMeasurement,
+    with_device_counts,
 )
 
 
@@ -447,12 +448,17 @@ class _MeshTermsMixin(serializers.Serializer):
         return attrs
 
 
+_DEVICE_COUNT_HELP = "Devices registered on the mesh. Rejected registrations count only for its owner."
+_ARCHIVED_DEVICE_COUNT_HELP = "Devices on the mesh with archiving enabled."
+
+
 class MeshPublicSerializer(serializers.ModelSerializer):
     """A mesh as shown to anyone but its owner and superusers, without key material or account state."""
 
     owner_id = serializers.UUIDField(read_only=True)
     protocol_status = serializers.ChoiceField(choices=protocols.STATUSES, read_only=True, help_text=_PROTOCOL_STATUS_HELP)
     protocol_sunset = serializers.DateField(read_only=True, allow_null=True, help_text=_PROTOCOL_SUNSET_HELP)
+    device_count = serializers.IntegerField(read_only=True, help_text=_DEVICE_COUNT_HELP)
 
     class Meta:
         model = Mesh
@@ -465,6 +471,7 @@ class MeshPublicSerializer(serializers.ModelSerializer):
             "protocol",
             "protocol_status",
             "protocol_sunset",
+            "device_count",
             "created_at",
             "updated_at",
         ]
@@ -481,6 +488,8 @@ class MeshSerializer(_MeshTermsMixin, serializers.ModelSerializer):
     )
     protocol_status = serializers.ChoiceField(choices=protocols.STATUSES, read_only=True, help_text=_PROTOCOL_STATUS_HELP)
     protocol_sunset = serializers.DateField(read_only=True, allow_null=True, help_text=_PROTOCOL_SUNSET_HELP)
+    device_count = serializers.IntegerField(read_only=True, help_text=_DEVICE_COUNT_HELP)
+    archived_device_count = serializers.IntegerField(read_only=True, help_text=_ARCHIVED_DEVICE_COUNT_HELP)
 
     class Meta:
         model = Mesh
@@ -501,6 +510,8 @@ class MeshSerializer(_MeshTermsMixin, serializers.ModelSerializer):
             "protocol",
             "protocol_status",
             "protocol_sunset",
+            "device_count",
+            "archived_device_count",
             "created_at",
             "updated_at",
         ]
@@ -526,8 +537,13 @@ class MeshSerializer(_MeshTermsMixin, serializers.ModelSerializer):
 
     def to_representation(self, instance):
         viewer_id = self.context.get("viewer_id")
+        viewer_is_superuser = bool(self.context.get("viewer_is_superuser"))
+        if not hasattr(instance, "device_count"):
+            # Only list views annotate their queryset; a single mesh is counted here.
+            counted = with_device_counts(Mesh.objects.filter(pk=instance.pk), viewer_id, viewer_is_superuser).get()
+            instance.device_count, instance.archived_device_count = counted.device_count, counted.archived_device_count
         # The key is stored in plain text, so hiding it from superusers would protect nothing.
-        if (viewer_id is None or viewer_id != instance.owner_id) and not self.context.get("viewer_is_superuser"):
+        if (viewer_id is None or viewer_id != instance.owner_id) and not viewer_is_superuser:
             return MeshPublicSerializer(instance).data
         return super().to_representation(instance)
 
