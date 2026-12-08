@@ -379,9 +379,10 @@ class MeshStatsTests(SimpleTestCase):
 class NodeTrafficTests(MeshStatsTests):
     def test_filters_every_query_to_the_node(self):
         self.client._query_api.query.side_effect = [
-            [self._table({"portnum": "67", "_field": "packets", "_value": 5})],
+            [self._table({"portnum": "67", "_value": 4}), self._table({"portnum": "3", "_value": 1})],
+            [self._table({"portnum": "67", "_field": "packets", "_value": 4}, {"portnum": "3", "_field": "packets", "_value": 1})],
             [self._table({"node_id": "7", "_field": "packets", "_value": 5}, {"node_id": "7", "_field": "receptions", "_value": 9})],
-            [self._table({"_value": 5})],
+            [self._table({"node_id": "7", "_value": 5})],
         ]
 
         result = self.client.node_traffic(MESH_ID, 7, "2026-09-30T00:00:00Z", "6h")
@@ -389,6 +390,11 @@ class NodeTrafficTests(MeshStatsTests):
         queries = [c.args[0] for c in self.client._query_api.query.call_args_list]
         for flux in queries:
             self.assertIn('r.node_id == "7"', flux)
-        self.assertEqual(result["ports"], {"67": 5})
+        self.assertIn('group(columns: ["portnum"])', queries[0])
+        self.assertIn('aggregateWindow(every: 6h, fn: sum, createEmpty: false, timeSrc: "_start")', queries[0])
+        point = lambda value: [{"time": self.T0.isoformat(), "value": value}]  # noqa: E731
+        self.assertEqual(
+            result["ports"], {"67": {"packets": 4, "points": point(4)}, "3": {"packets": 1, "points": point(1)}}
+        )
         self.assertEqual(result["totals"], {"packets": 5, "receptions": 9})
-        self.assertEqual(result["points"], [{"time": self.T0.isoformat(), "value": 5}])
+        self.assertEqual(result["points"], point(5))

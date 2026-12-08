@@ -287,30 +287,39 @@ from(bucket: "{MESH_STATS_BUCKET}")
         """One node's packets by portnum and over time, from the hourly mesh stats.
 
         Returns:
-            {"ports": {portnum: packets}, "totals": {"packets", "receptions"}, "points": [packets per window]}
+            {"ports": {portnum: {"packets", "points": [packets per window]}},
+             "totals": {"packets", "receptions"}, "points": [packets per window]}
         """
         mesh_id = _validate_mesh_id(mesh_id)
         hourly_start = _validate_range_bound(hourly_start, "hourly_start")
         window = _validate_duration(window, "window")
         node = f'r.node_id == "{int(node_id)}"'
+        port_points = self._packet_series(mesh_id, MESH_NODE_PORTS, node, hourly_start, window, "portnum")
         ports = {
-            portnum: int(fields.get("packets", 0))
+            portnum: {"packets": int(fields.get("packets", 0)), "points": port_points.get(portnum, [])}
             for portnum, fields in self._sums(mesh_id, MESH_NODE_PORTS, hourly_start, "portnum", where=node).items()
         }
         totals = self._sums(mesh_id, MESH_NODE_TRAFFIC, hourly_start, "node_id", where=node).get(str(int(node_id)), {})
+        points = self._packet_series(mesh_id, MESH_NODE_TRAFFIC, node, hourly_start, window, "node_id")
+        return {"ports": ports, "totals": totals, "points": points.get(str(int(node_id)), [])}
+
+    def _packet_series(self, mesh_id: str, measurement: str, where: str, since: str, window: str, tag: str) -> dict:
+        """The `packets` field of a mesh stats measurement summed per window, for each value of `tag`."""
         flux = f'''
 from(bucket: "{MESH_STATS_BUCKET}")
-  |> range(start: {hourly_start})
-  |> filter(fn: (r) => r._measurement == "{MESH_NODE_TRAFFIC}" and r.mesh_id == "{mesh_id}" and {node}
+  |> range(start: {since})
+  |> filter(fn: (r) => r._measurement == "{measurement}" and r.mesh_id == "{mesh_id}" and {where}
        and r._field == "packets")
+  |> group(columns: ["{tag}"])
   |> aggregateWindow(every: {window}, fn: sum, createEmpty: false, timeSrc: "_start")
 '''
-        points = [
-            {"time": record.get_time().isoformat(), "value": int(record.get_value())}
-            for table in self._query_api.query(flux)
-            for record in table.records
-        ]
-        return {"ports": ports, "totals": totals, "points": points}
+        series: dict = {}
+        for table in self._query_api.query(flux):
+            for record in table.records:
+                series.setdefault(record.values.get(tag), []).append(
+                    {"time": record.get_time().isoformat(), "value": int(record.get_value())}
+                )
+        return series
 
     def _sums(self, mesh_id: str, measurement: str, since: str, *tags: str, where: str = "true") -> dict:
         """Each field of a mesh stats measurement summed per tag value (or tuple of values)."""

@@ -548,7 +548,11 @@ class NodeTrafficTests(ReadingsTestCase):
     def setUp(self):
         super().setUp()
         self.fake_client.node_traffic.return_value = {
-            "ports": {"67": 5, "unknown": 2, "3": 1},
+            "ports": {
+                "67": {"packets": 5, "points": [{"time": "2026-10-01T00:00:00+00:00", "value": 5}]},
+                "unknown": {"packets": 2, "points": [{"time": "2026-10-01T00:00:00+00:00", "value": 2}]},
+                "3": {"packets": 1, "points": [{"time": "2026-10-01T00:00:00+00:00", "value": 1}]},
+            },
             "totals": {"packets": 8, "receptions": 14},
             "points": [{"time": "2026-10-01T00:00:00+00:00", "value": 8}],
         }
@@ -565,6 +569,7 @@ class NodeTrafficTests(ReadingsTestCase):
             [(p["portnum"], p["name"], p["packets"]) for p in body["ports"]],
             [(67, "TELEMETRY_APP", 5), (None, "ENCRYPTED", 2), (3, "POSITION_APP", 1)],
         )
+        self.assertEqual(body["ports"][0]["points"], [{"time": "2026-10-01T00:00:00+00:00", "value": 5}])
 
     def test_public_meshes_only_without_credentials(self):
         self.assertEqual(self.client.get(self.node_url("traffic")).status_code, 404)

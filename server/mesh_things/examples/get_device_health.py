@@ -42,7 +42,9 @@ def main():
     traffic = api.readings.devices_traffic_get(args.device_uuid, range=args.range)
     print(f"\nTraffic over the last {traffic['range']}: {traffic['packets']} packet(s), heard {traffic['receptions']} time(s)")
     for port in traffic["ports"]:
-        print(f"  {port['name']:<28} {port['packets']} packet(s)")
+        busiest = max(port["points"], key=lambda point: point["value"], default=None)
+        peak = f", at most {busiest['value']} per {traffic['window']} ({busiest['time']})" if busiest else ""
+        print(f"  {port['name']:<28} {port['packets']} packet(s){peak}")
 
 
 if __name__ == "__main__":

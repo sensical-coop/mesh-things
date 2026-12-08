@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.8.2"
+    "version": "0.9.2"
   },
   "paths": {
     "/algorithms": {
@@ -4307,7 +4307,7 @@
     "/readings/meshes/{mesh_id}/nodes/{node_id}/traffic": {
       "get": {
         "operationId": "readings_meshes_nodes_traffic_retrieve",
-        "description": "Return how much a node transmitted over a fixed range, and of which kinds of packet.\n\nCounts every packet the mesh's gateways heard from the node, including ones\nthat could not be decrypted (`portnum` null). Kept per hour, so the range\nstarts at `hourly_start`, the whole hour on or before its start. A device on\na public mesh is readable without credentials.\n\nArgs:\n    range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.\n        Defaults to `24h`.",
+        "description": "Return how much a node transmitted over a fixed range, and of which kinds of packet.\n\nCounts every packet the mesh's gateways heard from the node, including ones\nthat could not be decrypted (`portnum` null). Kept per hour, so the range\nstarts at `hourly_start`, the whole hour on or before its start. Each kind\nof packet carries its own series per `window` alongside the total, so a\nchart can be stacked by kind. A device on a public mesh is readable without\ncredentials.\n\nArgs:\n    range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.\n        Defaults to `24h`.",
         "parameters": [
           {
             "in": "path",
@@ -8087,11 +8087,19 @@
           },
           "packets": {
             "type": "integer"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Point"
+            },
+            "description": "Packets of this kind sent per `window`."
           }
         },
         "required": [
           "name",
           "packets",
+          "points",
           "portnum"
         ]
       },
