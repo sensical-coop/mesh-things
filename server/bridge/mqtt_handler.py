@@ -19,7 +19,7 @@ from tools.env import get_bool_env
 
 
 def _instance_suffix() -> str:
-    """Separates a dev stack from prod on a shared broker; only the dev overlay sets it."""
+    """Separates a dev or staging stack from production on a shared broker."""
     return os.environ.get('MQTT_BRIDGE__INSTANCE_SUFFIX', '').strip()
 
 

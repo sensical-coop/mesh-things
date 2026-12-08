@@ -13,6 +13,7 @@ services:
       - ../Caddyfile:/etc/caddy/Caddyfile:ro
       # Basic-auth credentials for the admin UIs
       - ../caddy/credentials:/etc/caddy/credentials:ro
+      - ../caddy/sites:/etc/caddy/sites:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
