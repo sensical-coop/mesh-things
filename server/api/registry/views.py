@@ -1040,7 +1040,8 @@ class MeshListCreateView(APIView):
             if not request.user.is_superuser:
                 qs = qs.filter(owner_id=request.user.id)
         context = _viewer_context(request)
-        qs = with_mesh_terms(with_device_counts(qs, context["viewer_id"], context["viewer_is_superuser"]))
+        viewer = (context["viewer_id"], context["viewer_is_superuser"])
+        qs = with_mesh_terms(with_device_counts(qs, *viewer), *viewer)
         return Response(MeshSerializer(qs, many=True, context=context).data)
 
     @extend_schema(request=MeshCreateSerializer, responses={201: MeshSerializer})

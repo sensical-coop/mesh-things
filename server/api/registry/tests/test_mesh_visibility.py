@@ -2,6 +2,7 @@
 
 The rule under test throughout: reads widen, writes never do.
 """
+from datetime import timedelta
 from io import StringIO
 
 from django.core import mail
@@ -16,6 +17,7 @@ from registry.models import (
     Measurement,
     Mesh,
     Source,
+    TermsAcceptance,
     TelemetryVariant,
 )
 
@@ -280,6 +282,20 @@ class MeshDeviceCountTests(MeshVisibilityTestCase):
 
         self.assertEqual({m["id"]: m["device_count"] for m in listed}, {self.mesh["id"]: 2, other["id"]: 1})
         self.assertTrue(all(m["terms_accepted_version"] for m in listed))
+
+    def test_the_list_shows_the_newest_terms_acceptance(self):
+        accepted = TermsAcceptance.objects.get(mesh_id=self.mesh["id"])
+        renewed = TermsAcceptance.objects.get(pk=accepted.pk)
+        renewed.pk = None
+        renewed.terms_version = "renewed"
+        renewed.accepted_at = accepted.accepted_at + timedelta(days=1)
+        renewed.save()
+
+        [owned] = self.client.get("/meshes", **self.auth_headers(self.owner)).json()
+        [viewed] = self.as_outsider("get", "/meshes").json()
+
+        self.assertEqual(owned["terms_accepted_version"], "renewed")
+        self.assertNotIn("terms_accepted_version", viewed)
 
     def test_a_new_mesh_starts_at_zero(self):
         created = self.create_mesh(self.owner, channel_id="fresh")

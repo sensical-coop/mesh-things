@@ -161,10 +161,16 @@ def with_device_counts(meshes, viewer_id=None, viewer_is_superuser=False):
 MESH_TERMS_PREFETCH = "prefetched_mesh_terms"
 
 
-def with_mesh_terms(meshes):
-    """Prefetch each mesh's terms acceptances, newest first, for `current_terms_acceptance`."""
-    acceptances = TermsAcceptance.objects.filter(kind=TermsKind.MESH).order_by("-accepted_at")
-    return meshes.prefetch_related(models.Prefetch("terms_acceptances", queryset=acceptances, to_attr=MESH_TERMS_PREFETCH))
+def with_mesh_terms(meshes, viewer_id=None, viewer_is_superuser=False):
+    """Prefetch the newest terms acceptance of each mesh the viewer gets in full, for `current_terms_acceptance`.
+
+    Other meshes are shown without terms fields, so their acceptances are not loaded.
+    """
+    acceptances = TermsAcceptance.objects.filter(kind=TermsKind.MESH)
+    if not viewer_is_superuser:
+        acceptances = acceptances.filter(mesh__owner_id=viewer_id)
+    newest = acceptances.order_by("mesh_id", "-accepted_at").distinct("mesh_id")
+    return meshes.prefetch_related(models.Prefetch("terms_acceptances", queryset=newest, to_attr=MESH_TERMS_PREFETCH))
 
 
 def can_view_mesh(user, mesh) -> bool:
