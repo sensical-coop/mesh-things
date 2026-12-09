@@ -9,9 +9,11 @@ from mesh_things.influx_query import bound_to_datetime
 
 from common.alarm_counts import ALARM_COUNTS, ALARM_COUNTS_BUCKET, ALARMS_BUCKET, ALARMS_RETENTION_DAYS
 from common.mesh_stats import (
+    FLOAT_FIELDS,
     MESH_GATEWAY_PAIRS,
     MESH_GATEWAY_TRAFFIC,
     MESH_HOPS,
+    MESH_NODE_GATEWAYS,
     MESH_NODE_PORTS,
     MESH_NODE_TRAFFIC,
     MESH_RELAYS,
@@ -284,40 +286,70 @@ from(bucket: "{MESH_STATS_BUCKET}")
         }
 
     def node_traffic(self, mesh_id: str, node_id: int, hourly_start: str, window: str) -> dict:
-        """One node's packets by portnum and over time, from the hourly mesh stats.
+        """One node's packets by portnum and over time, and the gateways that heard it, from the hourly mesh stats.
 
         Returns:
             {"ports": {portnum: {"packets", "points": [packets per window]}},
-             "totals": {"packets", "receptions"}, "points": [packets per window]}
+             "totals": {"packets", "receptions"}, "points": [packets per window],
+             "gateways": {gateway_id: {"packets", "direct_packets", "snr_mean", "snr": [mean direct SNR per window]}}}
         """
         mesh_id = _validate_mesh_id(mesh_id)
         hourly_start = _validate_range_bound(hourly_start, "hourly_start")
         window = _validate_duration(window, "window")
         node = f'r.node_id == "{int(node_id)}"'
-        port_points = self._packet_series(mesh_id, MESH_NODE_PORTS, node, hourly_start, window, "portnum")
+        port_points = self._series(mesh_id, MESH_NODE_PORTS, node, hourly_start, window, "portnum", "packets")
         ports = {
-            portnum: {"packets": int(fields.get("packets", 0)), "points": port_points.get(portnum, [])}
+            portnum: {"packets": int(fields.get("packets", 0)), "points": port_points.get(portnum, {}).get("packets", [])}
             for portnum, fields in self._sums(mesh_id, MESH_NODE_PORTS, hourly_start, "portnum", where=node).items()
         }
         totals = self._sums(mesh_id, MESH_NODE_TRAFFIC, hourly_start, "node_id", where=node).get(str(int(node_id)), {})
-        points = self._packet_series(mesh_id, MESH_NODE_TRAFFIC, node, hourly_start, window, "node_id")
-        return {"ports": ports, "totals": totals, "points": points.get(str(int(node_id)), [])}
+        points = self._series(mesh_id, MESH_NODE_TRAFFIC, node, hourly_start, window, "node_id", "packets")
+        return {
+            "ports": ports,
+            "totals": totals,
+            "points": points.get(str(int(node_id)), {}).get("packets", []),
+            "gateways": self._node_gateways(mesh_id, node, hourly_start, window),
+        }
 
-    def _packet_series(self, mesh_id: str, measurement: str, where: str, since: str, window: str, tag: str) -> dict:
-        """The `packets` field of a mesh stats measurement summed per window, for each value of `tag`."""
+    def _node_gateways(self, mesh_id: str, node: str, hourly_start: str, window: str) -> dict:
+        """The gateways that heard a node over the air, with the mean SNR of their direct receptions."""
+        series = self._series(
+            mesh_id, MESH_NODE_GATEWAYS, node, hourly_start, window, "gateway_id", "direct_packets", "direct_snr_sum"
+        )
+        gateways = {}
+        for gateway_id, fields in self._sums(mesh_id, MESH_NODE_GATEWAYS, hourly_start, "gateway_id", where=node).items():
+            direct = int(fields.get("direct_packets", 0))
+            per_window = series.get(gateway_id, {})
+            snr_sums = {point["time"]: point["value"] for point in per_window.get("direct_snr_sum", [])}
+            gateways[gateway_id] = {
+                "packets": int(fields.get("packets", 0)),
+                "direct_packets": direct,
+                "snr_mean": fields.get("direct_snr_sum", 0) / direct if direct else None,
+                "snr": [
+                    {"time": point["time"], "value": snr_sums.get(point["time"], 0) / point["value"]}
+                    for point in per_window.get("direct_packets", [])
+                    if point["value"]
+                ],
+            }
+        return gateways
+
+    def _series(self, mesh_id: str, measurement: str, where: str, since: str, window: str, tag: str, *fields: str) -> dict:
+        """Fields of a mesh stats measurement summed per window, as {tag value: {field: [points]}}."""
+        wanted = " or ".join(f'r._field == "{field}"' for field in fields)
         flux = f'''
 from(bucket: "{MESH_STATS_BUCKET}")
   |> range(start: {since})
   |> filter(fn: (r) => r._measurement == "{measurement}" and r.mesh_id == "{mesh_id}" and {where}
-       and r._field == "packets")
-  |> group(columns: ["{tag}"])
+       and ({wanted}))
+  |> group(columns: ["{tag}", "_field"])
   |> aggregateWindow(every: {window}, fn: sum, createEmpty: false, timeSrc: "_start")
 '''
         series: dict = {}
         for table in self._query_api.query(flux):
             for record in table.records:
-                series.setdefault(record.values.get(tag), []).append(
-                    {"time": record.get_time().isoformat(), "value": int(record.get_value())}
+                value = record.get_value()
+                series.setdefault(record.values.get(tag), {}).setdefault(record.get_field(), []).append(
+                    {"time": record.get_time().isoformat(), "value": value if record.get_field() in FLOAT_FIELDS else int(value)}
                 )
         return series
 

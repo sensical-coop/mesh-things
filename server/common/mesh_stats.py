@@ -21,6 +21,10 @@ Measurements, all tagged with mesh_id:
     snr_diff_sum and rssi_diff_sum (a minus b).
   - mesh_relays, per hour, gateway_id and relay (the last byte of the node that relayed
     the packet to the gateway, as the firmware reports it): receptions.
+  - mesh_node_gateways, per hour, node_id and gateway_id (never the node itself): packets,
+    the node's packets the gateway heard over the air, each once; direct_packets, those it
+    heard with no hop at least once; and direct_snr_sum, the SNR of the first direct
+    reception of each. Receptions through MQTT and rejected nodes are left out.
 
 Direct links, a node heard by a gateway with no hop in between, are summed per
 hour too, and handed back by close() once their hour is over rather than stored
@@ -42,6 +46,7 @@ MESH_SIGNAL = "mesh_signal"
 MESH_NODE_PORTS = "mesh_node_ports"
 MESH_GATEWAY_PAIRS = "mesh_gateway_pairs"
 MESH_RELAYS = "mesh_relays"
+MESH_NODE_GATEWAYS = "mesh_node_gateways"
 # Not a measurement: direct links leave through close() for the registry.
 DIRECT_LINKS = "direct_links"
 
@@ -57,12 +62,13 @@ GRAINS = {
     MESH_NODE_PORTS: HOUR_MS,
     MESH_GATEWAY_PAIRS: HOUR_MS,
     MESH_RELAYS: HOUR_MS,
+    MESH_NODE_GATEWAYS: HOUR_MS,
     DIRECT_LINKS: HOUR_MS,
 }
 # Histogram steps: SNR in dB, RSSI in dBm.
 SIGNAL_STEPS = {"snr": 2.5, "rssi": 10}
 # Every other field is a count. InfluxDB fixes a field's type on its first write.
-FLOAT_FIELDS = frozenset({"rx_snr_sum", "rx_rssi_sum", "snr_diff_sum", "rssi_diff_sum"})
+FLOAT_FIELDS = frozenset({"rx_snr_sum", "rx_rssi_sum", "snr_diff_sum", "rssi_diff_sum", "direct_snr_sum"})
 # A packet relayed back to a gateway is still the same packet well within this.
 DEDUP_TTL_MS = 10 * MINUTE_MS
 
@@ -99,6 +105,8 @@ class MeshStatsAggregator:
         self._seen: dict[tuple, int] = {}
         # Packet key -> {gateway: (snr, rssi) or None}, for as long as the packet is in _seen.
         self._heard_by: dict[tuple, dict] = {}
+        # Packet key -> {gateway: whether it has been counted as direct}, over the air only.
+        self._radio_heard_by: dict[tuple, dict] = {}
         # (mesh_id, node_id, gateway_id, bucket_start) -> samples, snr_sum, first_seen, last_seen
         self._links: dict[tuple, dict] = {}
         self.watermark = 0
@@ -114,6 +122,7 @@ class MeshStatsAggregator:
         if first:
             self._seen[key] = at_ms + DEDUP_TTL_MS
             self._heard_by[key] = {}
+            self._radio_heard_by[key] = {}
         rejected = bool(event.get("rejected"))
         portnum = event.get("portnum")
         hops = hops_of(event)
@@ -191,6 +200,20 @@ class MeshStatsAggregator:
         relay = event.get("relay_node")
         if relay and gateway is not None and hops not in ("0", UNKNOWN) and not event.get("via_mqtt"):
             count(MESH_RELAYS, {"mesh_id": mesh_id, "gateway_id": str(gateway), "relay": str(relay)}, receptions=1)
+        if not rejected and not event.get("via_mqtt") and gateway not in (None, node):
+            # A packet relayed back to the gateway it already reached is the same packet.
+            radio = self._radio_heard_by.setdefault(key, {})
+            new_to_gateway = gateway not in radio
+            direct = heard and hops == "0" and not radio.get(gateway, False)
+            if new_to_gateway or direct:
+                radio[gateway] = radio.get(gateway, False) or direct
+                count(
+                    MESH_NODE_GATEWAYS,
+                    {"mesh_id": mesh_id, "node_id": str(node), "gateway_id": str(gateway)},
+                    packets=int(new_to_gateway),
+                    direct_packets=int(direct),
+                    direct_snr_sum=snr if direct else 0,
+                )
         if heard and hops == "0" and not rejected and not event.get("via_mqtt") and gateway not in (None, node):
             bucket = self._bucket(DIRECT_LINKS, at_ms)
             link = self._links.setdefault(
@@ -262,6 +285,7 @@ class MeshStatsAggregator:
         )
         self._seen = {key: expiry for key, expiry in self._seen.items() if expiry > watermark}
         self._heard_by = {key: heard for key, heard in self._heard_by.items() if key in self._seen}
+        self._radio_heard_by = {key: heard for key, heard in self._radio_heard_by.items() if key in self._seen}
         closed_links, open_until = [], self._closed_until[DIRECT_LINKS]
         for key in [key for key in self._links if key[3] < open_until]:
             mesh_id, node, gateway, _ = key

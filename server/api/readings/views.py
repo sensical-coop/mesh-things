@@ -514,6 +514,18 @@ def _node_traffic(mesh_id: str, node_id: int, range_: str, now: datetime) -> dic
         ),
         key=lambda p: -p["packets"],
     )
+    gateway_ids = [int(gateway_id) for gateway_id in raw["gateways"]]
+    # The response is cached for every caller, so only allowed gateways are named.
+    registered = dict(
+        Device.objects.filter(mesh_id=mesh_id, device_id__in=gateway_ids, is_allowed=True).values_list("device_id", "id")
+    )
+    gateways = sorted(
+        (
+            {"gateway_id": int(gateway_id), "gateway_uuid": registered.get(int(gateway_id)), **gateway}
+            for gateway_id, gateway in raw["gateways"].items()
+        ),
+        key=lambda g: -g["packets"],
+    )
     return {
         "mesh_id": mesh_id,
         "node_id": node_id,
@@ -524,6 +536,7 @@ def _node_traffic(mesh_id: str, node_id: int, range_: str, now: datetime) -> dic
         "receptions": int(raw["totals"].get("receptions", 0)),
         "ports": ports,
         "points": raw["points"],
+        "gateways": gateways,
     }
 
 
@@ -534,8 +547,15 @@ class NodeTrafficView(ReadingsAPIView):
     that could not be decrypted (`portnum` null). Kept per hour, so the range
     starts at `hourly_start`, the whole hour on or before its start. Each kind
     of packet carries its own series per `window` alongside the total, so a
-    chart can be stacked by kind. A device on a public mesh is readable without
-    credentials.
+    chart can be stacked by kind.
+
+    `gateways` lists the gateways that heard the node over the air, most
+    packets first: how many of its packets each heard, how many of those with
+    no hop in between, and the mean SNR of those direct receptions, overall
+    and per `window`. Receptions forwarded through MQTT are not counted. The
+    instance records the gateway figures from the day it started offering
+    them, so a range reaching further back shows them for part of it only. A
+    device on a public mesh is readable without credentials.
 
     Args:
         range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.

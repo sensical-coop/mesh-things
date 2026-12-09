@@ -902,8 +902,15 @@ class Readings:
         that could not be decrypted (`portnum` null). Kept per hour, so the range
         starts at `hourly_start`, the whole hour on or before its start. Each kind
         of packet carries its own series per `window` alongside the total, so a
-        chart can be stacked by kind. A device on a public mesh is readable without
-        credentials.
+        chart can be stacked by kind.
+
+        `gateways` lists the gateways that heard the node over the air, most
+        packets first: how many of its packets each heard, how many of those with
+        no hop in between, and the mean SNR of those direct receptions, overall
+        and per `window`. Receptions forwarded through MQTT are not counted. The
+        instance records the gateway figures from the day it started offering
+        them, so a range reaching further back shows them for part of it only. A
+        device on a public mesh is readable without credentials.
 
         Args:
             range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.
@@ -2078,8 +2085,15 @@ class AsyncReadings:
         that could not be decrypted (`portnum` null). Kept per hour, so the range
         starts at `hourly_start`, the whole hour on or before its start. Each kind
         of packet carries its own series per `window` alongside the total, so a
-        chart can be stacked by kind. A device on a public mesh is readable without
-        credentials.
+        chart can be stacked by kind.
+
+        `gateways` lists the gateways that heard the node over the air, most
+        packets first: how many of its packets each heard, how many of those with
+        no hop in between, and the mean SNR of those direct receptions, overall
+        and per `window`. Receptions forwarded through MQTT are not counted. The
+        instance records the gateway figures from the day it started offering
+        them, so a range reaching further back shows them for part of it only. A
+        device on a public mesh is readable without credentials.
 
         Args:
             range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.

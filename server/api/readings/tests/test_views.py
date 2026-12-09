@@ -555,7 +555,29 @@ class NodeTrafficTests(ReadingsTestCase):
             },
             "totals": {"packets": 8, "receptions": 14},
             "points": [{"time": "2026-10-01T00:00:00+00:00", "value": 8}],
+            "gateways": {
+                "300": {"packets": 2, "direct_packets": 0, "snr_mean": None, "snr": []},
+                "100": {
+                    "packets": 7,
+                    "direct_packets": 6,
+                    "snr_mean": 5.5,
+                    "snr": [{"time": "2026-10-01T00:00:00+00:00", "value": 5.5}],
+                },
+                "200": {"packets": 4, "direct_packets": 0, "snr_mean": None, "snr": []},
+            },
         }
+
+    def test_gateways_most_packets_first_named_when_allowed(self):
+        named = Device.objects.create(mesh=self.mesh, device_id=100, is_gateway=True)
+        Device.objects.create(mesh=self.mesh, device_id=200, is_gateway=True, is_allowed=False)
+
+        body = self.client.get(self.uuid_url("traffic"), **self.auth_headers()).json()
+
+        self.assertEqual(
+            [(g["gateway_id"], g["gateway_uuid"], g["packets"]) for g in body["gateways"]],
+            [(100, str(named.id), 7), (200, None, 4), (300, None, 2)],
+        )
+        self.assertEqual(body["gateways"][0]["snr"], [{"time": "2026-10-01T00:00:00+00:00", "value": 5.5}])
 
     def test_packets_by_port_busiest_first(self):
         resp = self.client.get(self.uuid_url("traffic"), {"range": "7d"}, **self.auth_headers())

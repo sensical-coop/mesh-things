@@ -202,3 +202,38 @@ def test_packet_types_are_counted_per_node_once_per_packet():
         (("mesh_id", "m1"), ("node_id", "7"), ("portnum", "67")): {"packets": 1},
         (("mesh_id", "m1"), ("node_id", "7"), ("portnum", "unknown")): {"packets": 1},
     }
+
+
+def _node_gateways(agg):
+    return {dict(tags)["gateway_id"]: fields for tags, fields in _rows(agg, "mesh_node_gateways").items()}
+
+
+def test_each_gateway_counts_a_nodes_packet_once_and_direct_if_heard_with_no_hop():
+    agg = MeshStatsAggregator()
+    agg.add(_event(gateway_id=100, rx_snr=6.0), T0)  # direct
+    agg.add(_event(gateway_id=100, hop_limit=2, rx_snr=1.0), T0 + 300)  # the same packet relayed back
+    agg.add(_event(gateway_id=200, hop_limit=2), T0 + 100)  # relayed only
+    agg.add(_event(packet_id=2, gateway_id=200, hop_limit=2), T0 + 1000)  # relayed first...
+    agg.add(_event(packet_id=2, gateway_id=200, rx_snr=4.0), T0 + 1200)  # ...then direct
+
+    assert _node_gateways(agg) == {
+        "100": {"packets": 1, "direct_packets": 1, "direct_snr_sum": 6.0},
+        "200": {"packets": 2, "direct_packets": 1, "direct_snr_sum": 4.0},
+    }
+
+
+def test_node_gateways_leave_out_mqtt_rejected_nodes_and_self_receptions():
+    agg = MeshStatsAggregator()
+    agg.add(_event(gateway_id=100, via_mqtt=True), T0)
+    agg.add(_event(packet_id=2, rejected=True), T0)
+    agg.add(_event(packet_id=3, gateway_id=7), T0)  # the node is its own gateway
+    agg.add(_event(packet_id=4, gateway_id=None), T0)
+
+    assert _node_gateways(agg) == {}
+
+
+def test_a_direct_reception_without_signal_counts_the_packet_but_not_as_direct():
+    agg = MeshStatsAggregator()
+    agg.add(_event(rx_snr=None, rx_rssi=None), T0)
+
+    assert _node_gateways(agg) == {"100": {"packets": 1, "direct_packets": 0, "direct_snr_sum": 0.0}}
