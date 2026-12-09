@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.8.2"
+    "version": "0.9.3"
   },
   "paths": {
     "/algorithms": {
@@ -1654,7 +1654,7 @@
     "/meshes/{mesh_id}/links": {
       "get": {
         "operationId": "meshes_links_list",
-        "description": "List the radio links heard on this mesh, longest first.\n\nA link is one node heard by another, as one source reports it:\n`traceroute` hops, `neighborinfo` reports, or `direct` receptions by a\ngateway with no hop in between. Each is directional, since the SNR is\nmeasured by the receiving node, so a pair heard both ways has two links.\nDirect links are added once an hour. Links not heard for 30 days are\ndeleted. A public mesh's links are readable without credentials.\n\nArgs:\n    since: Maximum time since a link was last heard, one of `24h`, `7d`\n        or `30d`. Defaults to `7d`.\n    node_id: Only links to or from this node.",
+        "description": "List the radio links heard on this mesh, longest first.\n\nA link is one node heard by another, as one source reports it:\n`traceroute` hops, `neighborinfo` reports, or `direct` receptions by a\ngateway with no hop in between. Each is directional, since the SNR is\nmeasured by the receiving node, so a pair heard both ways has two links.\nDirect links are added once an hour. Links not heard for 30 days are\ndeleted. Each end carries the registered device's name and position,\nso the links can be labelled and mapped without listing the mesh's\ndevices. A public mesh's links are readable without credentials.\n\nArgs:\n    since: Maximum time since a link was last heard, one of `24h`, `7d`\n        or `30d`. Defaults to `7d`.\n    node_id: Only links to or from this node.",
         "parameters": [
           {
             "in": "path",
@@ -9203,15 +9203,23 @@
             "type": "integer",
             "description": "The node that heard it and measured the SNR."
           },
-          "from_device_uuid": {
-            "type": "string",
-            "format": "uuid",
-            "nullable": true
+          "from_device": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RfLinkEnd"
+              }
+            ],
+            "nullable": true,
+            "description": "The device that transmitted. Null when the node is not registered on the mesh, or is a rejected registration and the caller is not the mesh's owner."
           },
-          "to_device_uuid": {
-            "type": "string",
-            "format": "uuid",
-            "nullable": true
+          "to_device": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RfLinkEnd"
+              }
+            ],
+            "nullable": true,
+            "description": "The device that heard it. Null when the node is not registered on the mesh, or is a rejected registration and the caller is not the mesh's owner."
           },
           "source": {
             "allOf": [
@@ -9252,15 +9260,55 @@
         "required": [
           "distance_km",
           "first_seen",
-          "from_device_uuid",
+          "from_device",
           "from_node",
           "last_seen",
           "last_snr",
           "samples",
           "snr_mean",
           "source",
-          "to_device_uuid",
+          "to_device",
           "to_node"
+        ]
+      },
+      "RfLinkEnd": {
+        "type": "object",
+        "description": "The registered device at one end of a link.",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "nullable": true
+          },
+          "label": {
+            "type": "string",
+            "nullable": true
+          },
+          "short_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "latitude": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "longitude": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          }
+        },
+        "required": [
+          "label",
+          "latitude",
+          "longitude",
+          "name",
+          "short_name",
+          "uuid"
         ]
       },
       "RfLinkSourceEnum": {

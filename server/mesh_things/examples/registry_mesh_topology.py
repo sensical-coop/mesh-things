@@ -23,13 +23,18 @@ def main() -> None:
     args = parser.parse_args()
     api = MeshThings(API_URL)
 
-    devices = api.meshes.devices_list(args.mesh_id)
-    names = {d["node_id"]: d["label"] or d["name"] or d["short_name"] for d in devices}
+    links = api.meshes.links_list(args.mesh_id, since=args.since, node_id=args.node_id)
+    # Each end carries its registered device, so naming the nodes needs no device listing.
+    names = {
+        link[node]: device["label"] or device["name"] or device["short_name"]
+        for link in links
+        for node, device in (("from_node", link["from_device"]), ("to_node", link["to_device"]))
+        if device
+    }
 
     def name(node: int) -> str:
         return names.get(node) or node_ids.to_hex(node)
 
-    links = api.meshes.links_list(args.mesh_id, since=args.since, node_id=args.node_id)
     print(f"Links heard in the last {args.since} (transmitter -> receiver):")
     for link in links:
         distance = "-" if link["distance_km"] is None else f"{link['distance_km']:.1f} km"
