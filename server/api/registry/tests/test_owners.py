@@ -250,23 +250,15 @@ class OwnerMeTests(RegistryTestCase):
         self.assertEqual(resp.json()["id"], owner["id"])
         self.assertNotIn("api_key", resp.json())
 
-    def test_get_own_owner_profile_includes_devices(self):
-        """mesh_id is included alongside device_id since device_id alone isn't
-        globally unique"""
+    def test_get_own_owner_profile_leaves_devices_out(self):
         owner = self.create_owner(name="Alice", email="alice-device-ids@example.com")
         mesh = self.create_mesh(owner)
-        self.create_gateway(owner, mesh, device_id=7, label="office gateway")
+        self.create_gateway(owner, mesh, device_id=7)
 
         resp = self.client.get("/owners/me", **self.auth_headers(owner))
 
         self.assertEqual(resp.status_code, 200)
-        devices = resp.json()["devices"]
-        self.assertEqual(len(devices), 1)
-        self.assertEqual(devices[0]["mesh_id"], mesh["id"])
-        self.assertEqual(devices[0]["node_id"], 7)
-        self.assertEqual(devices[0]["label"], "office gateway")
-        self.assertEqual(devices[0]["is_gateway"], True)
-        self.assertEqual(devices[0]["admin_keys_b64"], [])  # the caller owns this device
+        self.assertNotIn("devices", resp.json())
 
     def test_get_own_owner_requires_auth(self):
         resp = self.client.get("/owners/me")
