@@ -1376,7 +1376,7 @@
     "/meshes": {
       "get": {
         "operationId": "meshes_list",
-        "description": "List the meshes the caller may read, or every mesh for a superuser.\n\nAlongside their own, this includes public meshes. Without credentials,\nonly public meshes are listed. The pre-shared key, the source, the\nterms status and the count of archived devices are included only for\nmeshes the caller owns.\n\nArgs:\n    owned: Restrict to meshes the caller owns. Defaults to false.\n    source_id: Restrict to meshes bridged from one source. Matches\n        only meshes the caller owns, or any mesh for a superuser.",
+        "description": "List the meshes the caller may read, or every mesh for a superuser.\n\nAlongside their own, this includes public meshes. Without credentials,\nonly public meshes are listed. The pre-shared key, the source, the\nterms status and the count of archived devices are included only for\nmeshes the caller owns, or every mesh for a superuser.\n\nArgs:\n    owned: Restrict to meshes the caller owns. Defaults to false.\n    source_id: Restrict to meshes bridged from one source. Matches\n        only meshes the caller owns, or any mesh for a superuser.",
         "parameters": [
           {
             "in": "query",
@@ -1474,7 +1474,7 @@
     "/meshes/{mesh_id}": {
       "get": {
         "operationId": "meshes_retrieve",
-        "description": "Return one mesh.\n\nA public mesh is readable without credentials. The pre-shared key, the\nsource, the terms status and the count of archived devices are included\nonly for the mesh's owner.",
+        "description": "Return one mesh.\n\nA public mesh is readable without credentials. The pre-shared key, the\nsource, the terms status and the count of archived devices are included\nonly for the mesh's owner and superusers.",
         "parameters": [
           {
             "in": "path",
@@ -7369,12 +7369,12 @@
           "device_count": {
             "type": "integer",
             "readOnly": true,
-            "description": "Devices registered on the mesh. Rejected registrations count only for its owner."
+            "description": "Devices registered on the mesh. Rejected registrations count only for the mesh's owner and superusers."
           },
           "archived_device_count": {
             "type": "integer",
             "readOnly": true,
-            "description": "Devices on the mesh with archiving enabled."
+            "description": "Devices on the mesh with archiving enabled. Shown only to the mesh's owner and superusers."
           },
           "created_at": {
             "type": "string",
@@ -7553,12 +7553,12 @@
           "device_count": {
             "type": "integer",
             "readOnly": true,
-            "description": "Devices registered on the mesh. Rejected registrations count only for its owner."
+            "description": "Devices registered on the mesh. Rejected registrations count only for the mesh's owner and superusers."
           },
           "archived_device_count": {
             "type": "integer",
             "readOnly": true,
-            "description": "Devices on the mesh with archiving enabled."
+            "description": "Devices on the mesh with archiving enabled. Shown only to the mesh's owner and superusers."
           },
           "created_at": {
             "type": "string",

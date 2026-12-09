@@ -448,8 +448,10 @@ class _MeshTermsMixin(serializers.Serializer):
         return attrs
 
 
-_DEVICE_COUNT_HELP = "Devices registered on the mesh. Rejected registrations count only for its owner."
-_ARCHIVED_DEVICE_COUNT_HELP = "Devices on the mesh with archiving enabled."
+_DEVICE_COUNT_HELP = (
+    "Devices registered on the mesh. Rejected registrations count only for the mesh's owner and superusers."
+)
+_ARCHIVED_DEVICE_COUNT_HELP = "Devices on the mesh with archiving enabled. Shown only to the mesh's owner and superusers."
 
 
 class MeshPublicSerializer(serializers.ModelSerializer):

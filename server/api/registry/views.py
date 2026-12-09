@@ -1020,7 +1020,7 @@ class MeshListCreateView(APIView):
         Alongside their own, this includes public meshes. Without credentials,
         only public meshes are listed. The pre-shared key, the source, the
         terms status and the count of archived devices are included only for
-        meshes the caller owns.
+        meshes the caller owns, or every mesh for a superuser.
 
         Args:
             owned: Restrict to meshes the caller owns. Defaults to false.
@@ -1116,7 +1116,7 @@ class MeshDetailView(APIView):
 
         A public mesh is readable without credentials. The pre-shared key, the
         source, the terms status and the count of archived devices are included
-        only for the mesh's owner.
+        only for the mesh's owner and superusers.
         """
         mesh = _get_mesh_or_404(mesh_id)
         _require_mesh_visible(mesh, request.user)

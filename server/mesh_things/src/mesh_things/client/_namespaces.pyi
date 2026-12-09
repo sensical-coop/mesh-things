@@ -314,7 +314,7 @@ class Meshes:
 
         A public mesh is readable without credentials. The pre-shared key, the
         source, the terms status and the count of archived devices are included
-        only for the mesh's owner.
+        only for the mesh's owner and superusers.
         """
 
     def links_list(self, mesh_id: str, *, node_id: int | str | None = None, since: Literal['24h', '30d', '7d'] | None = None) -> Any:
@@ -339,7 +339,7 @@ class Meshes:
         Alongside their own, this includes public meshes. Without credentials,
         only public meshes are listed. The pre-shared key, the source, the
         terms status and the count of archived devices are included only for
-        meshes the caller owns.
+        meshes the caller owns, or every mesh for a superuser.
 
         Args:
             owned: Restrict to meshes the caller owns. Defaults to false.
@@ -1490,7 +1490,7 @@ class AsyncMeshes:
 
         A public mesh is readable without credentials. The pre-shared key, the
         source, the terms status and the count of archived devices are included
-        only for the mesh's owner.
+        only for the mesh's owner and superusers.
         """
 
     async def links_list(self, mesh_id: str, *, node_id: int | str | None = None, since: Literal['24h', '30d', '7d'] | None = None) -> Any:
@@ -1515,7 +1515,7 @@ class AsyncMeshes:
         Alongside their own, this includes public meshes. Without credentials,
         only public meshes are listed. The pre-shared key, the source, the
         terms status and the count of archived devices are included only for
-        meshes the caller owns.
+        meshes the caller owns, or every mesh for a superuser.
 
         Args:
             owned: Restrict to meshes the caller owns. Defaults to false.
