@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for helping with Mesh Things. This guide covers how changes reach `main`: branches, commits, pull requests, and the deploy notes every pull request carries. Code style, comments and docstrings follow [AGENTS.md](AGENTS.md).
+Thank you for helping with Mesh Things. This guide covers how changes reach `develop` and then `main`: branches, commits, pull requests, and the deploy notes every pull request carries. Code style, comments and docstrings follow [AGENTS.md](AGENTS.md).
 
 ## Contributor License Agreement
 
@@ -8,7 +8,20 @@ Before your first pull request can be merged, you sign the [Contributor License 
 
 ## Branches
 
-Each pull request has its own branch, created from `main`. Name it after the kind of change, with a short slug:
+Two long-lived branches carry the code to its two servers:
+
+| Branch | Runs on | Receives |
+|---|---|---|
+| `develop` | Staging | Every pull request |
+| `main` | Production | Releases from `develop`, and urgent fixes |
+
+You never commit to either one directly. Each change has its own branch, created from `develop`, and its pull request targets `develop`. Once it is merged, it runs on staging, where you check it against real traffic before it goes any further.
+
+To release, open a pull request from `develop` into `main`, and merge it with a merge commit once staging has run the changes without problems. Production then deploys from `main`. A release can carry several pull requests; their deploy comments together say what production needs.
+
+A fix that cannot wait for the next release branches from `main` and targets `main`. Once it is merged, bring it into `develop` as well, so the fix reaches staging and is not undone by the next release. Create a branch from `develop`, merge `main` into it, and open a pull request into `develop`. If the fix changed the API schema, raise `__version__` on that branch above `develop`'s and regenerate the client schema first: the PR checks require a version higher than the base branch's whenever the schema differs. The raised version stays on `develop`, so `main` never carries a version only staging has run.
+
+Name each branch after the kind of change, with a short slug:
 
 | Prefix | Use |
 |---|---|
@@ -19,7 +32,7 @@ Each pull request has its own branch, created from `main`. Name it after the kin
 | `docs/` | Documentation only |
 | `chore/` | Anything else |
 
-When a change builds on another pull request that is still open, base the new branch on that one and open the pull request against it. Merge stacked pull requests in order, with merge commits rather than squash, so the next one in the stack does not conflict with `main`. Before opening a stacked pull request, check that its base has not been merged already. If it has, target `main` instead.
+When a change builds on another pull request that is still open, base the new branch on that one and open the pull request against it. Merge stacked pull requests in order, with merge commits rather than squash, so the next one in the stack does not conflict with `develop`. Before opening a stacked pull request, check that its base has not been merged already. If it has, target `develop` instead. When the base is merged and its branch deleted, GitHub moves the next pull request onto `develop` by itself.
 
 ## Commits
 
@@ -39,7 +52,7 @@ The PR checks workflow runs the API tests, the root tests, every image build, th
 
 Keep the description short. Say what changes and why, as a few bullet points if there are several parts, and link the issue it closes. If the pull request depends on another one, say so on the last line, for example `Depends on #75.` Descriptions carry no attribution footers.
 
-Request a CodeRabbit review by commenting `@coderabbitai review`. Address its notes, or reply on the thread when a note does not apply.
+CodeRabbit reviews pull requests into `develop` when they open. For a later review, comment `@coderabbitai review`. It includes one review an hour, so a request can wait for the next one. Address its notes, or reply on the thread when a note does not apply.
 
 ### Deploy comment
 
@@ -80,7 +93,7 @@ For stacked pull requests, open the comment by naming the pull request it builds
 
 ## Deploying
 
-Run the commands from the deploy comment on the server, in the repository checkout.
+Run the commands from the deploy comment on the server, in the repository checkout. The staging checkout follows `develop` and is deployed whenever a pull request is merged there. The production checkout follows `main` and is deployed for each release, with the deploy comments of every pull request in it.
 
 - **API.** `registry_api` applies migrations and seeds the catalog when it starts, so there are no separate `manage.py` steps unless the deploy comment lists one.
 - **Flink.** Always redeploy the Flink services with `./scripts/redeploy-flink.sh`, and run it before any `up -d`. It stops each job with a savepoint and resumes it on the new image. A plain `up -d` recreates the cluster without savepoints.

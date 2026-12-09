@@ -1,0 +1,5 @@
+# Pull requests target develop, which only the default branch's auto reviews would skip.
+reviews:
+  auto_review:
+    base_branches:
+      - develop
