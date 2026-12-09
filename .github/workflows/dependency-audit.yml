@@ -4,7 +4,7 @@ name: Dependency audit
 # not changed still fails a run.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, develop]
   schedule:
     - cron: "0 6 * * 1"
   workflow_dispatch:

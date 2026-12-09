@@ -44,6 +44,10 @@ This repository is still a work in progress. Documentation is ongoing.
 
 Feel free to open issues or PRs. Contact us at info@sensical.es for more information.
 
+## Contributing
+
+Pull requests target `develop`, which runs on staging; `main` runs in production and only receives releases from `develop`. Branches, commits, pull requests, deploy notes and releases are described in [CONTRIBUTING.md](CONTRIBUTING.md). Your first pull request also needs the [Contributor License Agreement](CLA.md) signed.
+
 ## Licence
 
 Mesh Things is licensed under the [GNU Affero General Public License v3.0](LICENSE). If you run a modified version as a service, you must offer its source code to the people who use it.
