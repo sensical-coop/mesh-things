@@ -46,7 +46,7 @@ Feel free to open issues or PRs. Contact us at info@sensical.es for more informa
 
 ## Contributing
 
-Pull requests target `develop`, which runs on staging; `main` runs in production and only receives releases from `develop`. Branches, commits, pull requests, deploy notes and releases are described in [CONTRIBUTING.md](CONTRIBUTING.md). Your first pull request also needs the [Contributor License Agreement](CLA.md) signed.
+Pull requests target `develop`, which runs on staging; `main` runs in production and only receives releases from `develop` and urgent fixes. Branches, commits, pull requests, deploy notes and releases are described in [CONTRIBUTING.md](CONTRIBUTING.md). Your first pull request also needs the [Contributor License Agreement](CLA.md) signed.
 
 ## Licence
 

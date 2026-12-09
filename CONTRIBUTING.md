@@ -19,7 +19,7 @@ You never commit to either one directly. Each change has its own branch, created
 
 To release, open a pull request from `develop` into `main`, and merge it with a merge commit once staging has run the changes without problems. Production then deploys from `main`. A release can carry several pull requests; their deploy comments together say what production needs.
 
-A fix that cannot wait for the next release branches from `main` and targets `main`. Once it is merged, open a pull request from `main` into `develop`, so the fix reaches staging and is not undone by the next release.
+A fix that cannot wait for the next release branches from `main` and targets `main`. Once it is merged, bring it into `develop` as well, so the fix reaches staging and is not undone by the next release. Create a branch from `develop`, merge `main` into it, and open a pull request into `develop`. If the fix changed the API schema, raise `__version__` on that branch above `develop`'s and regenerate the client schema first: the PR checks require a version higher than the base branch's whenever the schema differs. The raised version stays on `develop`, so `main` never carries a version only staging has run.
 
 Name each branch after the kind of change, with a short slug:
 
