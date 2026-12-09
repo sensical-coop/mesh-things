@@ -1,7 +1,7 @@
 services:
   kafka:
     mem_limit: 1600m
-    image: apache/kafka:latest
+    image: apache/kafka:4.3.1
     env_file: "../.env"
     environment:
       # Caps every topic that deletes old data, so a busy source or a loop cannot fill
@@ -30,7 +30,7 @@ services:
   kafka-topics-init:
     mem_limit: 256m
     container_name: kafka-topics-init
-    image: apache/kafka:latest
+    image: apache/kafka:4.3.1
     env_file: "../.env"
     depends_on:
       kafka:
