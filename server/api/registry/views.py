@@ -1299,15 +1299,22 @@ def _node_filter(request) -> int | None:
     return parsed
 
 
-def _mesh_positions(mesh: Mesh, user) -> dict[int, tuple[str, tuple[float, float] | None]]:
-    """Registration ID and position of each device the caller may see on the mesh."""
+LINK_END_FIELDS = ("uuid", "name", "label", "short_name", "latitude", "longitude")
+
+
+def _mesh_link_ends(mesh: Mesh, user) -> dict[int, dict]:
+    """Each device the caller may see on the mesh, by node number, as a link or route end."""
     devices = mesh.devices.all()
     if not can_edit_mesh(user, mesh):
         devices = devices.filter(is_allowed=True)
-    return {
-        device_id: (str(pk), (lat, lon) if lat is not None and lon is not None else None)
-        for device_id, pk, lat, lon in devices.values_list("device_id", "id", "latitude", "longitude")
-    }
+    rows = devices.values_list("device_id", "id", "name", "label", "short_name", "latitude", "longitude")
+    return {device_id: dict(zip(LINK_END_FIELDS, (str(pk), *rest))) for device_id, pk, *rest in rows}
+
+
+def _position(end: dict | None) -> tuple[float, float] | None:
+    if end is None or end["latitude"] is None or end["longitude"] is None:
+        return None
+    return end["latitude"], end["longitude"]
 
 
 class MeshLinksView(APIView):
@@ -1328,7 +1335,9 @@ class MeshLinksView(APIView):
         gateway with no hop in between. Each is directional, since the SNR is
         measured by the receiving node, so a pair heard both ways has two links.
         Direct links are added once an hour. Links not heard for 30 days are
-        deleted. A public mesh's links are readable without credentials.
+        deleted. Each end carries the registered device's name and position,
+        so the links can be labelled and mapped without listing the mesh's
+        devices. A public mesh's links are readable without credentials.
 
         Args:
             since: Maximum time since a link was last heard, one of `24h`, `7d`
@@ -1344,7 +1353,7 @@ class MeshLinksView(APIView):
         node = _node_filter(request)
         if node is not None:
             links = links.filter(Q(from_node=node) | Q(to_node=node))
-        known = _mesh_positions(mesh, request.user)
+        known = _mesh_link_ends(mesh, request.user)
         body = []
         for link in links:
             src, dst = known.get(link.from_node), known.get(link.to_node)
@@ -1352,15 +1361,15 @@ class MeshLinksView(APIView):
                 {
                     "from_node": link.from_node,
                     "to_node": link.to_node,
-                    "from_device_uuid": src[0] if src else None,
-                    "to_device_uuid": dst[0] if dst else None,
+                    "from_device": src,
+                    "to_device": dst,
                     "source": link.source,
                     "samples": link.samples,
                     "snr_mean": link.snr_sum / link.samples if link.samples else 0.0,
                     "last_snr": link.last_snr,
                     "first_seen": link.first_seen,
                     "last_seen": link.last_seen,
-                    "distance_km": distance_km(src and src[1], dst and dst[1]),
+                    "distance_km": distance_km(_position(src), _position(dst)),
                 }
             )
         body.sort(key=lambda row: (row["distance_km"] is None, -(row["distance_km"] or 0), -row["samples"]))
@@ -1409,7 +1418,7 @@ class MeshTraceroutesView(APIView):
             except ValueError:
                 raise ValidationError({"before": ["Expected an ISO 8601 timestamp."]})
         node = _node_filter(request)
-        known = _mesh_positions(mesh, request.user)
+        known = _mesh_link_ends(mesh, request.user)
         body = []
         for traceroute in traceroutes.iterator():
             paths = traceroute_paths(topology.as_event(traceroute))
@@ -1424,7 +1433,7 @@ class MeshTraceroutesView(APIView):
 
 def _traceroute_row(traceroute: Traceroute, paths: dict, known: dict) -> dict:
     towards = paths["towards"]
-    positions = [known.get(n, (None, None))[1] for n in towards]
+    positions = [_position(known.get(n)) for n in towards]
     hops = [distance_km(a, b) for a, b in zip(positions, positions[1:])]
     return {
         "id": traceroute.id,

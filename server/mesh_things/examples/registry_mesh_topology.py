@@ -23,13 +23,30 @@ def main() -> None:
     args = parser.parse_args()
     api = MeshThings(API_URL)
 
-    devices = api.meshes.devices_list(args.mesh_id)
-    names = {d["node_id"]: d["label"] or d["name"] or d["short_name"] for d in devices}
+    def title(device: dict) -> str | None:
+        return device["label"] or device["name"] or device["short_name"]
+
+    links = api.meshes.links_list(args.mesh_id, since=args.since, node_id=args.node_id)
+    # Each end carries its registered device, so naming the links needs no device listing.
+    names = {
+        link[node]: title(device)
+        for link in links
+        for node, device in (("from_node", link["from_device"]), ("to_node", link["to_device"]))
+        if device
+    }
 
     def name(node: int) -> str:
         return names.get(node) or node_ids.to_hex(node)
 
-    links = api.meshes.links_list(args.mesh_id, since=args.since, node_id=args.node_id)
+    traceroutes = list(
+        itertools.islice(
+            api.traceroutes(args.mesh_id, node_id=args.node_id, page_size=min(args.traceroutes, 500)), args.traceroutes
+        )
+    )
+    # A route can pass through nodes that no returned link touches; only then list the mesh's devices.
+    if any(n not in names for t in traceroutes for n in (*t["towards"], *t["back"])):
+        names |= {d["node_id"]: title(d) for d in api.meshes.devices_list(args.mesh_id) if d["node_id"] not in names}
+
     print(f"Links heard in the last {args.since} (transmitter -> receiver):")
     for link in links:
         distance = "-" if link["distance_km"] is None else f"{link['distance_km']:.1f} km"
@@ -39,8 +56,7 @@ def main() -> None:
         )
 
     print("\nNewest traceroutes:")
-    traceroutes = api.traceroutes(args.mesh_id, node_id=args.node_id, page_size=min(args.traceroutes, 500))
-    for t in itertools.islice(traceroutes, args.traceroutes):
+    for t in traceroutes:
         towards = " -> ".join(name(n) for n in t["towards"])
         back = " -> ".join(name(n) for n in t["back"]) or "-"
         print(f"  {t['heard_at']}  {towards}")
