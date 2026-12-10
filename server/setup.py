@@ -35,6 +35,7 @@ setup(
             'mesh_stats_writer=writer.mesh_stats_writer:main',
             'kafka_s3_writer=writer.kafka_s3_writer:main',
             'decode_consumer=pipeline.decode_consumer:main',
+            'postprocessing_consumer=pipeline.postprocessing_consumer:main',
             'sink_dispatcher=pipeline.sink_dispatcher:main'
         ],
     },

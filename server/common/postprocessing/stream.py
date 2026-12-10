@@ -1,6 +1,6 @@
 """Envelope glue between the Kafka topics and the engine.
 
-Kept apart from the Flink job so it is testable without a PyFlink runtime.
+Kept apart from the consumer so it is testable without Kafka.
 Derived events are shaped like decoded ones (`payload_kind` "computed:derived",
 payload {"derived": {field: value}}), so every consumer of decoded telemetry
 reads them without special cases.

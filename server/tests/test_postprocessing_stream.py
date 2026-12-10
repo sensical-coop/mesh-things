@@ -1,4 +1,4 @@
-"""The envelope glue postprocessing_job.py runs, and the contract its output keeps."""
+"""The envelope glue the postprocessing consumer runs, and the contract its output keeps."""
 import json
 
 import pytest
