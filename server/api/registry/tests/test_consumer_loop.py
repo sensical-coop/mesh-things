@@ -1,5 +1,5 @@
 """Offset handling shared by the registry's Kafka consumers."""
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from django.db import IntegrityError, OperationalError
 from django.test import SimpleTestCase
@@ -45,6 +45,21 @@ class ConsumeBatchTests(SimpleTestCase):
         self.assertTrue(rewound)
         self.consumer.seek.assert_called_once_with(self.tp, 10)
         self.consumer.commit.assert_called_once()
+
+    def test_database_outage_drops_the_broken_connection(self):
+        def handle(value):
+            raise OperationalError("connection already closed")
+
+        with patch("registry.consumer_loop.close_old_connections") as close:
+            self._run([_Record(10)], handle)
+
+        close.assert_called_once()
+
+    def test_clean_batch_keeps_the_connection(self):
+        with patch("registry.consumer_loop.close_old_connections") as close:
+            self._run([_Record(10)], lambda value: None)
+
+        close.assert_not_called()
 
     def test_outage_stops_reading_the_partition_at_the_failure(self):
         seen = []

@@ -3,6 +3,7 @@ import time
 import structlog
 from django.conf import settings
 from django.core.management.base import BaseCommand
+from django.db import close_old_connections
 
 from registry.data_lifecycle import run_pass
 from registry.data_store import get_data_store
@@ -30,6 +31,8 @@ class Command(BaseCommand):
                 if once:
                     raise
                 log.warning("Data lifecycle pass failed", error=str(e))
+                # Drop a connection Postgres closed, or every later pass reuses it and fails.
+                close_old_connections()
             if once:
                 # Closed here, or the client's finaliser fails during interpreter shutdown.
                 get_data_store().close()

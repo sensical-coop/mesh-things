@@ -438,3 +438,21 @@ class SinkSessionTests(SimpleTestCase):
         with patch.dict("os.environ", {"REGISTRY__EMQX_API_URL": ""}):
             self.assertEqual(data_lifecycle.discard_stale_sink_sessions(self.NOW), 0)
         self.emqx.sink_sessions.assert_not_called()
+
+
+class _Stop(Exception):
+    pass
+
+
+class LoopTests(SimpleTestCase):
+    def test_a_failed_pass_drops_the_broken_connection(self):
+        command = "registry.management.commands.run_data_lifecycle"
+        with (
+            patch(f"{command}.run_pass", side_effect=RuntimeError("connection already closed")),
+            patch(f"{command}.close_old_connections") as close,
+            patch(f"{command}.time.sleep", side_effect=_Stop),
+            self.assertRaises(_Stop),
+        ):
+            call_command("run_data_lifecycle")
+
+        close.assert_called_once()
