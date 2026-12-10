@@ -77,11 +77,14 @@ class PatternDetectionConsumer:
         return json.loads(saved) if saved else new_state()
 
     def _save(self, key: str, state: dict) -> None:
-        self.store.hset(STATE_KEY, key, json.dumps(state))
+        # One transaction, or a crash in between could keep a held alarm with no release time.
+        pipe = self.store.pipeline(transaction=True)
+        pipe.hset(STATE_KEY, key, json.dumps(state))
         if state["release_at"] is None:
-            self.store.zrem(RELEASE_KEY, key)
+            pipe.zrem(RELEASE_KEY, key)
         else:
-            self.store.zadd(RELEASE_KEY, {key: state["release_at"]})
+            pipe.zadd(RELEASE_KEY, {key: state["release_at"]})
+        pipe.execute()
 
     def process(self, event: dict, now_ms: int, partition: str, offset: int) -> None:
         """Check one decoded or derived event, keeping each channel's state and held alarms.

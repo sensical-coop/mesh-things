@@ -159,6 +159,23 @@ class FakeStore:
     def zrangebyscore(self, name, low, high):
         return [key for key, score in self.zset.items() if low <= score <= high]
 
+    def pipeline(self, transaction=True):
+        return FakePipeline(self)
+
+
+class FakePipeline:
+    """Queues commands and applies them all on execute, like a MULTI/EXEC transaction."""
+
+    def __init__(self, store):
+        self.store, self.commands = store, []
+
+    def __getattr__(self, name):
+        return lambda *args: self.commands.append((name, args))
+
+    def execute(self):
+        for name, args in self.commands:
+            getattr(self.store, name)(*args)
+
 
 def _consumer(store=None) -> PatternDetectionConsumer:
     consumer = object.__new__(PatternDetectionConsumer)
@@ -236,6 +253,23 @@ class TestConsumer:
 
         [alarm] = [c.kwargs["value"] for c in restarted.producer.send.call_args_list]
         assert alarm["detector"] == "range" and "replay" not in alarm
+
+    def test_a_state_and_its_release_time_are_saved_together_or_not_at_all(self):
+        store = FakeStore()
+        consumer = _consumer(store)
+        consumer.process_batch(_records([50.0, 51.0]), now_ms=NOW_MS)
+        saved = dict(store.hash)
+
+        # The connection drops before the transaction holding the third reading's alarm runs.
+        store.pipeline = lambda transaction=True: MagicMock(execute=MagicMock(side_effect=redis.ConnectionError("down")))
+        with pytest.raises(redis.ConnectionError):
+            consumer.process_batch(_records([52.0], first_offset=2), now_ms=NOW_MS + 60_000)
+        assert (store.hash, store.zset) == (saved, {})
+
+        # Redelivered after the restart, the reading is checked again and its alarm is held for release.
+        del store.pipeline
+        _consumer(store).process_batch(_records([52.0], first_offset=2), now_ms=NOW_MS + 120_000)
+        assert list(store.zset) == [f"{MESH}:{DEVICE}:{TEMPERATURE}"]
 
     def test_redis_being_away_leaves_the_batch_uncommitted_instead_of_skipping_it(self):
         consumer = _consumer()
