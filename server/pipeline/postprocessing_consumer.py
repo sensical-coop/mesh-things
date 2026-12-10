@@ -29,6 +29,8 @@ log = structlog.get_logger()
 
 # Hash of "<mesh_id>:<node_id>" -> the device's join state as JSON.
 JOIN_STATE_KEY = "postprocessing:join"
+# Errors that mean Redis is unreachable, not that a message is bad.
+STORE_UNAVAILABLE = (redis.ConnectionError, redis.TimeoutError)
 
 
 class PostprocessingConsumer:
@@ -118,6 +120,9 @@ class PostprocessingConsumer:
             for record in records:
                 try:
                     derived = self.process(json.loads(record.value))
+                except STORE_UNAVAILABLE:
+                    # Redis being away is not the message's fault: leave the batch uncommitted and restart.
+                    raise
                 except Exception as e:
                     # Not retryable: the same message would fail the same way.
                     log.exception("Postprocessing failed, message skipped", exc_info=e)
@@ -179,7 +184,13 @@ def main():
     else:
         kafka_bootstrap_server = os.environ["KAFKA_BOOTSTRAP"]
 
-    store = redis.Redis.from_url(os.environ.get("PIPELINE__REDIS_URL") or "redis://redis:6379/3", decode_responses=True)
+    store = redis.Redis.from_url(
+        os.environ.get("PIPELINE__REDIS_URL") or "redis://redis:6379/3",
+        decode_responses=True,
+        # A frozen Redis fails the call rather than hanging the consumer.
+        socket_timeout=10,
+        socket_connect_timeout=10,
+    )
     consumer = PostprocessingConsumer(kafka_bootstrap_server, store)
     consumer.replay_config()
     log.info("Starting postprocessing consumer")
