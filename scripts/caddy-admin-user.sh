@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Add (or replace) an HTTP basic-auth credential for the admin UIs - the Flink
-# dashboard, Kafka UI, InfluxDB and the MinIO console, all fronted by Caddy.
+# Add (or replace) an HTTP basic-auth credential for the admin UIs - Kafka UI,
+# InfluxDB and the MinIO console, all fronted by Caddy.
 #
 #   ./scripts/caddy-admin-user.sh alice
 #

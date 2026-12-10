@@ -45,7 +45,7 @@ The PR checks workflow runs the API tests, the root tests, every image build, th
 - **API schema.** Any change to an endpoint, a parameter, a serializer field or a view docstring raises `__version__` in `server/mesh_things/src/mesh_things/__init__.py`. Then run `scripts/regen-client-schema.sh` and commit the snapshot and type stub it writes. When two branches raise the version at once, keep the higher one and regenerate.
 - **Endpoints.** New or changed endpoints get an example in `server/mesh_things/examples/`, written with the mesh-things client. A test runs each example with `--help`, so it catches imports and arguments that no longer match the client, but not a request the API rejects. Run the example against a local stack before opening the pull request. Update the documentation as well, which lives in the docs app of [mesh-things-apps](https://github.com/sensical-coop/mesh-things-apps).
 - **Migrations.** Model changes come with their migration. CI fails if the models and migrations disagree.
-- **Python dependencies.** After changing any file the locks are compiled from, run `scripts/lock-deps.sh` and commit the lock files it writes. Those files, all under `server/`, are each service's `requirements.txt`, `flink/requirements-flink.txt`, `requirements-test.txt`, `build-requirements.txt` and the dependencies in `mesh_things/pyproject.toml`. Every image installs from its lock, with hashes.
+- **Python dependencies.** After changing any file the locks are compiled from, run `scripts/lock-deps.sh` and commit the lock files it writes. Those files, all under `server/`, are each service's `requirements.txt`, `requirements-test.txt`, `build-requirements.txt` and the dependencies in `mesh_things/pyproject.toml`. Every image installs from its lock, with hashes.
 - **Images.** Keep the compose profiles able to rebuild every service that a change touches, so no image is left stale.
 
 ## Pull requests
@@ -65,12 +65,11 @@ Variables to add, change or remove, or "Nothing to add, change or remove."
 
 ### Commands
 
-One sentence on which images change and why, then the exact commands. When the Flink image changes, keep the redeploy line, and leave the Flink services out of the `up -d` line:
+One sentence on which images change and why, then the exact commands:
 
 ```
 git pull
 docker compose --profile full build <services>
-./scripts/redeploy-flink.sh   # only when the Flink image changes
 docker compose --profile full up -d --no-deps <services>
 ```
 
@@ -96,7 +95,6 @@ For stacked pull requests, open the comment by naming the pull request it builds
 Run the commands from the deploy comment on the server, in the repository checkout. The staging checkout follows `develop` and is deployed whenever a pull request is merged there. The production checkout follows `main` and is deployed for each release, with the deploy comments of every pull request in it.
 
 - **API.** `registry_api` applies migrations and seeds the catalog when it starts, so there are no separate `manage.py` steps unless the deploy comment lists one.
-- **Flink.** Always redeploy the Flink services with `./scripts/redeploy-flink.sh`, and run it before any `up -d`. It stops each job with a savepoint and resumes it on the new image. A plain `up -d` recreates the cluster without savepoints.
 - **Monitor.** The monitor runs on its own machine. There, run `git pull`, then `docker compose -f compose/monitor.yml -f compose/monitor.caddy.yml --env-file monitor.env --profile monitor up -d --build`.
 
 ## Releasing mesh-things

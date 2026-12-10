@@ -29,8 +29,7 @@ services:
     ports: !override
       - "80:80"
       - "443:443"
-      # Admin UIs (Flink, Kafka UI, InfluxDB, MinIO console) - dev-only.
-      - "8181:8181"
+      # Admin UIs (Kafka UI, InfluxDB, MinIO console) - dev-only.
       - "8182:8182"
       - "8183:8183"
       - "8184:8184"
@@ -59,10 +58,6 @@ services:
   influxdb:
     ports: !override
       - "8086:8086"
-
-  jobmanager:
-    ports: !override
-      - "8081:8081"
 
   kafbat-ui:
     ports: !override

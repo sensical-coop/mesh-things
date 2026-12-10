@@ -24,8 +24,6 @@ jobs:
 #            dockerfile: server/Dockerfile
 #          - name: api
 #            dockerfile: server/api/Dockerfile
-#          - name: flink
-#            dockerfile: server/flink/Dockerfile
 #          - name: quality-worker
 #            dockerfile: server/quality_worker/Dockerfile
 #          - name: monitor

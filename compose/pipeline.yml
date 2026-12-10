@@ -141,6 +141,29 @@ services:
       retries: 5
       start_period: 30s
 
+  # flat_value and range checks, in both tiers: decoded and derived telemetry in, alarms out.
+  pattern_detection_consumer:
+    profiles: ["lite", "full"]
+    mem_limit: 256m
+    container_name: pattern-detection-consumer
+    <<: *pipeline-image
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka-topics-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    env_file: "../.env"
+    restart: unless-stopped
+    command: ["pattern_detection_consumer"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:${PATTERN_DETECTION__HEALTHCHECK_PORT:-19096}/health"]
+      interval: 1m30s
+      timeout: 30s
+      retries: 5
+      start_period: 30s
+
   # full, or opt-in for lite: MQTT sinks
   # `--profile lite --profile sinks`
   sink_dispatcher:

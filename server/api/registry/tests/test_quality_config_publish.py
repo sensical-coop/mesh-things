@@ -8,7 +8,7 @@ from .helpers import RegistryTestCase
 
 
 class QualityConfigPublishTests(RegistryTestCase):
-    """Catalog edits must reach Flink's broadcast state - that's what makes
+    """Catalog edits must reach the stream checks' config - that's what makes
     the registry catalog the single source of truth for quality thresholds."""
 
     def setUp(self):

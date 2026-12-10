@@ -112,7 +112,6 @@ CREDENTIALS_DIR = ROOT / "caddy" / "credentials"
 
 # service name -> the Caddy site address variable fronting it
 ADMIN_UIS = {
-    "jobmanager": "CADDY_FLINK_ADDRESS",
     "kafbat-ui": "CADDY_KAFKAUI_ADDRESS",
     "influxdb": "CADDY_INFLUX_ADDRESS",
     "minio": "CADDY_MINIO_ADDRESS",
@@ -123,7 +122,7 @@ ADMIN_UIS = {
 def test_each_admin_ui_is_proxied_and_behind_auth(service, address_var):
     """Every admin UI must be reachable through Caddy *and* import the admin_ui snippet."""
     caddyfile = CADDYFILE.read_text()
-    # Matches e.g. "{$CADDY_FLINK_ADDRESS::8181} {" through its closing brace.
+    # Matches e.g. "{$CADDY_KAFKAUI_ADDRESS::8182} {" through its closing brace.
     pattern = r"\{\$" + re.escape(address_var) + r"[^}]*\} \{(.*?)\n\}"
     block = re.search(pattern, caddyfile, re.S)
 
@@ -187,118 +186,12 @@ def test_the_admin_ui_ports_are_not_published_by_default():
     assert base_caddy_ports == {"80", "443"}
 
 
-# These are one-shot: they submit detached and exit. Two properties have to
-# hold together, and losing either silently reintroduces a real incident.
-
-FLINK_SUBMITTERS = ["pattern-detection-job"]
-
-
-@pytest.mark.parametrize("service", FLINK_SUBMITTERS)
-def test_submitters_do_not_restart(service):
-    """`restart: unless-stopped` on a submitter means every exit resubmits the job - which is
-    how the stack used to accumulate duplicate jobs competing for slots."""
-    assert _services(BASE_FILES)[service].get("restart") == "no", (
-        f"{service} must be restart: \"no\" - it is a one-shot submitter"
-    )
-
-
-@pytest.mark.parametrize("service", FLINK_SUBMITTERS)
-def test_submitters_go_through_the_idempotent_script(service):
-    """Calling `flink run` directly loses both the detach and the already-running check."""
-    command = _services(BASE_FILES)[service].get("command") or []
-
-    assert command[0] == "./submit-job.sh", f"{service} bypasses submit-job.sh: {command}"
-    assert len(command) == 3, f"{service} needs both a job file and a job name: {command}"
-
-
-@pytest.mark.parametrize("service", FLINK_SUBMITTERS[1:])
-def test_submitter_chain_waits_for_completion_not_start(service):
-    """One-shot containers make `service_started` meaningless - it fires before the previous
-    job was accepted by the cluster."""
-    deps = _services(BASE_FILES)[service].get("depends_on") or {}
-    upstream = {k: v for k, v in deps.items() if k in FLINK_SUBMITTERS}
-
-    assert upstream, f"{service} should wait for the previous submitter"
-    for name, cond in upstream.items():
-        assert cond.get("condition") == "service_completed_successfully", (
-            f"{service} waits on {name} with {cond} - should be service_completed_successfully"
-        )
-
-def test_submitted_job_names_match_what_the_jobs_register():
-    """The already-running check compares against Flink's job name, so a typo here silently
-    makes submission non-idempotent again."""
-    import re as _re
-
-    for service in FLINK_SUBMITTERS:
-        _, job_file, job_name = _services(BASE_FILES)[service]["command"]
-        source = (ROOT / "server" / "flink" / job_file).read_text()
-        registered = _re.search(r'env\.execute\("([^"]+)"\)', source)
-
-        assert registered, f"{job_file} has no env.execute(<name>)"
-        assert registered.group(1) == job_name, (
-            f"{service} submits '{job_name}' but {job_file} registers "
-            f"'{registered.group(1)}' - the idempotency check would never match"
-        )
-
-def test_watchdog_watches_exactly_the_submitted_jobs():
-    """A job missing here is never resubmitted after a jobmanager restart or a reboot."""
-    services = _services(BASE_FILES)
-    watchdog = services["flink-watchdog"]
-    submitted = {
-        f"{services[s]['command'][1]}:{services[s]['command'][2]}" for s in FLINK_SUBMITTERS
-    }
-
-    assert watchdog["command"][0] == "./watch-jobs.sh"
-    assert set(watchdog["command"][1:]) == submitted
-    assert watchdog.get("restart") == "unless-stopped", "the watchdog must come back with the host"
-    last = (watchdog.get("depends_on") or {}).get(FLINK_SUBMITTERS[-1]) or {}
-    assert last.get("condition") == "service_completed_successfully", (
-        "the watchdog must start after the submitters, or both can submit the same job"
-    )
-
-def test_flink_jvm_sizes_are_pinned():
-    """Left at the image defaults these are 1600m/1728m, ~800 MB more than this workload needs
-    - the difference between an 8 GB and a 16 GB VPS."""
-    compose = _compose_text(BASE_FILES)
-
-    assert "jobmanager.memory.process.size:" in compose
-    assert "taskmanager.memory.process.size:" in compose
-
-def test_task_slots_leave_headroom_for_a_redeploy():
-    """One slot per job at parallelism 1; a redeploy briefly needs one more while the old job
-    still holds its own."""
-    match = re.search(r"taskmanager\.numberOfTaskSlots:\s*(\d+)", _compose_text(BASE_FILES))
-
-    assert match, "numberOfTaskSlots is not set"
-    slots = int(match.group(1))
-    assert slots > len(FLINK_SUBMITTERS), (
-        f"{slots} slots for {len(FLINK_SUBMITTERS)} jobs leaves no room to resubmit"
-    )
-
-
 def test_every_service_has_a_memory_limit():
     """Without one, a leaking container drags the host into the kernel OOM killer, which
     chooses its victim by score - often something healthy."""
     unlimited = [name for name, svc in _services(BASE_FILES).items() if not svc.get("mem_limit")]
 
     assert not unlimited, f"no mem_limit on: {sorted(unlimited)}"
-
-def test_flink_container_limits_exceed_their_configured_jvm_size():
-    """A limit below the JVM's own budget is a guaranteed kill under load."""
-    compose = _compose_text(BASE_FILES)
-    services = _services(BASE_FILES)
-
-    def mb(value):
-        value = str(value).strip().lower()
-        return int(value[:-1]) if value.endswith("m") else int(value)
-
-    for daemon in ("jobmanager", "taskmanager"):
-        configured = re.search(rf"{daemon}\.memory\.process\.size:\s*(\d+)m", compose)
-        assert configured, f"{daemon}.memory.process.size is not pinned"
-        assert mb(services[daemon]["mem_limit"]) > int(configured.group(1)), (
-            f"{daemon} mem_limit is at or below its configured JVM size"
-        )
-
 
 # One project now, so one settings package for every Django service. The role
 # each container plays is APP_ROLE, checked separately below.
@@ -431,7 +324,6 @@ def test_decode_runs_once_in_both_tiers():
         if "decode" in " ".join(map(str, svc.get("command") or [])) and name != "decode_consumer"
     ]
     assert not decoders, f"another service decodes the raw topic too: {decoders}"
-    assert not (ROOT / "server" / "flink" / "decode_job.py").exists()
 
 def test_sinks_are_opt_in_on_lite():
     """A plain lite install must not gain a service publishing readings for third parties."""
@@ -668,3 +560,10 @@ def test_dev_keeps_every_emqx_service_out_of_the_production_namespace(service):
     """The dev stack shares production's broker, so a service left on the default namespace edits production's bridges."""
     env = (DEV_SERVICES.get(service) or {}).get("environment") or {}
     assert env.get("MQTT_CONNECTORS__NAMESPACE") == "mt-sources-dev", service
+
+
+def test_flink_is_gone():
+    """Decode, postprocessing and detection run as plain consumers; nothing may bring the cluster back."""
+    services = _services(BASE_FILES)
+    assert not {"jobmanager", "taskmanager", "flink-watchdog"} & set(services)
+    assert not (ROOT / "server" / "flink").exists()

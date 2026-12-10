@@ -34,7 +34,7 @@
 }
 
 # Admin UIs
-# Kafka UI, the Flink dashboard, InfluxDB and the MinIO console with their own addresses
+# Kafka UI, InfluxDB and the MinIO console with their own addresses
 # because they can't be proxied
 (admin_ui) {
 	basic_auth bcrypt {
@@ -42,11 +42,6 @@
 		# Add a user:  ./scripts/caddy-admin-user.sh <name>
 		import /etc/caddy/credentials/*.txt
 	}
-}
-
-{$CADDY_FLINK_ADDRESS::8181} {
-	import admin_ui
-	reverse_proxy jobmanager:8081
 }
 
 {$CADDY_KAFKAUI_ADDRESS::8182} {

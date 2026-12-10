@@ -148,7 +148,7 @@ class QualityConfigEventTests(KafkaContractTestCase):
         self.assertEqual(topic, QUALITY_CONFIG_TOPIC)
         self.assertEqual(key, "environment_metrics.temperature")
         self.assertEqual(event["kind"], "variant_config")
-        # The value pattern_detection_job reads off this entry
+        # The value pattern detection reads off this entry
         self.assertEqual(event["default_reading_interval_seconds"], 900)
 
     def test_a_computed_channels_config_keys_the_same_way(self):
@@ -232,7 +232,7 @@ class QualityConfigEventTests(KafkaContractTestCase):
 
 
 class MeasurementAlarmEventTests(KafkaContractTestCase):
-    """The per-device override pattern_detection_job looks up alongside the channel config."""
+    """The per-device override pattern detection looks up alongside the channel config."""
 
     def _measurement(self, enabled_detectors, valid_min=None, valid_max=None):
         variant = TelemetryVariant.objects.create(payload_kind="telemetry:environment_metrics")
