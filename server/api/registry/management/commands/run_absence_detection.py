@@ -6,6 +6,7 @@ import redis
 import structlog
 from django.conf import settings
 from django.core.management.base import BaseCommand
+from django.db import close_old_connections
 from django.db.models import Max, Q
 from kafka import KafkaProducer
 
@@ -57,6 +58,8 @@ class Command(BaseCommand):
         started_ms = 0 if once else int(time.time() * 1000)
         log.info("Starting absence detection", topic=topic)
         while True:
+            # Outside a request nothing drops a connection Postgres has closed, so every later check would fail.
+            close_old_connections()
             try:
                 self.run_check(store, producer, topic, started_ms)
             except Exception as e:

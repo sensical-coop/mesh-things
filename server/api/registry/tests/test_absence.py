@@ -170,9 +170,14 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         """As the container runs it: Django's own checks run first, so nothing may shadow them."""
         self.last_seen(at(9, 55))
 
-        with patch("registry.management.commands.run_absence_detection.KafkaProducer") as producer:
+        # Closing connections would close the test's own transaction.
+        with (
+            patch("registry.management.commands.run_absence_detection.KafkaProducer") as producer,
+            patch("registry.management.commands.run_absence_detection.close_old_connections") as close,
+        ):
             call_command("run_absence_detection", "--once")
 
+        close.assert_called_once()
         producer.return_value.close.assert_called_once()
         self.assertTrue(self.store.exists(SEEDED_KEY))
 
