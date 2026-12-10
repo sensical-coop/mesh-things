@@ -109,7 +109,8 @@ def test_offsets_are_held_back_until_every_bucket_holding_them_closes():
     assert len(_rows(agg, MESH_TRAFFIC)) == 1
     assert agg.committable() == {0: 10}
 
-    agg.close(watermark=T0 + HOUR_MS + 2 * MINUTE_MS)
+    # Node gateways close last, once the dedup window has passed too.
+    agg.close(watermark=T0 + HOUR_MS + 12 * MINUTE_MS)
     assert agg.rows() == []
     assert agg.committable() == {0: 12}
 
@@ -241,13 +242,27 @@ def test_a_direct_reception_after_the_hour_counts_in_the_hour_the_packet_was_cou
     }
 
 
-def test_a_direct_reception_after_the_packets_hour_closed_is_dropped():
+def test_a_direct_reception_within_the_dedup_window_counts_after_the_usual_close():
     agg = MeshStatsAggregator()
     agg.add(_event(hop_limit=2), T0 + HOUR_MS - 1000)
-    agg.close(T0 + HOUR_MS + 2 * MINUTE_MS)  # hour 0 is written and forgotten
+    agg.close(T0 + HOUR_MS + 2 * MINUTE_MS)  # past the grace, but hour 0 stays open for node gateways
 
     agg.add(_event(rx_snr=5.0), T0 + HOUR_MS + 3 * MINUTE_MS)
 
+    hour_0 = datetime.fromtimestamp(T0 / 1000, tz=timezone.utc)
+    assert _node_gateway_rows_by_hour(agg) == {
+        ("100", hour_0): {"packets": 1, "direct_packets": 1, "direct_snr_sum": 5.0}
+    }
+
+
+def test_node_gateway_hours_close_once_the_dedup_window_has_passed():
+    agg = MeshStatsAggregator()
+    agg.add(_event(hop_limit=2), T0 + HOUR_MS - 1000)
+
+    agg.close(T0 + HOUR_MS + 2 * MINUTE_MS)
+    assert _node_gateway_rows_by_hour(agg) != {}
+
+    agg.close(T0 + HOUR_MS + 12 * MINUTE_MS)
     assert _node_gateway_rows_by_hour(agg) == {}
 
 

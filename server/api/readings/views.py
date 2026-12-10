@@ -554,10 +554,12 @@ class NodeTrafficView(ReadingsAPIView):
     `gateways` lists the gateways that heard the node over the air, most
     packets first: how many of its packets each heard, how many of those with
     no hop in between, and the mean SNR of those direct receptions, overall
-    and per `window`. Receptions forwarded through MQTT are not counted. The
-    instance records the gateway figures from the day it started offering
-    them, so a range reaching further back shows them for part of it only. A
-    device on a public mesh is readable without credentials.
+    and per `window`. A packet that does not report its hop count, as sent by
+    older firmware, is counted but never as direct. Receptions forwarded
+    through MQTT are not counted. The instance records the gateway figures
+    from the hour it started offering them, so a range reaching further back
+    shows them for part of it only. A device on a public mesh is readable
+    without credentials.
 
     Args:
         range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.

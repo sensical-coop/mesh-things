@@ -71,6 +71,9 @@ SIGNAL_STEPS = {"snr": 2.5, "rssi": 10}
 FLOAT_FIELDS = frozenset({"rx_snr_sum", "rx_rssi_sum", "snr_diff_sum", "rssi_diff_sum", "direct_snr_sum"})
 # A packet relayed back to a gateway is still the same packet well within this.
 DEDUP_TTL_MS = 10 * MINUTE_MS
+# Extra time before a bucket closes. A direct copy of a packet heard late in an hour may
+# still arrive within the deduplication window and must count in that hour.
+CLOSE_DELAY_MS = {MESH_NODE_GATEWAYS: DEDUP_TTL_MS}
 
 
 def hops_of(event: dict) -> str:
@@ -203,7 +206,7 @@ class MeshStatsAggregator:
         if not rejected and not event.get("via_mqtt") and gateway not in (None, node):
             # A packet relayed back to the gateway it already reached is the same packet, and a
             # later direct reception counts in the hour the packet was counted, so no hour shows
-            # more direct packets than packets. Once that hour has closed, the upgrade is dropped.
+            # more direct packets than packets. That hour stays open through the dedup window.
             radio = self._radio_heard_by.setdefault(key, {})
             first_bucket, counted_direct = radio.get(gateway, (None, False))
             new_to_gateway = first_bucket is None
@@ -279,7 +282,7 @@ class MeshStatsAggregator:
         """
         watermark = max(self.watermark, watermark or 0)
         for measurement, grain in GRAINS.items():
-            closed = watermark - self.grace_ms - grain
+            closed = watermark - self.grace_ms - grain - CLOSE_DELAY_MS.get(measurement, 0)
             if closed < 0:
                 continue
             self._closed_until[measurement] = max(self._closed_until[measurement], closed - closed % grain + grain)
