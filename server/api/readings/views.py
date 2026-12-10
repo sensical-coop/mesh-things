@@ -8,6 +8,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+import mesh_things
 from mesh_things.channels import (
     channel_name,
     measurement_of,
@@ -495,7 +496,8 @@ class MeshStatsView(ReadingsAPIView):
         range_ = request.query_params.get("range", "24h")
         if range_ not in MESH_STATS_RANGES:
             raise ValidationError(f"range must be one of {', '.join(MESH_STATS_RANGES)}")
-        key = f"mesh-stats:{mesh_id}:{range_}"
+        # The version in the key keeps a body cached before a release from being served after it.
+        key = f"mesh-stats:{mesh_things.__version__}:{mesh_id}:{range_}"
         body = cache.get(key)
         if body is None:
             body = MeshStatsResponseSerializer(_mesh_stats(str(mesh_id), range_, datetime.now(timezone.utc))).data
@@ -573,7 +575,7 @@ class NodeTrafficView(ReadingsAPIView):
         range_ = request.query_params.get("range", "24h")
         if range_ not in NODE_TRAFFIC_WINDOWS:
             raise ValidationError(f"range must be one of {', '.join(NODE_TRAFFIC_WINDOWS)}")
-        key = f"node-traffic:{mesh_id}:{node_id}:{range_}"
+        key = f"node-traffic:{mesh_things.__version__}:{mesh_id}:{node_id}:{range_}"
         body = cache.get(key)
         if body is None:
             body = NodeTrafficResponseSerializer(

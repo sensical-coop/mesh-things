@@ -1,5 +1,6 @@
 """The readings views"""
 
+from unittest import mock
 from unittest.mock import MagicMock
 
 from django.core.cache import cache
@@ -592,6 +593,13 @@ class NodeTrafficTests(ReadingsTestCase):
             [(67, "TELEMETRY_APP", 5), (None, "ENCRYPTED", 2), (3, "POSITION_APP", 1)],
         )
         self.assertEqual(body["ports"][0]["points"], [{"time": "2026-10-01T00:00:00+00:00", "value": 5}])
+
+    def test_a_new_version_does_not_serve_a_body_cached_by_the_previous_one(self):
+        self.client.get(self.uuid_url("traffic"), **self.auth_headers())
+        with mock.patch("mesh_things.__version__", "99.0.0"):
+            self.client.get(self.uuid_url("traffic"), **self.auth_headers())
+
+        self.assertEqual(self.fake_client.node_traffic.call_count, 2)
 
     def test_public_meshes_only_without_credentials(self):
         self.assertEqual(self.client.get(self.node_url("traffic")).status_code, 404)
