@@ -171,9 +171,10 @@ def _consumer(store=None) -> PatternDetectionConsumer:
     return consumer
 
 
-def _records(values):
+def _records(values, first_offset=0):
     return {"tp": [
-        MagicMock(value=json.dumps({"mesh_id": MESH, "node_id": DEVICE, "rx_time": 1_790_000_000 + i * 600,
+        MagicMock(topic="mesh.telemetry.decoded.v1", partition=0, offset=first_offset + i,
+                  value=json.dumps({"mesh_id": MESH, "node_id": DEVICE, "rx_time": 1_790_000_000 + (first_offset + i) * 600,
                                     "payload_kind": "telemetry:environment_metrics",
                                     "payload": {"environment_metrics": {"temperature": v}}}).encode())
         for i, v in enumerate(values)
@@ -213,6 +214,28 @@ class TestConsumer:
 
         assert list(consumer.store.zset) == [f"{MESH}:{DEVICE}:{TEMPERATURE}"]
         assert consumer.data_consumer.commit.call_count == 1  # the first batch only
+
+    def test_readings_delivered_again_after_a_crash_are_not_counted_twice(self):
+        store = FakeStore()
+        _consumer(store).process_batch(_records([50.0, 51.0]), now_ms=NOW_MS)
+
+        # Not committed before the crash, so the same two readings come again.
+        restarted = _consumer(store)
+        restarted.process_batch(_records([50.0, 51.0]), now_ms=NOW_MS + 60_000)
+
+        state = json.loads(store.hash[f"{MESH}:{DEVICE}:{TEMPERATURE}"])
+        assert (state["range_streak"], state["pending"]) == (2, [])
+
+    def test_alarms_already_due_are_sent_before_a_burst_can_mark_them_a_replay(self):
+        store = FakeStore()
+        _consumer(store).process_batch(_records([50.0, 51.0, 52.0]), now_ms=NOW_MS)
+
+        # Back after the hold ended, with a backlog of readings arriving all at once.
+        restarted = _consumer(store)
+        restarted.process_batch(_records([20.0] * 10, first_offset=3), now_ms=NOW_MS + 60_000)
+
+        [alarm] = [c.kwargs["value"] for c in restarted.producer.send.call_args_list]
+        assert alarm["detector"] == "range" and "replay" not in alarm
 
     def test_redis_being_away_leaves_the_batch_uncommitted_instead_of_skipping_it(self):
         consumer = _consumer()

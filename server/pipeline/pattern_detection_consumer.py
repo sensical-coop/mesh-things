@@ -83,11 +83,18 @@ class PatternDetectionConsumer:
         else:
             self.store.zadd(RELEASE_KEY, {key: state["release_at"]})
 
-    def process(self, event: dict, now_ms: int) -> None:
-        """Check one decoded or derived event, keeping each channel's state and held alarms."""
+    def process(self, event: dict, now_ms: int, partition: str, offset: int) -> None:
+        """Check one decoded or derived event, keeping each channel's state and held alarms.
+
+        Each state records the last offset it took in from each partition, so a reading
+        delivered again after a crash is not counted twice.
+        """
         for obs in observations_from_event(event):
             key = channel_key(obs)
             state = self._load(key)
+            if state["offsets"].get(partition, -1) >= offset:
+                continue
+            state["offsets"][partition] = offset
             due_now = self.detector.observe(obs, state, now_ms)
             if due_now:
                 # Through the held list too, so they are only forgotten once sent.
@@ -113,10 +120,12 @@ class PatternDetectionConsumer:
     def process_batch(self, messages, now_ms: int | None = None) -> None:
         """Check one poll batch, send the alarms due, then commit."""
         now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+        # Alarms already due go out first, or a burst in this batch would mark them as a replay.
+        self.release_due(now_ms)
         for records in messages.values():
             for record in records:
                 try:
-                    self.process(json.loads(record.value), now_ms)
+                    self.process(json.loads(record.value), now_ms, f"{record.topic}:{record.partition}", record.offset)
                 except STORE_UNAVAILABLE:
                     # Redis being away is not the message's fault: leave the batch uncommitted and restart.
                     raise

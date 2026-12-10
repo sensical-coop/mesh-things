@@ -69,6 +69,8 @@ def new_state() -> dict:
         "arrivals": [],
         "pending": [],
         "release_at": None,
+        # "<topic>:<partition>" -> the last offset applied to this state, set by the consumer.
+        "offsets": {},
     }
 
 
