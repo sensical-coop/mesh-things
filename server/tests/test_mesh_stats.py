@@ -109,7 +109,8 @@ def test_offsets_are_held_back_until_every_bucket_holding_them_closes():
     assert len(_rows(agg, MESH_TRAFFIC)) == 1
     assert agg.committable() == {0: 10}
 
-    agg.close(watermark=T0 + HOUR_MS + 2 * MINUTE_MS)
+    # Node gateways close last, once the dedup window has passed too.
+    agg.close(watermark=T0 + HOUR_MS + 12 * MINUTE_MS)
     assert agg.rows() == []
     assert agg.committable() == {0: 12}
 
@@ -202,3 +203,81 @@ def test_packet_types_are_counted_per_node_once_per_packet():
         (("mesh_id", "m1"), ("node_id", "7"), ("portnum", "67")): {"packets": 1},
         (("mesh_id", "m1"), ("node_id", "7"), ("portnum", "unknown")): {"packets": 1},
     }
+
+
+def _node_gateways(agg):
+    return {dict(tags)["gateway_id"]: fields for tags, fields in _rows(agg, "mesh_node_gateways").items()}
+
+
+def test_each_gateway_counts_a_nodes_packet_once_and_direct_if_heard_with_no_hop():
+    agg = MeshStatsAggregator()
+    agg.add(_event(gateway_id=100, rx_snr=6.0), T0)  # direct
+    agg.add(_event(gateway_id=100, hop_limit=2, rx_snr=1.0), T0 + 300)  # the same packet relayed back
+    agg.add(_event(gateway_id=200, hop_limit=2), T0 + 100)  # relayed only
+    agg.add(_event(packet_id=2, gateway_id=200, hop_limit=2), T0 + 1000)  # relayed first...
+    agg.add(_event(packet_id=2, gateway_id=200, rx_snr=4.0), T0 + 1200)  # ...then direct
+
+    assert _node_gateways(agg) == {
+        "100": {"packets": 1, "direct_packets": 1, "direct_snr_sum": 6.0},
+        "200": {"packets": 2, "direct_packets": 1, "direct_snr_sum": 4.0},
+    }
+
+
+def _node_gateway_rows_by_hour(agg):
+    return {
+        (row["tags"]["gateway_id"], row["time"]): row["fields"]
+        for row in agg.rows()
+        if row["measurement"] == "mesh_node_gateways"
+    }
+
+
+def test_a_direct_reception_after_the_hour_counts_in_the_hour_the_packet_was_counted():
+    agg = MeshStatsAggregator()
+    agg.add(_event(hop_limit=2), T0 + HOUR_MS - 1000)  # relayed, last second of hour 0
+    agg.add(_event(rx_snr=5.0), T0 + HOUR_MS + 1000)  # direct, hour 1, while hour 0 is open
+
+    hour_0 = datetime.fromtimestamp(T0 / 1000, tz=timezone.utc)
+    assert _node_gateway_rows_by_hour(agg) == {
+        ("100", hour_0): {"packets": 1, "direct_packets": 1, "direct_snr_sum": 5.0}
+    }
+
+
+def test_a_direct_reception_within_the_dedup_window_counts_after_the_usual_close():
+    agg = MeshStatsAggregator()
+    agg.add(_event(hop_limit=2), T0 + HOUR_MS - 1000)
+    agg.close(T0 + HOUR_MS + 2 * MINUTE_MS)  # past the grace, but hour 0 stays open for node gateways
+
+    agg.add(_event(rx_snr=5.0), T0 + HOUR_MS + 3 * MINUTE_MS)
+
+    hour_0 = datetime.fromtimestamp(T0 / 1000, tz=timezone.utc)
+    assert _node_gateway_rows_by_hour(agg) == {
+        ("100", hour_0): {"packets": 1, "direct_packets": 1, "direct_snr_sum": 5.0}
+    }
+
+
+def test_node_gateway_hours_close_once_the_dedup_window_has_passed():
+    agg = MeshStatsAggregator()
+    agg.add(_event(hop_limit=2), T0 + HOUR_MS - 1000)
+
+    agg.close(T0 + HOUR_MS + 2 * MINUTE_MS)
+    assert _node_gateway_rows_by_hour(agg) != {}
+
+    agg.close(T0 + HOUR_MS + 12 * MINUTE_MS)
+    assert _node_gateway_rows_by_hour(agg) == {}
+
+
+def test_node_gateways_leave_out_mqtt_rejected_nodes_and_self_receptions():
+    agg = MeshStatsAggregator()
+    agg.add(_event(gateway_id=100, via_mqtt=True), T0)
+    agg.add(_event(packet_id=2, rejected=True), T0)
+    agg.add(_event(packet_id=3, gateway_id=7), T0)  # the node is its own gateway
+    agg.add(_event(packet_id=4, gateway_id=None), T0)
+
+    assert _node_gateways(agg) == {}
+
+
+def test_a_direct_reception_without_signal_counts_the_packet_but_not_as_direct():
+    agg = MeshStatsAggregator()
+    agg.add(_event(rx_snr=None, rx_rssi=None), T0)
+
+    assert _node_gateways(agg) == {"100": {"packets": 1, "direct_packets": 0, "direct_snr_sum": 0.0}}

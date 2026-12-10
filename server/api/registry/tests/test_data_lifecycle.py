@@ -8,6 +8,7 @@ from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
 from common.alarm_counts import ALARM_COUNTS_BUCKET, ALARMS_BUCKET
+from common.mesh_stats import MESH_STATS_BUCKET
 from registry import data_lifecycle
 from registry.data_store import DataStore, partition_start
 from registry.models import DataDeletion, Source, TermsAcceptance, TermsKind
@@ -375,14 +376,14 @@ class DataStoreTests(SimpleTestCase):
 
         self.store.delete_mesh_readings(MESH, datetime.now(dt_timezone.utc))
 
-        self.assertEqual(self.delete_api.delete.call_count, 3)
+        self.assertEqual(self.delete_api.delete.call_count, 4)
         self.s3.delete_objects.assert_not_called()
 
-    def test_the_mesh_alarms_and_their_counts_go_too(self):
+    def test_the_mesh_alarms_counts_and_traffic_statistics_go_too(self):
         self.store.delete_mesh_readings(MESH, datetime.now(dt_timezone.utc))
 
         buckets = [c.kwargs["bucket"] for c in self.delete_api.delete.call_args_list]
-        self.assertEqual(buckets, ["telemetry", ALARMS_BUCKET, ALARM_COUNTS_BUCKET])
+        self.assertEqual(buckets, ["telemetry", ALARMS_BUCKET, ALARM_COUNTS_BUCKET, MESH_STATS_BUCKET])
 
 
 @override_settings(SINKS_MAX_OFFLINE_HOURS=24, SINKS_MAX_QUEUED=100)

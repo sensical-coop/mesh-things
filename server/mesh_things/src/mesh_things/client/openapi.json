@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.9.2"
+    "version": "0.9.6"
   },
   "paths": {
     "/algorithms": {
@@ -3810,7 +3810,7 @@
     "/readings/devices/{device_uuid}/traffic": {
       "get": {
         "operationId": "readings_devices_traffic_retrieve",
-        "description": "A device's packets over a fixed range, addressed by its registration ID.",
+        "description": "Return how much a node transmitted over a fixed range, and of which kinds of packet.\n\nCounts every packet the mesh's gateways heard from the node, including ones\nthat could not be decrypted (`portnum` null). Kept per hour, so the range\nstarts at `hourly_start`, the whole hour on or before its start. Each kind\nof packet carries its own series per `window` alongside the total, so a\nchart can be stacked by kind.\n\n`gateways` lists the gateways that heard the node over the air, most\npackets first: how many of its packets each heard, how many of those with\nno hop in between, and the mean SNR of those direct receptions, overall\nand per `window`. A packet that does not report its hop count, as sent by\nolder firmware, is counted but never as direct. Receptions forwarded\nthrough MQTT are not counted. The instance records the gateway figures\nfrom the hour it started offering them, so a range reaching further back\nshows them for part of it only. A device on a public mesh is readable\nwithout credentials.\n\nArgs:\n    range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.\n        Defaults to `24h`.",
         "parameters": [
           {
             "in": "path",
@@ -4307,7 +4307,7 @@
     "/readings/meshes/{mesh_id}/nodes/{node_id}/traffic": {
       "get": {
         "operationId": "readings_meshes_nodes_traffic_retrieve",
-        "description": "Return how much a node transmitted over a fixed range, and of which kinds of packet.\n\nCounts every packet the mesh's gateways heard from the node, including ones\nthat could not be decrypted (`portnum` null). Kept per hour, so the range\nstarts at `hourly_start`, the whole hour on or before its start. Each kind\nof packet carries its own series per `window` alongside the total, so a\nchart can be stacked by kind. A device on a public mesh is readable without\ncredentials.\n\nArgs:\n    range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.\n        Defaults to `24h`.",
+        "description": "Return how much a node transmitted over a fixed range, and of which kinds of packet.\n\nCounts every packet the mesh's gateways heard from the node, including ones\nthat could not be decrypted (`portnum` null). Kept per hour, so the range\nstarts at `hourly_start`, the whole hour on or before its start. Each kind\nof packet carries its own series per `window` alongside the total, so a\nchart can be stacked by kind.\n\n`gateways` lists the gateways that heard the node over the air, most\npackets first: how many of its packets each heard, how many of those with\nno hop in between, and the mean SNR of those direct receptions, overall\nand per `window`. A packet that does not report its hop count, as sent by\nolder firmware, is counted but never as direct. Receptions forwarded\nthrough MQTT are not counted. The instance records the gateway figures\nfrom the hour it started offering them, so a range reaching further back\nshows them for part of it only. A device on a public mesh is readable\nwithout credentials.\n\nArgs:\n    range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.\n        Defaults to `24h`.",
         "parameters": [
           {
             "in": "path",
@@ -8075,6 +8075,50 @@
           "owners"
         ]
       },
+      "NodeGateway": {
+        "type": "object",
+        "properties": {
+          "gateway_id": {
+            "type": "integer",
+            "description": "Node number of the gateway."
+          },
+          "gateway_uuid": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "The gateway's registration. Null when it is not registered on the mesh, or is rejected."
+          },
+          "packets": {
+            "type": "integer",
+            "description": "The node's packets this gateway heard over the air, each counted once."
+          },
+          "direct_packets": {
+            "type": "integer",
+            "description": "Of those, the packets it heard with no hop in between."
+          },
+          "snr_mean": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Mean SNR in dB of the direct receptions. Null when there are none."
+          },
+          "snr": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Point"
+            },
+            "description": "Mean SNR in dB of the direct receptions per `window`."
+          }
+        },
+        "required": [
+          "direct_packets",
+          "gateway_id",
+          "gateway_uuid",
+          "packets",
+          "snr",
+          "snr_mean"
+        ]
+      },
       "NodePort": {
         "type": "object",
         "properties": {
@@ -8140,9 +8184,17 @@
               "$ref": "#/components/schemas/Point"
             },
             "description": "Packets sent per `window`."
+          },
+          "gateways": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeGateway"
+            },
+            "description": "Gateways that heard the node over the air, most packets first."
           }
         },
         "required": [
+          "gateways",
           "hourly_start",
           "mesh_id",
           "node_id",

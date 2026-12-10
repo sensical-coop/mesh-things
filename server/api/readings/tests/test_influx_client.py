@@ -379,23 +379,41 @@ class MeshStatsTests(SimpleTestCase):
 class NodeTrafficTests(MeshStatsTests):
     def test_filters_every_query_to_the_node(self):
         self.client._query_api.query.side_effect = [
-            [self._table({"portnum": "67", "_value": 3}, {"portnum": "67", "_value": 1}), self._table({"portnum": "3", "_value": 1})],
+            [
+                self._table({"portnum": "67", "_field": "packets", "_value": 3}, {"portnum": "67", "_field": "packets", "_value": 1}),
+                self._table({"portnum": "3", "_field": "packets", "_value": 1}),
+            ],
             [self._table({"node_id": "7", "_field": "packets", "_value": 5}, {"node_id": "7", "_field": "receptions", "_value": 9})],
-            [self._table({"node_id": "7", "_value": 5})],
+            [self._table({"node_id": "7", "_field": "packets", "_value": 5})],
+            [
+                self._table({"gateway_id": "100", "_field": "packets", "_value": 4}),
+                self._table({"gateway_id": "100", "_field": "direct_packets", "_value": 2}),
+                self._table({"gateway_id": "100", "_field": "direct_snr_sum", "_value": 13.0}),
+                self._table({"gateway_id": "200", "_field": "packets", "_value": 1}),
+            ],
         ]
 
         result = self.client.node_traffic(MESH_ID, 7, "2026-09-30T00:00:00Z", "6h")
 
         queries = [c.args[0] for c in self.client._query_api.query.call_args_list]
+        self.assertEqual(len(queries), 4)
         for flux in queries:
             self.assertIn('r.node_id == "7"', flux)
-        self.assertIn('group(columns: ["portnum"])', queries[0])
+        self.assertIn('group(columns: ["portnum", "_field"])', queries[0])
         self.assertIn('aggregateWindow(every: 6h, fn: sum, createEmpty: false, timeSrc: "_start")', queries[0])
+        self.assertIn('r._measurement == "mesh_node_gateways"', queries[3])
+        self.assertIn('r._field == "packets" or r._field == "direct_packets" or r._field == "direct_snr_sum"', queries[3])
         point = lambda value: [{"time": self.T0.isoformat(), "value": value}]  # noqa: E731
-        # A kind's total is its series summed: one read, so they cannot disagree.
+        # Every total is its series summed: one read, so they cannot disagree.
         self.assertEqual(
             result["ports"], {"67": {"packets": 4, "points": point(3) + point(1)}, "3": {"packets": 1, "points": point(1)}}
         )
-        self.assertEqual(len(queries), 3)
         self.assertEqual(result["totals"], {"packets": 5, "receptions": 9})
         self.assertEqual(result["points"], point(5))
+        self.assertEqual(
+            result["gateways"],
+            {
+                "100": {"packets": 4, "direct_packets": 2, "snr_mean": 6.5, "snr": point(6.5)},
+                "200": {"packets": 1, "direct_packets": 0, "snr_mean": None, "snr": []},
+            },
+        )

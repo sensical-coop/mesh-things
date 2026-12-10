@@ -793,7 +793,28 @@ class Readings:
         """Data-quality figures for a device, addressed by its registration ID."""
 
     def devices_traffic_get(self, device_uuid: str, *, range: Literal['1h', '24h', '30d', '7d'] | None = None) -> Any:
-        """A device's packets over a fixed range, addressed by its registration ID."""
+        """Return how much a node transmitted over a fixed range, and of which kinds of packet.
+
+        Counts every packet the mesh's gateways heard from the node, including ones
+        that could not be decrypted (`portnum` null). Kept per hour, so the range
+        starts at `hourly_start`, the whole hour on or before its start. Each kind
+        of packet carries its own series per `window` alongside the total, so a
+        chart can be stacked by kind.
+
+        `gateways` lists the gateways that heard the node over the air, most
+        packets first: how many of its packets each heard, how many of those with
+        no hop in between, and the mean SNR of those direct receptions, overall
+        and per `window`. A packet that does not report its hop count, as sent by
+        older firmware, is counted but never as direct. Receptions forwarded
+        through MQTT are not counted. The instance records the gateway figures
+        from the hour it started offering them, so a range reaching further back
+        shows them for part of it only. A device on a public mesh is readable
+        without credentials.
+
+        Args:
+            range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.
+                Defaults to `24h`.
+        """
 
     def exports_list(self) -> Any:
         """List the caller's exports of every mesh from the last 30 days, newest first.
@@ -902,8 +923,17 @@ class Readings:
         that could not be decrypted (`portnum` null). Kept per hour, so the range
         starts at `hourly_start`, the whole hour on or before its start. Each kind
         of packet carries its own series per `window` alongside the total, so a
-        chart can be stacked by kind. A device on a public mesh is readable without
-        credentials.
+        chart can be stacked by kind.
+
+        `gateways` lists the gateways that heard the node over the air, most
+        packets first: how many of its packets each heard, how many of those with
+        no hop in between, and the mean SNR of those direct receptions, overall
+        and per `window`. A packet that does not report its hop count, as sent by
+        older firmware, is counted but never as direct. Receptions forwarded
+        through MQTT are not counted. The instance records the gateway figures
+        from the hour it started offering them, so a range reaching further back
+        shows them for part of it only. A device on a public mesh is readable
+        without credentials.
 
         Args:
             range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.
@@ -1969,7 +1999,28 @@ class AsyncReadings:
         """Data-quality figures for a device, addressed by its registration ID."""
 
     async def devices_traffic_get(self, device_uuid: str, *, range: Literal['1h', '24h', '30d', '7d'] | None = None) -> Any:
-        """A device's packets over a fixed range, addressed by its registration ID."""
+        """Return how much a node transmitted over a fixed range, and of which kinds of packet.
+
+        Counts every packet the mesh's gateways heard from the node, including ones
+        that could not be decrypted (`portnum` null). Kept per hour, so the range
+        starts at `hourly_start`, the whole hour on or before its start. Each kind
+        of packet carries its own series per `window` alongside the total, so a
+        chart can be stacked by kind.
+
+        `gateways` lists the gateways that heard the node over the air, most
+        packets first: how many of its packets each heard, how many of those with
+        no hop in between, and the mean SNR of those direct receptions, overall
+        and per `window`. A packet that does not report its hop count, as sent by
+        older firmware, is counted but never as direct. Receptions forwarded
+        through MQTT are not counted. The instance records the gateway figures
+        from the hour it started offering them, so a range reaching further back
+        shows them for part of it only. A device on a public mesh is readable
+        without credentials.
+
+        Args:
+            range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.
+                Defaults to `24h`.
+        """
 
     async def exports_list(self) -> Any:
         """List the caller's exports of every mesh from the last 30 days, newest first.
@@ -2078,8 +2129,17 @@ class AsyncReadings:
         that could not be decrypted (`portnum` null). Kept per hour, so the range
         starts at `hourly_start`, the whole hour on or before its start. Each kind
         of packet carries its own series per `window` alongside the total, so a
-        chart can be stacked by kind. A device on a public mesh is readable without
-        credentials.
+        chart can be stacked by kind.
+
+        `gateways` lists the gateways that heard the node over the air, most
+        packets first: how many of its packets each heard, how many of those with
+        no hop in between, and the mean SNR of those direct receptions, overall
+        and per `window`. A packet that does not report its hop count, as sent by
+        older firmware, is counted but never as direct. Receptions forwarded
+        through MQTT are not counted. The instance records the gateway figures
+        from the hour it started offering them, so a range reaching further back
+        shows them for part of it only. A device on a public mesh is readable
+        without credentials.
 
         Args:
             range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.
