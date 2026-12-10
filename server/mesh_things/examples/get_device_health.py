@@ -49,7 +49,8 @@ def main():
 
     print("\nGateways that heard it over the air:")
     for gateway in traffic["gateways"]:
-        share = f"{gateway['packets'] / traffic['packets']:.0%}" if traffic["packets"] else "-"
+        # The node's total and each gateway's count can split a packet at the range's edges differently.
+        share = f"{min(gateway['packets'] / traffic['packets'], 1):.0%}" if traffic["packets"] else "-"
         snr = "-" if gateway["snr_mean"] is None else f"{gateway['snr_mean']:.1f} dB"
         print(
             f"  {node_ids.to_hex(gateway['gateway_id']):<12} {gateway['packets']} packet(s) ({share}), "

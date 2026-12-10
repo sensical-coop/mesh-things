@@ -105,7 +105,7 @@ class MeshStatsAggregator:
         self._seen: dict[tuple, int] = {}
         # Packet key -> {gateway: (snr, rssi) or None}, for as long as the packet is in _seen.
         self._heard_by: dict[tuple, dict] = {}
-        # Packet key -> {gateway: whether it has been counted as direct}, over the air only.
+        # Packet key -> {gateway: (hour it was counted in, whether as direct)}, over the air only.
         self._radio_heard_by: dict[tuple, dict] = {}
         # (mesh_id, node_id, gateway_id, bucket_start) -> samples, snr_sum, first_seen, last_seen
         self._links: dict[tuple, dict] = {}
@@ -132,8 +132,8 @@ class MeshStatsAggregator:
                 lowest = self._offsets[(measurement, bucket)]
                 lowest[partition] = min(lowest.get(partition, offset), offset)
 
-        def count(measurement, tags, **fields):
-            bucket = self._bucket(measurement, at_ms)
+        def count(measurement, tags, bucket=None, **fields):
+            bucket = self._bucket(measurement, at_ms) if bucket is None else bucket
             row = self._rows.setdefault((measurement, tuple(sorted(tags.items())), bucket), defaultdict(float))
             for name, value in fields.items():
                 row[name] += value
@@ -201,15 +201,21 @@ class MeshStatsAggregator:
         if relay and gateway is not None and hops not in ("0", UNKNOWN) and not event.get("via_mqtt"):
             count(MESH_RELAYS, {"mesh_id": mesh_id, "gateway_id": str(gateway), "relay": str(relay)}, receptions=1)
         if not rejected and not event.get("via_mqtt") and gateway not in (None, node):
-            # A packet relayed back to the gateway it already reached is the same packet.
+            # A packet relayed back to the gateway it already reached is the same packet, and a
+            # later direct reception counts in the hour the packet was counted, so no hour shows
+            # more direct packets than packets. Once that hour has closed, the upgrade is dropped.
             radio = self._radio_heard_by.setdefault(key, {})
-            new_to_gateway = gateway not in radio
-            direct = heard and hops == "0" and not radio.get(gateway, False)
-            if new_to_gateway or direct:
-                radio[gateway] = radio.get(gateway, False) or direct
+            first_bucket, counted_direct = radio.get(gateway, (None, False))
+            new_to_gateway = first_bucket is None
+            if new_to_gateway:
+                first_bucket = self._bucket(MESH_NODE_GATEWAYS, at_ms)
+            direct = heard and hops == "0" and not counted_direct
+            if new_to_gateway or (direct and first_bucket >= self._closed_until[MESH_NODE_GATEWAYS]):
+                radio[gateway] = (first_bucket, counted_direct or direct)
                 count(
                     MESH_NODE_GATEWAYS,
                     {"mesh_id": mesh_id, "node_id": str(node), "gateway_id": str(gateway)},
+                    bucket=first_bucket,
                     packets=int(new_to_gateway),
                     direct_packets=int(direct),
                     direct_snr_sum=snr if direct else 0,

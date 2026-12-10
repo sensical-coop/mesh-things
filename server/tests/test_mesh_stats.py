@@ -222,6 +222,35 @@ def test_each_gateway_counts_a_nodes_packet_once_and_direct_if_heard_with_no_hop
     }
 
 
+def _node_gateway_rows_by_hour(agg):
+    return {
+        (row["tags"]["gateway_id"], row["time"]): row["fields"]
+        for row in agg.rows()
+        if row["measurement"] == "mesh_node_gateways"
+    }
+
+
+def test_a_direct_reception_after_the_hour_counts_in_the_hour_the_packet_was_counted():
+    agg = MeshStatsAggregator()
+    agg.add(_event(hop_limit=2), T0 + HOUR_MS - 1000)  # relayed, last second of hour 0
+    agg.add(_event(rx_snr=5.0), T0 + HOUR_MS + 1000)  # direct, hour 1, while hour 0 is open
+
+    hour_0 = datetime.fromtimestamp(T0 / 1000, tz=timezone.utc)
+    assert _node_gateway_rows_by_hour(agg) == {
+        ("100", hour_0): {"packets": 1, "direct_packets": 1, "direct_snr_sum": 5.0}
+    }
+
+
+def test_a_direct_reception_after_the_packets_hour_closed_is_dropped():
+    agg = MeshStatsAggregator()
+    agg.add(_event(hop_limit=2), T0 + HOUR_MS - 1000)
+    agg.close(T0 + HOUR_MS + 2 * MINUTE_MS)  # hour 0 is written and forgotten
+
+    agg.add(_event(rx_snr=5.0), T0 + HOUR_MS + 3 * MINUTE_MS)
+
+    assert _node_gateway_rows_by_hour(agg) == {}
+
+
 def test_node_gateways_leave_out_mqtt_rejected_nodes_and_self_receptions():
     agg = MeshStatsAggregator()
     agg.add(_event(gateway_id=100, via_mqtt=True), T0)
