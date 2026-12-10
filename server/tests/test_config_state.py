@@ -1,8 +1,11 @@
 """The gateway config shared by the lite decode consumer and the bridge."""
 import json
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
-from pipeline.config_state import apply_config_event, replay_to_end
+import pytest
+from kafka import TopicPartition
+
+from pipeline.config_state import apply_config_event, replay_consumer, replay_to_end
 
 
 def _value(**event) -> bytes:
@@ -100,3 +103,24 @@ def test_a_bad_record_does_not_stop_the_replay():
         raise ValueError("bad")
 
     assert replay_to_end(_FakeConsumer({"a": 2}), explode) == 2
+
+
+def test_replay_consumer_assigns_every_partition_of_every_topic_from_the_start():
+    with patch("pipeline.config_state.KafkaConsumer") as kafka:
+        consumer = kafka.return_value
+        consumer.partitions_for_topic.side_effect = lambda topic: {"keys": {0}, "rejections": {0, 1}}[topic]
+
+        replay_consumer("kafka:9092", "keys", "rejections")
+
+    kafka.assert_called_once_with(bootstrap_servers="kafka:9092", group_id=None, enable_auto_commit=False)
+    partitions = [TopicPartition("keys", 0), TopicPartition("rejections", 0), TopicPartition("rejections", 1)]
+    consumer.assign.assert_called_once_with(partitions)
+    consumer.seek_to_beginning.assert_called_once_with(*partitions)
+
+
+def test_replay_consumer_refuses_a_topic_without_partitions():
+    with patch("pipeline.config_state.KafkaConsumer") as kafka:
+        kafka.return_value.partitions_for_topic.side_effect = lambda topic: {"keys": {0}}.get(topic)
+
+        with pytest.raises(RuntimeError, match="rejections"):
+            replay_consumer("kafka:9092", "keys", "rejections")

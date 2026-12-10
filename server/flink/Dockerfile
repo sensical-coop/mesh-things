@@ -30,7 +30,7 @@ RUN pip install --no-cache-dir --no-deps --no-build-isolation .
 RUN mkdir -p /opt/flink/checkpoints /opt/flink/savepoints && chown -R flink:flink /opt/flink/checkpoints /opt/flink/savepoints
 
 WORKDIR /opt/flink/usrlib
-COPY flink/decode_job.py flink/postprocessing_job.py flink/pattern_detection_job.py flink/absence_detection_job.py .
+COPY flink/postprocessing_job.py flink/pattern_detection_job.py flink/absence_detection_job.py .
 # Detached submission and the watchdog - see the scripts.
 COPY --chmod=0755 flink/submit-job.sh flink/watch-jobs.sh .
 

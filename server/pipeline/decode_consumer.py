@@ -10,7 +10,7 @@ from aiohttp import web
 from kafka import KafkaConsumer, KafkaProducer
 
 from common import decode
-from pipeline.config_state import apply_config_event
+from pipeline.config_state import apply_config_event, replay_consumer, replay_to_end
 from tools.healthcheck import KafkaConsumerHealth
 
 log = structlog.get_logger()
@@ -38,7 +38,7 @@ class _ProducerHealth:
 
 
 class DecodeConsumer(object):
-    """Lite decode"""
+    """Decrypts and decodes raw packets into the decoded, sightings, sensor discovery and traffic topics."""
 
     def __init__(self, kafka_bootstrap_server):
         self.kafka_bootstrap_server = kafka_bootstrap_server
@@ -56,13 +56,9 @@ class DecodeConsumer(object):
         self.node_rejections_topic = os.environ.get(
             'REGISTRY__NODE_REJECTIONS_KAFKA_TOPIC', 'mesh.node_rejections.v1'
         )
-        self.config_consumer = KafkaConsumer(
-            bootstrap_servers=kafka_bootstrap_server,
-            group_id='decode-consumer-config-group',
-            enable_auto_commit=True,
-            auto_offset_reset="earliest",
-        )
-        self.config_consumer.subscribe(topics=[self.keys_topic, self.node_rejections_topic])
+        # No group: every start replays both compacted topics, or the state would begin
+        # empty and every packet would be dropped as coming from an unregistered gateway.
+        self.config_consumer = replay_consumer(kafka_bootstrap_server, self.keys_topic, self.node_rejections_topic)
 
         self.decoded_topic = os.environ['PROTO_DECODE__KAFKA_TOPIC']
         self.devices_topic = os.environ.get('REGISTRY__DEVICES_KAFKA_TOPIC', 'mesh.devices.v1')
@@ -83,22 +79,26 @@ class DecodeConsumer(object):
         self.config_consumer_health = KafkaConsumerHealth(self.config_consumer, topic=self.keys_topic)
         self.producer_health = _ProducerHealth(self.producer, topic=self.decoded_topic)
 
+    def replay_config(self) -> None:
+        """Rebuild the gateway keys and node rejections before any packet is decoded."""
+        read = replay_to_end(self.config_consumer, self._apply_config_record)
+        log.info("Gateway config replayed", records=read, gateways=len(self.gateway_state))
+
     async def consume_config(self):
-        """Same as decode_job.py's process_broadcast_element. Keeps
-        gateway_state/rejected_nodes updated from the same two kafka
-        topics registry publishes to."""
+        """Keep the gateway keys and node rejections current as the registry publishes changes."""
         while True:
-            messages = self.config_consumer.poll(timeout_ms=1000)
-            for topic_partition, records in messages.items():
+            # A short poll, since it blocks the event loop the packets are decoded on.
+            for records in self.config_consumer.poll(timeout_ms=100).values():
                 for record in records:
                     try:
-                        self._apply_config_event(topic_partition.topic, record.value)
+                        self._apply_config_record(record)
                     except Exception as e:
                         log.exception("Bad config message skipped", exc_info=e)
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.5)
 
-    def _apply_config_event(self, topic, value):
-        apply_config_event(self.gateway_state, self.rejected_nodes, topic == self.node_rejections_topic, value)
+    def _apply_config_record(self, record) -> None:
+        is_rejection = record.topic == self.node_rejections_topic
+        apply_config_event(self.gateway_state, self.rejected_nodes, is_rejection, record.value)
 
     async def consume_decode(self):
         while True:
@@ -213,6 +213,7 @@ def main():
         kafka_bootstrap_server = os.environ['KAFKA_BOOTSTRAP']
 
     consumer = DecodeConsumer(kafka_bootstrap_server=kafka_bootstrap_server)
+    consumer.replay_config()
 
     log.info("Starting decode consumer...")
     loop = asyncio.new_event_loop()

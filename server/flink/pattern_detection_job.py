@@ -55,7 +55,7 @@ def _udf_log_exception(message: str) -> None:
 
 
 # Config from registry. Three kinds share this map, distinguished by the key
-# shape (same pattern decode_job.py uses for its two merged broadcast streams):
+# shape:
 #   "<measurement>.<field>"             -> {"kind": "variant_config", default_reading_interval_seconds, default_enabled_detectors}
 #   "<mesh_id>:<device_id>"             -> {"kind": "device_intervals", reading_interval_seconds, publish_interval_seconds}
 #   "<mesh_id>:<device_id>:<channel>"   -> {"kind": "measurement_alarms", enabled_detectors, valid_min, valid_max}

@@ -190,7 +190,7 @@ def test_the_admin_ui_ports_are_not_published_by_default():
 # These are one-shot: they submit detached and exit. Two properties have to
 # hold together, and losing either silently reintroduces a real incident.
 
-FLINK_SUBMITTERS = ["flink-job", "postprocessing-job", "pattern-detection-job", "absence-detection-job"]
+FLINK_SUBMITTERS = ["postprocessing-job", "pattern-detection-job", "absence-detection-job"]
 
 
 @pytest.mark.parametrize("service", FLINK_SUBMITTERS)
@@ -411,9 +411,7 @@ def test_services_sharing_a_dockerfile_share_one_image():
     )
 
 
-# lite/full split (docs/done.md#0): decode now has two mutually exclusive
-# runtimes, one per tier, so a typo'd or missing profile tag can silently
-# drop decode from both, or run it twice.
+# A typo'd or missing profile tag can silently drop a service, such as decode, from a tier.
 
 KNOWN_PROFILES = {"full", "lite", "quality", "bridge-pool", "minio", "sinks", "monitor", "kafka-ui"}
 
@@ -424,16 +422,16 @@ def test_profiles_are_known_values():
         for profile in svc.get("profiles") or []:
             assert profile in KNOWN_PROFILES, f"{name} has unknown profile {profile!r}"
 
-def test_decode_runtimes_are_mutually_exclusive_per_tier():
-    """flink-job (full, exactly-once) and decode_consumer (lite, at-least-once) both consume
-    the raw topic - running both under the same profile would double-decode every packet."""
-    flink_profiles = set(BASE_SERVICES["flink-job"].get("profiles") or [])
-    consumer_profiles = set(BASE_SERVICES["decode_consumer"].get("profiles") or [])
-
-    assert flink_profiles and consumer_profiles, "both decode runtimes must be tier-tagged"
-    assert not (flink_profiles & consumer_profiles), (
-        "flink-job and decode_consumer share a profile - double decode"
-    )
+def test_decode_runs_once_in_both_tiers():
+    """decode_consumer is the only decoder: a second one on the raw topic would decode every packet twice."""
+    assert set(BASE_SERVICES["decode_consumer"]["profiles"]) == {"lite", "full"}
+    decoders = [
+        name
+        for name, svc in BASE_SERVICES.items()
+        if "decode" in " ".join(map(str, svc.get("command") or [])) and name != "decode_consumer"
+    ]
+    assert not decoders, f"another service decodes the raw topic too: {decoders}"
+    assert not (ROOT / "server" / "flink" / "decode_job.py").exists()
 
 def test_sinks_are_opt_in_on_lite():
     """A plain lite install must not gain a service publishing readings for third parties."""
