@@ -379,8 +379,7 @@ class MeshStatsTests(SimpleTestCase):
 class NodeTrafficTests(MeshStatsTests):
     def test_filters_every_query_to_the_node(self):
         self.client._query_api.query.side_effect = [
-            [self._table({"portnum": "67", "_value": 4}), self._table({"portnum": "3", "_value": 1})],
-            [self._table({"portnum": "67", "_field": "packets", "_value": 4}, {"portnum": "3", "_field": "packets", "_value": 1})],
+            [self._table({"portnum": "67", "_value": 3}, {"portnum": "67", "_value": 1}), self._table({"portnum": "3", "_value": 1})],
             [self._table({"node_id": "7", "_field": "packets", "_value": 5}, {"node_id": "7", "_field": "receptions", "_value": 9})],
             [self._table({"node_id": "7", "_value": 5})],
         ]
@@ -393,8 +392,10 @@ class NodeTrafficTests(MeshStatsTests):
         self.assertIn('group(columns: ["portnum"])', queries[0])
         self.assertIn('aggregateWindow(every: 6h, fn: sum, createEmpty: false, timeSrc: "_start")', queries[0])
         point = lambda value: [{"time": self.T0.isoformat(), "value": value}]  # noqa: E731
+        # A kind's total is its series summed: one read, so they cannot disagree.
         self.assertEqual(
-            result["ports"], {"67": {"packets": 4, "points": point(4)}, "3": {"packets": 1, "points": point(1)}}
+            result["ports"], {"67": {"packets": 4, "points": point(3) + point(1)}, "3": {"packets": 1, "points": point(1)}}
         )
+        self.assertEqual(len(queries), 3)
         self.assertEqual(result["totals"], {"packets": 5, "receptions": 9})
         self.assertEqual(result["points"], point(5))

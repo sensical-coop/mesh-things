@@ -294,10 +294,12 @@ from(bucket: "{MESH_STATS_BUCKET}")
         hourly_start = _validate_range_bound(hourly_start, "hourly_start")
         window = _validate_duration(window, "window")
         node = f'r.node_id == "{int(node_id)}"'
-        port_points = self._packet_series(mesh_id, MESH_NODE_PORTS, node, hourly_start, window, "portnum")
+        # Each total is its own series summed, so the two always come from the same read.
         ports = {
-            portnum: {"packets": int(fields.get("packets", 0)), "points": port_points.get(portnum, [])}
-            for portnum, fields in self._sums(mesh_id, MESH_NODE_PORTS, hourly_start, "portnum", where=node).items()
+            portnum: {"packets": sum(point["value"] for point in points), "points": points}
+            for portnum, points in self._packet_series(
+                mesh_id, MESH_NODE_PORTS, node, hourly_start, window, "portnum"
+            ).items()
         }
         totals = self._sums(mesh_id, MESH_NODE_TRAFFIC, hourly_start, "node_id", where=node).get(str(int(node_id)), {})
         points = self._packet_series(mesh_id, MESH_NODE_TRAFFIC, node, hourly_start, window, "node_id")
