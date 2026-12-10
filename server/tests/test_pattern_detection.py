@@ -3,6 +3,7 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
+import redis
 
 from mesh_things.detectors import REPLAY_HOLD_SECONDS
 from pipeline.pattern_detection import PatternDetector, channel_key, new_state, observations_from_event
@@ -212,6 +213,15 @@ class TestConsumer:
 
         assert list(consumer.store.zset) == [f"{MESH}:{DEVICE}:{TEMPERATURE}"]
         assert consumer.data_consumer.commit.call_count == 1  # the first batch only
+
+    def test_redis_being_away_leaves_the_batch_uncommitted_instead_of_skipping_it(self):
+        consumer = _consumer()
+        consumer.store.hget = MagicMock(side_effect=redis.ConnectionError("redis down"))
+
+        with pytest.raises(redis.ConnectionError):
+            consumer.process_batch(_records([50.0]), now_ms=NOW_MS)
+
+        consumer.data_consumer.commit.assert_not_called()
 
     def test_the_state_is_kept_under_each_channels_key(self):
         consumer = _consumer()

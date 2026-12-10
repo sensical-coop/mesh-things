@@ -26,6 +26,8 @@ log = structlog.get_logger()
 STATE_KEY = "patterns:state"
 # Sorted set of channels holding alarms, scored by when they are released (epoch ms).
 RELEASE_KEY = "patterns:release"
+# Errors that mean Redis is unreachable, not that a message is bad.
+STORE_UNAVAILABLE = (redis.ConnectionError, redis.TimeoutError)
 
 
 class PatternDetectionConsumer:
@@ -115,6 +117,9 @@ class PatternDetectionConsumer:
             for record in records:
                 try:
                     self.process(json.loads(record.value), now_ms)
+                except STORE_UNAVAILABLE:
+                    # Redis being away is not the message's fault: leave the batch uncommitted and restart.
+                    raise
                 except Exception as e:
                     # Not retryable: the same message would fail the same way.
                     log.exception("Pattern detection failed, message skipped", exc_info=e)
@@ -181,7 +186,13 @@ def main():
     else:
         kafka_bootstrap_server = os.environ["KAFKA_BOOTSTRAP"]
 
-    store = redis.Redis.from_url(os.environ.get("PIPELINE__REDIS_URL") or "redis://redis:6379/3", decode_responses=True)
+    store = redis.Redis.from_url(
+        os.environ.get("PIPELINE__REDIS_URL") or "redis://redis:6379/3",
+        decode_responses=True,
+        # A frozen Redis fails the call rather than hanging the consumer.
+        socket_timeout=10,
+        socket_connect_timeout=10,
+    )
     consumer = PatternDetectionConsumer(kafka_bootstrap_server, store)
     consumer.replay_config()
     log.info("Starting pattern detection consumer")
