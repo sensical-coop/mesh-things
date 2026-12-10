@@ -1,4 +1,4 @@
-"""The gateway config shared by the lite decode consumer and the bridge."""
+"""The gateway config shared by the decode consumer and the bridge, and replaying compacted topics."""
 import json
 from unittest.mock import MagicMock, patch
 
