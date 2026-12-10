@@ -588,7 +588,8 @@ class NodeTrafficView(ReadingsAPIView):
 
 
 class DeviceTrafficView(NodeTrafficView):
-    """A device's packets over a fixed range, addressed by its registration ID."""
+    # Published as the operation description, so callers by registration ID see the same caveats.
+    __doc__ = NodeTrafficView.__doc__
 
     @extend_schema(
         parameters=[_query("range", "Period to cover, ending now.", enum=list(NODE_TRAFFIC_WINDOWS), default="24h")],
