@@ -1,6 +1,6 @@
 """The postprocessing consumer: plans from config, joins kept across packets and restarts, commits after publishing."""
 import json
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 import redis
@@ -79,6 +79,7 @@ def _consumer(store=None) -> PostprocessingConsumer:
     consumer.derived_topic = "mesh.telemetry.derived.v1"
     consumer.producer = MagicMock()
     consumer.data_consumer = MagicMock()
+    consumer.config_consumer = MagicMock()
     consumer.apply_config_record(_config_record())
     return consumer
 
@@ -160,3 +161,32 @@ def test_a_message_that_cannot_be_processed_is_skipped():
 
     consumer.producer.send.assert_not_called()
     consumer.data_consumer.commit.assert_called_once()
+
+
+def _replay(consumer, records):
+    with patch("pipeline.postprocessing_consumer.replay_to_end", side_effect=lambda _, apply: [apply(r) for r in records]):
+        consumer.replay_config()
+
+
+def test_a_replay_passing_an_undone_delete_keeps_the_join_state():
+    """A compacted topic still holds older events until compaction runs."""
+    store = FakeStore()
+    _consumer(store).process(_decoded({"temperature": 20.0}))
+    restarted = _consumer(store)
+    restarted.configs = {}
+
+    _replay(restarted, [_config_record(op="delete"), _config_record()])
+
+    [derived] = restarted.process(_decoded({"relative_humidity": 50.0}))
+    assert derived["payload"]["derived"]["dew_point"] == pytest.approx(9.26, abs=0.05)
+
+
+def test_a_replay_ending_in_a_delete_drops_the_join_state():
+    store = FakeStore()
+    _consumer(store).process(_decoded({"temperature": 20.0}))
+    restarted = _consumer(store)
+    restarted.configs = {}
+
+    _replay(restarted, [_config_record(), _config_record(op="delete")])
+
+    assert store.hashes[JOIN_STATE_KEY] == {}
