@@ -3,6 +3,7 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
+import redis
 
 from common.postprocessing import ResolvedPlan, ResolvedStep
 from common.postprocessing.stream import device_key
@@ -135,6 +136,17 @@ def test_a_failed_publish_leaves_the_batch_uncommitted():
     records = [MagicMock(value=json.dumps(_decoded(p)).encode()) for p in ({"temperature": 20.0}, {"relative_humidity": 50.0})]
 
     with pytest.raises(TimeoutError):
+        consumer.process_batch({"tp": records})
+
+    consumer.data_consumer.commit.assert_not_called()
+
+
+def test_redis_being_away_leaves_the_batch_uncommitted_instead_of_skipping_it():
+    consumer = _consumer()
+    consumer.store.hget = MagicMock(side_effect=redis.ConnectionError("redis down"))
+    records = [MagicMock(value=json.dumps(_decoded({"temperature": 20.0})).encode())]
+
+    with pytest.raises(redis.ConnectionError):
         consumer.process_batch({"tp": records})
 
     consumer.data_consumer.commit.assert_not_called()
