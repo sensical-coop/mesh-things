@@ -11,6 +11,7 @@ common/postprocessing; this module only wires it to Kafka.
 """
 import argparse
 import asyncio
+import copy
 import json
 import os
 import sys
@@ -100,8 +101,12 @@ class PostprocessingConsumer:
         self._parsed[key] = (raw, plans)
         return plans
 
-    def process(self, event: dict) -> list[dict]:
-        """The derived events one decoded event completes, keeping the device's join state."""
+    def process(self, event: dict, staged: dict[str, dict]) -> list[dict]:
+        """The derived events one decoded event completes.
+
+        The device's join state is read from `staged` once the batch has changed it, and the new
+        state is left there for `process_batch` to save after the derived events are published.
+        """
         key = stream.device_key(event.get("mesh_id"), event.get("node_id"))
         raw = self.configs.get(key)
         if not raw:
@@ -110,10 +115,14 @@ class PostprocessingConsumer:
         observations = stream.observations_from_event(event)
         if not observations:
             return []
-        saved = self.store.hget(JOIN_STATE_KEY, key)
-        state = json.loads(saved) if saved else {}
+        if key in staged:
+            # A copy, so a message that fails halfway leaves the staged state untouched.
+            state = copy.deepcopy(staged[key])
+        else:
+            saved = self.store.hget(JOIN_STATE_KEY, key)
+            state = json.loads(saved) if saved else {}
         result = postprocessing.apply(plans, state, observations)
-        self.store.hset(JOIN_STATE_KEY, key, json.dumps(state))
+        staged[key] = state
 
         for failure, (count, first) in result.failures.items():
             # Once per step per process, so a miscalibrated sensor cannot flood the log.
@@ -125,15 +134,16 @@ class PostprocessingConsumer:
     def process_batch(self, messages) -> None:
         """Process one poll batch, publish what it derives, then commit.
 
-        Offsets are committed only after every derived event is acknowledged, so a crash or a
-        failed publish repeats work rather than losing it. A repeated derived point
-        overwrites itself in storage.
+        Join state is saved and offsets are committed only after every derived event is
+        acknowledged, so a crash or a failed publish repeats the batch against the state from
+        before it rather than losing a row. A repeated derived point overwrites itself in storage.
         """
         sent = []
+        staged: dict[str, dict] = {}
         for records in messages.values():
             for record in records:
                 try:
-                    derived = self.process(json.loads(record.value))
+                    derived = self.process(json.loads(record.value), staged)
                 except STORE_UNAVAILABLE:
                     # Redis being away is not the message's fault: leave the batch uncommitted and restart.
                     raise
@@ -144,6 +154,8 @@ class PostprocessingConsumer:
                 sent += [self.producer.send(self.derived_topic, value=event) for event in derived]
         for future in sent:
             future.get(timeout=10)
+        if staged:
+            self.store.hset(JOIN_STATE_KEY, mapping={key: json.dumps(state) for key, state in staged.items()})
         self.data_consumer.commit()
 
     async def consume_config(self):
@@ -153,6 +165,9 @@ class PostprocessingConsumer:
                 for record in records:
                     try:
                         self.apply_config_record(record)
+                    except STORE_UNAVAILABLE:
+                        # A delete whose state could not be dropped: restart, and the replay drops it.
+                        raise
                     except Exception as e:
                         log.exception("Bad postprocessing config event skipped", exc_info=e)
             await asyncio.sleep(0.5)
