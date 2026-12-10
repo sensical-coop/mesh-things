@@ -179,6 +179,7 @@ class NodePortSerializer(serializers.Serializer):
     portnum = serializers.IntegerField(allow_null=True)
     name = serializers.CharField()
     packets = serializers.IntegerField()
+    points = PointSerializer(many=True, help_text="Packets of this kind sent per `window`.")
 
 
 class NodeTrafficResponseSerializer(serializers.Serializer):

@@ -900,8 +900,10 @@ class Readings:
 
         Counts every packet the mesh's gateways heard from the node, including ones
         that could not be decrypted (`portnum` null). Kept per hour, so the range
-        starts at `hourly_start`, the whole hour on or before its start. A device on
-        a public mesh is readable without credentials.
+        starts at `hourly_start`, the whole hour on or before its start. Each kind
+        of packet carries its own series per `window` alongside the total, so a
+        chart can be stacked by kind. A device on a public mesh is readable without
+        credentials.
 
         Args:
             range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.
@@ -2074,8 +2076,10 @@ class AsyncReadings:
 
         Counts every packet the mesh's gateways heard from the node, including ones
         that could not be decrypted (`portnum` null). Kept per hour, so the range
-        starts at `hourly_start`, the whole hour on or before its start. A device on
-        a public mesh is readable without credentials.
+        starts at `hourly_start`, the whole hour on or before its start. Each kind
+        of packet carries its own series per `window` alongside the total, so a
+        chart can be stacked by kind. A device on a public mesh is readable without
+        credentials.
 
         Args:
             range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.
