@@ -39,6 +39,10 @@ _NON_EXPORTED_COLUMNS = {
 }
 
 
+def _total(points: list[dict]) -> float:
+    return sum(point["value"] for point in points)
+
+
 class InfluxQueryClient:
     def __init__(self, url: str, token: str, org: str, bucket: str):
         self._client = InfluxDBClient(url=url, token=token, org=org)
@@ -297,10 +301,12 @@ from(bucket: "{MESH_STATS_BUCKET}")
         hourly_start = _validate_range_bound(hourly_start, "hourly_start")
         window = _validate_duration(window, "window")
         node = f'r.node_id == "{int(node_id)}"'
-        port_points = self._series(mesh_id, MESH_NODE_PORTS, node, hourly_start, window, "portnum", "packets")
+        # Each total is its own series summed, so the two always come from the same read.
         ports = {
-            portnum: {"packets": int(fields.get("packets", 0)), "points": port_points.get(portnum, {}).get("packets", [])}
-            for portnum, fields in self._sums(mesh_id, MESH_NODE_PORTS, hourly_start, "portnum", where=node).items()
+            portnum: {"packets": _total(fields.get("packets", [])), "points": fields.get("packets", [])}
+            for portnum, fields in self._series(
+                mesh_id, MESH_NODE_PORTS, node, hourly_start, window, "portnum", "packets"
+            ).items()
         }
         totals = self._sums(mesh_id, MESH_NODE_TRAFFIC, hourly_start, "node_id", where=node).get(str(int(node_id)), {})
         points = self._series(mesh_id, MESH_NODE_TRAFFIC, node, hourly_start, window, "node_id", "packets")
@@ -312,22 +318,27 @@ from(bucket: "{MESH_STATS_BUCKET}")
         }
 
     def _node_gateways(self, mesh_id: str, node: str, hourly_start: str, window: str) -> dict:
-        """The gateways that heard a node over the air, with the mean SNR of their direct receptions."""
+        """The gateways that heard a node over the air, with the mean SNR of their direct receptions.
+
+        Totals are each series summed, so they always agree with it.
+        """
         series = self._series(
-            mesh_id, MESH_NODE_GATEWAYS, node, hourly_start, window, "gateway_id", "direct_packets", "direct_snr_sum"
+            mesh_id, MESH_NODE_GATEWAYS, node, hourly_start, window, "gateway_id",
+            "packets", "direct_packets", "direct_snr_sum",
         )
         gateways = {}
-        for gateway_id, fields in self._sums(mesh_id, MESH_NODE_GATEWAYS, hourly_start, "gateway_id", where=node).items():
-            direct = int(fields.get("direct_packets", 0))
-            per_window = series.get(gateway_id, {})
-            snr_sums = {point["time"]: point["value"] for point in per_window.get("direct_snr_sum", [])}
+        for gateway_id, fields in series.items():
+            direct_points = fields.get("direct_packets", [])
+            snr_points = fields.get("direct_snr_sum", [])
+            direct = int(_total(direct_points))
+            snr_sums = {point["time"]: point["value"] for point in snr_points}
             gateways[gateway_id] = {
-                "packets": int(fields.get("packets", 0)),
+                "packets": int(_total(fields.get("packets", []))),
                 "direct_packets": direct,
-                "snr_mean": fields.get("direct_snr_sum", 0) / direct if direct else None,
+                "snr_mean": _total(snr_points) / direct if direct else None,
                 "snr": [
                     {"time": point["time"], "value": snr_sums.get(point["time"], 0) / point["value"]}
-                    for point in per_window.get("direct_packets", [])
+                    for point in direct_points
                     if point["value"]
                 ],
             }
