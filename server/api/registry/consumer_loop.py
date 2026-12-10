@@ -2,7 +2,7 @@
 import time
 
 import structlog
-from django.db import InterfaceError, OperationalError
+from django.db import InterfaceError, OperationalError, close_old_connections
 
 log = structlog.get_logger()
 
@@ -38,6 +38,7 @@ def run_tick(tick, action: str) -> None:
         tick()
     except Exception as e:
         log.warning(f"Periodic task failed while consuming to {action}", error=str(e))
+        close_old_connections()
 
 
 def consume_batch(consumer, messages, handle, action: str) -> bool:
@@ -58,6 +59,8 @@ def consume_batch(consumer, messages, handle, action: str) -> bool:
             except (OperationalError, InterfaceError) as e:
                 # If we lose database connection, this rewinds to the failing record
                 log.warning("Database unavailable, rewound to retry", action=action, error=str(e))
+                # Outside a request nothing drops the broken connection, so the retry would reuse it.
+                close_old_connections()
                 retry_from[topic_partition] = record.offset
                 break
             except Exception as e:
