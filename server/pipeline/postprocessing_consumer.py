@@ -62,10 +62,21 @@ class PostprocessingConsumer:
         self.config_health = KafkaConsumerHealth(self.config_consumer, topic=self.config_topic)
 
     def replay_config(self) -> None:
-        read = replay_to_end(self.config_consumer, self.apply_config_record)
+        """Rebuild every device's plans, then drop the join state of devices left without any.
+
+        The replay passes deletes that later events undo, so state is only dropped once the
+        replay is over, for the devices whose last event really removed their plans.
+        """
+        deleted: set[str] = set()
+        read = replay_to_end(self.config_consumer, lambda record: self.apply_config_record(record, deleted))
+        gone = deleted - set(self.configs)
+        if gone:
+            self.store.hdel(JOIN_STATE_KEY, *gone)
         log.info("Postprocessing config replayed", records=read, devices=len(self.configs))
 
-    def apply_config_record(self, record) -> None:
+    def apply_config_record(self, record, deleted: set | None = None) -> None:
+        """Apply one config event. A live delete drops the device's join state at once;
+        during a replay it is only noted in `deleted`."""
         raw = record.value.decode() if isinstance(record.value, bytes) else record.value
         event = json.loads(raw)
         key = event.get("key")
@@ -73,8 +84,11 @@ class PostprocessingConsumer:
             return
         if event.get("op") == "delete":
             self.configs.pop(key, None)
-            # A device without plans keeps no half-finished joins.
-            self.store.hdel(JOIN_STATE_KEY, key)
+            if deleted is None:
+                # A device without plans keeps no half-finished joins.
+                self.store.hdel(JOIN_STATE_KEY, key)
+            else:
+                deleted.add(key)
         else:
             self.configs[key] = raw
 
