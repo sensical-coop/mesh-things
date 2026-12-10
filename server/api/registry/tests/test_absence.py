@@ -1,7 +1,8 @@
 """Absence detection: the alarm timeline of one device, and the command that runs it."""
 from datetime import datetime, timezone
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+from django.core.management import call_command
 from django.test import SimpleTestCase
 
 from registry.absence import Watched, due_alarms, silences
@@ -145,7 +146,7 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         )
 
     def check(self, now_ms):
-        return Command.check(self.store, self.producer, "alarms", started_ms=0, now_ms=now_ms)
+        return Command.run_check(self.store, self.producer, "alarms", started_ms=0, now_ms=now_ms)
 
     def test_a_device_silent_on_the_first_run_is_seeded_not_alarmed(self):
         self.last_seen(at(8, 0))
@@ -164,6 +165,16 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         self.producer.send.assert_called_once()
         self.assertEqual(self.producer.send.call_args.args[0], "alarms")
         self.assertIn(f"{self.device.mesh_id}:7", self.store.hgetall(MEMORY_KEY))
+
+    def test_the_command_starts_through_django(self):
+        """As the container runs it: Django's own checks run first, so nothing may shadow them."""
+        self.last_seen(at(9, 55))
+
+        with patch("registry.management.commands.run_absence_detection.KafkaProducer") as producer:
+            call_command("run_absence_detection", "--once")
+
+        producer.return_value.close.assert_called_once()
+        self.assertTrue(self.store.exists(SEEDED_KEY))
 
     def test_a_device_with_detection_off_is_not_watched_and_its_memory_is_dropped(self):
         self.last_seen(at(9, 55))

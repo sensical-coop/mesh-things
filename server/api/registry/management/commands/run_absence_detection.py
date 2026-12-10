@@ -58,7 +58,7 @@ class Command(BaseCommand):
         log.info("Starting absence detection", topic=topic)
         while True:
             try:
-                self.check(store, producer, topic, started_ms)
+                self.run_check(store, producer, topic, started_ms)
             except Exception as e:
                 if once:
                     raise
@@ -69,7 +69,7 @@ class Command(BaseCommand):
             time.sleep(CHECK_SECONDS)
 
     @staticmethod
-    def check(store, producer, topic: str, started_ms: int, now_ms: int | None = None) -> list[dict]:
+    def run_check(store, producer, topic: str, started_ms: int, now_ms: int | None = None) -> list[dict]:
         now_ms = int(time.time() * 1000) if now_ms is None else now_ms
         devices = watched_devices()
         if not store.exists(SEEDED_KEY):
