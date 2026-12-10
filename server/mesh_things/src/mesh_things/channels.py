@@ -5,7 +5,7 @@ This vocabulary is shared by (all need to be the same):
 
   - blueprint inputs/outputs (registry's PostprocessingStep)
   - quality thresholds (mesh.quality_config.v1's key)
-  - the streams per-channel keying (flink/pattern_detection_job.py)
+  - the streams per-channel keying (pipeline/pattern_detection.py)
   - the batches (quality_worker/influx_io.py)
 
 Naming must be the same as writer/point_builders.py, which is what defines

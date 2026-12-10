@@ -70,7 +70,6 @@ jobs:
         dockerfile:
           - Dockerfile
           - api/Dockerfile
-          - flink/Dockerfile
           - quality_worker/Dockerfile
           - monitor/Dockerfile
     steps:

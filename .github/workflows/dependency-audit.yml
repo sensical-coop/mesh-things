@@ -24,13 +24,6 @@ jobs:
           - lock: server/api/requirements.lock
           - lock: server/monitor/requirements.lock
           - lock: server/quality_worker/requirements.lock
-          # apache-beam, which apache-flink 2.2 requires, caps httplib2 below 0.23 and
-          # pyarrow below 17 (issue #70).
-          - lock: server/flink/requirements.lock
-            ignore: >-
-              --ignore-vuln PYSEC-2026-3444
-              --ignore-vuln PYSEC-2024-161
-              --ignore-vuln PYSEC-2026-113
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:

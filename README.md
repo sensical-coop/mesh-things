@@ -15,7 +15,7 @@ Mesh Things is a system for ingesting Meshtastic-based mesh telemetry from MQTT 
 ## Technology stack
 
 - Message store and pipeline: [Apache Kafka](https://kafka.apache.org/)
-- Decode and stream processing: Python (`lite`) or [Apache Flink](https://flink.apache.org/) (`full`)
+- Decode and stream processing: Python Kafka consumers, with their state in Redis
 - MQTT broker: [EMQX](https://www.emqx.io/)
 - Storage: InfluxDB, PostgreSQL, Redis, and S3 or MinIO
 - APIs: Django (registry and readings), behind Caddy
@@ -24,8 +24,8 @@ Mesh Things is a system for ingesting Meshtastic-based mesh telemetry from MQTT 
 
 Everything runs with `docker compose`. Two tiers are selected with compose profiles:
 
-- **lite**: MQTT ingestion, decrypting and decoding packets, storing readings in InfluxDB, managing meshes and devices, and reading the data back over the API. This should be small enough for a single board computer (SBC).
-- **full**: everything in `lite`, plus the `Flink` stream jobs (decode, postprocessing and calibration, pattern and absence detection), the batch quality worker, MQTT sinks and the Parquet archive that operators switch on per device. Add the `minio` profile to keep the archive on the bundled MinIO, or leave it out and point the archive at an external S3.
+- **lite**: MQTT ingestion, decrypting and decoding packets, device postprocessing, the flat value, range and absence alarms, storing readings in InfluxDB, managing meshes and devices, and reading the data back over the API. This should be small enough for a single board computer (SBC).
+- **full**: everything in `lite`, plus the batch quality worker, exports, MQTT sinks and the Parquet archive that operators switch on per device. Add the `minio` profile to keep the archive on the bundled MinIO, or leave it out and point the archive at an external S3.
 
 Optional profiles on top of either tier: `quality` (the batch quality worker on `lite`), `sinks` (MQTT sinks on `lite`), `monitor` (the server monitor) and `kafka-ui` (a topic browser).
 
