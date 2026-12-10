@@ -125,28 +125,6 @@ services:
       postprocessing-job:
         condition: service_completed_successfully
 
-  absence-detection-job:
-    profiles: ["full"]
-    mem_limit: 1024m
-    container_name: absence-detection-job
-    env_file: "../.env"
-    <<: *flink-image
-    volumes: *flink-state-volumes
-    restart: "no"
-    command: ["./submit-job.sh", "absence_detection_job.py", "mesh-absence-detection"]
-    environment:
-      JOB_MANAGER_RPC_ADDRESS: jobmanager
-      FLINK_PROPERTIES: *flink-client-properties
-    depends_on:
-      kafka:
-        condition: service_healthy
-      kafka-topics-init:
-        condition: service_completed_successfully
-      jobmanager:
-        condition: service_healthy
-      pattern-detection-job:
-        condition: service_completed_successfully
-
   # Resubmits any job that is no longer live, resuming from its checkpoint.
   # Unlike the one-shot submitters above it restarts with the host, and it only
   # starts once they have all finished, so the two never submit at once.
@@ -162,14 +140,13 @@ services:
       - ./watch-jobs.sh
       - postprocessing_job.py:mesh-postprocessing
       - pattern_detection_job.py:mesh-pattern-detection
-      - absence_detection_job.py:mesh-absence-detection
     environment:
       JOB_MANAGER_RPC_ADDRESS: jobmanager
       FLINK_PROPERTIES: *flink-client-properties
     depends_on:
       jobmanager:
         condition: service_healthy
-      absence-detection-job:
+      pattern-detection-job:
         condition: service_completed_successfully
 
 volumes:

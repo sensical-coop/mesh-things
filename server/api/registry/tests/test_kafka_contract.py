@@ -167,7 +167,7 @@ class QualityConfigEventTests(KafkaContractTestCase):
         self.assertEqual(key, "quality.completeness_ratio")
 
     def test_device_intervals_are_keyed_by_mesh_and_device(self):
-        """absence_detection_job does state.get(f"{mesh_id}:{device_id}")."""
+        """Pattern detection looks device intervals up by f"{mesh_id}:{device_id}"."""
         self.device.reading_interval_seconds = 300
         self.device.publish_interval_seconds = 900
         self.device.save()

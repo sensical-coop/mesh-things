@@ -1,0 +1,175 @@
+"""Absence detection: the alarm timeline of one device, and the command that runs it."""
+from datetime import datetime, timezone
+from unittest.mock import MagicMock
+
+from django.test import SimpleTestCase
+
+from registry.absence import Watched, due_alarms, silences
+from registry.management.commands.run_absence_detection import MEMORY_KEY, SEEDED_KEY, Command
+from registry.management.commands.consume_quality_alarms import redis_client
+from registry.models import Device, DeviceTelemetryVariant, TelemetryVariant
+
+from .helpers import RegistryTestCase
+
+MINUTE = 60_000
+INTERVAL = 300  # 5 min publish interval; with 3 missed intervals, silent for 15 min alarms.
+
+
+def at(hour, minute):
+    return (hour * 60 + minute) * MINUTE
+
+
+def hhmm(ms):
+    minutes = ms // MINUTE
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+class Timeline:
+    """One device, checked every minute from 10:00 as the command does."""
+
+    def __init__(self, started_at=at(10, 0)):
+        self.device = Watched(mesh_id="1", device_id=2, interval_seconds=INTERVAL, last_seen_ms=None)
+        self.started_at = started_at
+        self.now = started_at
+        self.memory = {}
+        self.alarms = []
+
+    def run_until(self, end):
+        while self.now < end:
+            self.now += MINUTE
+            for alarm in due_alarms([self.device], self.now, self.started_at, self.memory):
+                self.alarms.append((hhmm(self.now), alarm["value"]))
+
+    def publish_at(self, time):
+        self.run_until(time)
+        self.device.last_seen_ms = time
+
+
+class AbsenceTimelineTests(SimpleTestCase):
+    def test_a_silent_device_alarms_once(self):
+        timeline = Timeline()
+        timeline.publish_at(at(10, 0))
+
+        timeline.run_until(at(23, 0))
+
+        self.assertEqual(timeline.alarms, [("10:15", 900)])
+
+    def test_a_second_silence_soon_after_is_held_until_three_limits_past_the_first_alarm(self):
+        timeline = Timeline()
+        timeline.publish_at(at(10, 0))
+        timeline.publish_at(at(10, 20))
+        timeline.publish_at(at(10, 25))
+
+        timeline.run_until(at(12, 0))
+
+        # 10:40 is only 25 min after the first alarm; held to 11:00 (45 min).
+        self.assertEqual(timeline.alarms, [("10:15", 900), ("11:00", 2100)])
+
+    def test_a_held_silence_does_not_alarm_if_the_device_publishes_meanwhile(self):
+        timeline = Timeline()
+        for time in (at(10, 0), at(10, 20), at(10, 25), at(10, 50), *range(at(10, 55), at(12, 0), 5 * MINUTE)):
+            timeline.publish_at(time)
+
+        timeline.run_until(at(12, 0))
+
+        self.assertEqual([when for when, _ in timeline.alarms], ["10:15"])
+
+    def test_a_second_silence_long_after_alarms_straight_away(self):
+        timeline = Timeline()
+        timeline.publish_at(at(10, 0))
+        timeline.publish_at(at(11, 0))
+
+        timeline.run_until(at(12, 0))
+
+        self.assertEqual([when for when, _ in timeline.alarms], ["10:15", "11:15"])
+
+    def test_a_silence_found_after_a_restart_waits_one_limit_first(self):
+        timeline = Timeline(started_at=at(10, 30))
+        timeline.device.last_seen_ms = at(10, 0)
+
+        timeline.run_until(at(11, 0))
+
+        self.assertEqual(timeline.alarms, [("10:45", 2700)])
+
+    def test_a_device_that_never_published_does_not_alarm(self):
+        timeline = Timeline()
+
+        timeline.run_until(at(12, 0))
+
+        self.assertEqual(timeline.alarms, [])
+
+    def test_the_alarm_matches_what_the_alarms_consumer_reads(self):
+        device = Watched(mesh_id="m", device_id=7, interval_seconds=INTERVAL, last_seen_ms=at(10, 0))
+
+        [alarm] = due_alarms([device], at(10, 15), 0, {})
+
+        self.assertEqual(
+            {k: alarm[k] for k in ("mesh_id", "device_id", "channel", "detector", "source", "value")},
+            {"mesh_id": "m", "device_id": 7, "channel": None, "detector": "absence", "source": "stream", "value": 900},
+        )
+        self.assertIn("limit 3x the 300s publish interval", alarm["message"])
+
+    def test_seeding_marks_current_silences_without_alarming_them(self):
+        silent = Watched(mesh_id="m", device_id=1, interval_seconds=INTERVAL, last_seen_ms=at(8, 0))
+        active = Watched(mesh_id="m", device_id=2, interval_seconds=INTERVAL, last_seen_ms=at(9, 59))
+
+        memory = silences([silent, active], at(10, 0))
+
+        self.assertEqual(memory, {"m:1": {"last_alarm": None, "alarmed_for": at(8, 0)}})
+        self.assertEqual(due_alarms([silent, active], at(10, 0), 0, memory), [])
+
+
+class RunAbsenceDetectionTests(RegistryTestCase):
+    def setUp(self):
+        super().setUp()
+        self.store = redis_client()
+        self.store.delete(MEMORY_KEY, SEEDED_KEY)
+        self.producer = MagicMock()
+        owner = self.create_owner()
+        mesh = self.create_mesh(owner)
+        node = self.create_node(owner, mesh, device_id=7)
+        self.device = Device.objects.get(pk=node["uuid"])
+        self.device.absence_detection_enabled = True
+        self.device.publish_interval_seconds = INTERVAL
+        self.device.save()
+        self.variant, _ = TelemetryVariant.objects.get_or_create(payload_kind="telemetry:device_metrics")
+        self.link = DeviceTelemetryVariant.objects.create(device=self.device, telemetry_variant=self.variant)
+
+    def tearDown(self):
+        self.store.delete(MEMORY_KEY, SEEDED_KEY)
+        super().tearDown()
+
+    def last_seen(self, ms):
+        DeviceTelemetryVariant.objects.filter(pk=self.link.pk).update(
+            last_seen=datetime.fromtimestamp(ms / 1000, timezone.utc)
+        )
+
+    def check(self, now_ms):
+        return Command.check(self.store, self.producer, "alarms", started_ms=0, now_ms=now_ms)
+
+    def test_a_device_silent_on_the_first_run_is_seeded_not_alarmed(self):
+        self.last_seen(at(8, 0))
+
+        self.assertEqual(self.check(at(10, 0)), [])
+        self.producer.send.assert_not_called()
+        self.assertTrue(self.store.exists(SEEDED_KEY))
+
+    def test_a_silence_after_the_first_run_alarms_once_and_is_remembered(self):
+        self.last_seen(at(9, 55))
+        self.check(at(10, 0))
+
+        alarms = self.check(at(10, 10)) + self.check(at(10, 11))
+
+        self.assertEqual([alarm["value"] for alarm in alarms], [900])
+        self.producer.send.assert_called_once()
+        self.assertEqual(self.producer.send.call_args.args[0], "alarms")
+        self.assertIn(f"{self.device.mesh_id}:7", self.store.hgetall(MEMORY_KEY))
+
+    def test_a_device_with_detection_off_is_not_watched_and_its_memory_is_dropped(self):
+        self.last_seen(at(9, 55))
+        self.check(at(10, 0))
+        self.check(at(10, 10))
+        Device.objects.filter(pk=self.device.pk).update(absence_detection_enabled=False)
+
+        self.assertEqual(self.check(at(12, 0)), [])
+        self.assertEqual(self.store.hgetall(MEMORY_KEY), {})

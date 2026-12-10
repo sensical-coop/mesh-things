@@ -114,6 +114,9 @@ services:
   registry_data_lifecycle:
     <<: *registry-dev
 
+  registry_absence_detection:
+    <<: *registry-dev
+
   # Locally the monitor reaches the API through the gateway over plain HTTP (http://caddy).
   server_monitor:
     environment:

@@ -206,6 +206,24 @@ services:
         condition: service_healthy
     command: ["python", "manage.py", "consume_quality_alarms"]
 
+  # Alarms on devices that stop publishing telemetry, checked every minute.
+  registry_absence_detection:
+    <<: *registry-role
+    mem_limit: 256m
+    container_name: registry-absence-detection
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka-topics-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      registry_api:
+        condition: service_healthy
+    command: ["python", "manage.py", "run_absence_detection"]
+
   # Terms renewal notices, pausing lapsed sources, and deleting readings after the grace period.
   registry_data_lifecycle:
     <<: *registry-role
