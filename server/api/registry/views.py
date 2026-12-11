@@ -38,6 +38,7 @@ from .data_lifecycle import (
     schedule_mesh_deletion,
 )
 from . import email_health, postprocessing, sinks, topology
+from . import emqx_client
 from .emqx_client import get_emqx_client
 from .exceptions import BadGateway, Conflict
 from .gateways import save_gateway
@@ -2594,6 +2595,8 @@ def _get_source_or_404(request, source_id) -> Source:
 def _source_status(source: Source) -> str:
     if source.paused_at is not None:
         return "paused"
+    if not emqx_client.emqx_configured():
+        return "unknown"
     try:
         return get_emqx_client().source_status(str(source.id))
     except Exception as e:
@@ -2757,11 +2760,12 @@ class SourceListCreateView(APIView):
         """
         _require_operator(request)
         sources_qs = list(request.user.visible_sources.order_by("created_at"))
-        try:
-            statuses = get_emqx_client().source_statuses()
-        except Exception as e:
-            log.warning("source_statuses_unavailable", error=str(e))
-            statuses = None
+        statuses = None
+        if emqx_client.emqx_configured():
+            try:
+                statuses = get_emqx_client().source_statuses()
+            except Exception as e:
+                log.warning("source_statuses_unavailable", error=str(e))
         for source in sources_qs:
             if source.paused_at is not None:
                 source.status = "paused"
@@ -2943,6 +2947,8 @@ def _get_sink_or_404(request, sink_id) -> Sink:
 
 
 def _sink_connections() -> dict[str, int] | None:
+    if not emqx_client.emqx_configured():
+        return None
     try:
         return get_emqx_client().sink_connections()
     except Exception as e:

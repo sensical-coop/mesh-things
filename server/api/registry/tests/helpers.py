@@ -33,6 +33,9 @@ class RegistryTestCase(APITestCase):
         self.fake_emqx.sink_connections.return_value = {}
         self._original_emqx = emqx_client._client
         emqx_client._client = self.fake_emqx
+        # The fake stands in for a configured broker; tests of an instance without one turn this off.
+        self._emqx_configured = patch.object(emqx_client, "emqx_configured", return_value=True)
+        self._emqx_configured.start()
         # Broker names in tests never hit DNS; tests that need an answer patch it.
         self._resolve = patch.object(broker_hosts, "resolve", return_value=[])
         self._resolve.start()
@@ -43,6 +46,7 @@ class RegistryTestCase(APITestCase):
     def tearDown(self):
         kafka_publisher._publisher = self._original_publisher
         emqx_client._client = self._original_emqx
+        self._emqx_configured.stop()
         data_store._store = self._original_store
         self._resolve.stop()
         cache.clear()
