@@ -344,6 +344,11 @@ def _covers(existing: dict, rule: dict, actions: tuple[str, ...]) -> bool:
 _client: EmqxClient | None = None
 
 
+def emqx_configured() -> bool:
+    """Whether this instance has a broker to ask, which a lite install has not."""
+    return bool(env_str("REGISTRY__EMQX_API_URL"))
+
+
 def get_emqx_client() -> EmqxClient:
     global _client
     if _client is None:
