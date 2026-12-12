@@ -5,11 +5,13 @@ import os
 import sys
 import time
 
+import redis
 import structlog
 from aiohttp import web
 from kafka import KafkaConsumer, KafkaProducer
 
 from common import decode
+from common.dedup import PacketDedup
 from pipeline.config_state import apply_config_event, replay_consumer, replay_to_end
 from tools.healthcheck import KafkaConsumerHealth
 
@@ -37,11 +39,16 @@ class _ProducerHealth:
         return (time.time() - self.last_ok) < 30
 
 
+# Errors that mean Redis is unreachable, not that a packet is bad.
+STORE_UNAVAILABLE = (redis.ConnectionError, redis.TimeoutError)
+
+
 class DecodeConsumer(object):
     """Decrypts and decodes raw packets into the decoded, sightings, sensor discovery and traffic topics."""
 
-    def __init__(self, kafka_bootstrap_server):
+    def __init__(self, kafka_bootstrap_server, store):
         self.kafka_bootstrap_server = kafka_bootstrap_server
+        self.dedup = PacketDedup(store)
 
         self.raw_topic = os.environ['MQTT_BRIDGE__KAFKA_TOPIC']
         self.raw_consumer = KafkaConsumer(
@@ -136,6 +143,12 @@ class DecodeConsumer(object):
                     continue
                 if events is None:
                     continue
+                if "decoded" in events:
+                    try:
+                        self.dedup.mark(events["decoded"], f"{record.topic}:{record.partition}:{record.offset}")
+                    except STORE_UNAVAILABLE:
+                        # Redis being away is not the packet's fault: leave the batch uncommitted and restart.
+                        raise
                 try:
                     self._publish(events)
                 except Exception as e:
@@ -212,7 +225,14 @@ def main():
     else:
         kafka_bootstrap_server = os.environ['KAFKA_BOOTSTRAP']
 
-    consumer = DecodeConsumer(kafka_bootstrap_server=kafka_bootstrap_server)
+    store = redis.Redis.from_url(
+        os.environ.get("PIPELINE__REDIS_URL") or "redis://redis:6379/3",
+        decode_responses=True,
+        # A frozen Redis fails the call rather than hanging the consumer.
+        socket_timeout=10,
+        socket_connect_timeout=10,
+    )
+    consumer = DecodeConsumer(kafka_bootstrap_server=kafka_bootstrap_server, store=store)
     consumer.replay_config()
 
     log.info("Starting decode consumer...")

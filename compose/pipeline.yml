@@ -104,6 +104,8 @@ services:
         condition: service_healthy
       kafka-topics-init:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
       registry_api:
         condition: service_healthy
     env_file: "../.env"

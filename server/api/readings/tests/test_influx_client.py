@@ -52,6 +52,14 @@ class TimeseriesFluxTests(SimpleTestCase):
         self.assertNotIn('import "types"', flux)
         self.assertNotIn("aggregateWindow", flux)
 
+    def test_a_reading_stored_once_per_gateway_is_read_once(self):
+        for flux in (self._flux(), self._flux(window="1h")):
+            # After the gateways' series are merged, and before any aggregate counts them.
+            self.assertIn('|> unique(column: "_time")', flux)
+            self.assertLess(flux.index('group(columns: ["_measurement", "_field"])'), flux.index("unique("))
+            if "aggregateWindow" in flux:
+                self.assertLess(flux.index("unique("), flux.index("aggregateWindow"))
+
     def test_agg_function_is_interpolated_from_the_validated_set(self):
         self.assertIn("fn: max", self._flux(window="1h", agg="max"))
 

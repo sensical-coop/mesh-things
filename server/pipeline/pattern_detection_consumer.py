@@ -16,6 +16,7 @@ import structlog
 from aiohttp import web
 from kafka import KafkaConsumer, KafkaProducer
 
+from common.dedup import is_duplicate
 from pipeline.config_state import replay_consumer, replay_to_end
 from pipeline.pattern_detection import PatternDetector, channel_key, new_state, observations_from_event
 from tools.healthcheck import KafkaConsumerHealth
@@ -92,6 +93,8 @@ class PatternDetectionConsumer:
         Each state records the last offset it took in from each partition, so a reading
         delivered again after a crash is not counted twice.
         """
+        if is_duplicate(event):
+            return
         for obs in observations_from_event(event):
             key = channel_key(obs)
             state = self._load(key)

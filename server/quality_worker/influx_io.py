@@ -24,7 +24,10 @@ class InfluxIO:
         return self._client.ping()
 
     def read_channel(self, mesh_id: str, device_id: int, channel: str, lookback: str) -> list[tuple[datetime, float]]:
-        """One channel ("<measurement>.<field>") over a window.
+        """One channel ("<measurement>.<field>") over a window, as one time-ordered series.
+
+        A reading heard through several gateways is stored in several series;
+        they are merged and each timestamp kept once.
         """
         mesh_id = validate_mesh_id(mesh_id)
         lookback = validate_range_bound(lookback, "lookback")
@@ -35,15 +38,16 @@ from(bucket: "{self.bucket}")
   |> range(start: {lookback})
   |> filter(fn: (r) => r._measurement == "{measurement}" and r._field == "{field}"
        and r.mesh_id == "{mesh_id}" and r.node_id == "{int(device_id)}")
+  |> group()
   |> sort(columns: ["_time"])
 '''
-        series = []
+        by_time = {}
         for table in self._query_api.query(flux):
             for record in table.records:
                 value = record.get_value()
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    series.append((record.get_time(), float(value)))
-        return series
+                    by_time[record.get_time()] = float(value)
+        return sorted(by_time.items())
 
     def read_range(
         self, mesh_id: str, device_id: int, channel: str, start: str, stop: str
