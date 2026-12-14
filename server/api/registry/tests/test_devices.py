@@ -903,13 +903,28 @@ class DeviceTelemetryAutoFillTests(RegistryTestCase):
         self.assertEqual(resp.status_code, 400)
 
 
-class OwnerDeviceIdsTests(RegistryTestCase):
-    """GET /owners/me/devices - used by readings to scope telemetry access, see
-    docs/architecture.md#readings-authentication."""
+class OwnerDevicesTests(RegistryTestCase):
+    """GET /owners/me/devices"""
 
     def test_requires_auth(self):
         resp = self.client.get("/owners/me/devices")
         self.assertEqual(resp.status_code, 401)
+
+    def test_lists_full_device_records(self):
+        """mesh_id is included alongside node_id since node_id alone isn't globally unique."""
+        owner = self.create_owner()
+        mesh = self.create_mesh(owner)
+        self.create_gateway(owner, mesh, device_id=7, label="office gateway")
+
+        resp = self.client.get("/owners/me/devices", **self.auth_headers(owner))
+
+        self.assertEqual(resp.status_code, 200)
+        [device] = resp.json()["devices"]
+        self.assertEqual(device["mesh_id"], mesh["id"])
+        self.assertEqual(device["node_id"], 7)
+        self.assertEqual(device["label"], "office gateway")
+        self.assertTrue(device["is_gateway"])
+        self.assertEqual(device["admin_keys_b64"], [])  # the caller owns this device
 
     def test_includes_own_gateway_and_seen_devices_only(self):
         owner = self.create_owner()
