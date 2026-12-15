@@ -2,10 +2,13 @@
 
 The rule under test throughout: reads widen, writes never do.
 """
+from datetime import timedelta
 from io import StringIO
 
 from django.core import mail
+from django.db import connection
 from django.test import SimpleTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.core.management import call_command
 
 from registry.models import (
@@ -14,6 +17,7 @@ from registry.models import (
     Measurement,
     Mesh,
     Source,
+    TermsAcceptance,
     TelemetryVariant,
 )
 
@@ -173,7 +177,7 @@ class ViewerSecretsTests(MeshVisibilityTestCase):
 class AnonymousViewerTests(MeshVisibilityTestCase):
     """A public mesh is readable without credentials, through the public fields only."""
 
-    PUBLIC_FIELDS = {"id", "channel_id", "label", "owner_id", "is_public", "protocol", "protocol_status", "protocol_sunset", "created_at", "updated_at"}
+    PUBLIC_FIELDS = {"id", "channel_id", "label", "owner_id", "is_public", "protocol", "protocol_status", "protocol_sunset", "device_count", "created_at", "updated_at"}
 
     def setUp(self):
         super().setUp()
@@ -228,6 +232,75 @@ class AnonymousViewerTests(MeshVisibilityTestCase):
         self.assertEqual(self.client.put(f"/meshes/{self.mesh['id']}", {"label": "x"}, format="json").status_code, 401)
         self.assertEqual(self.client.delete(f"/meshes/{self.mesh['id']}").status_code, 401)
         self.assertEqual(self.client.post("/meshes", {"channel_id": "x", "psk_b64": ""}, format="json").status_code, 401)
+
+
+class MeshDeviceCountTests(MeshVisibilityTestCase):
+    """`device_count` agrees with the device listing each caller gets; `archived_device_count` is the owner's."""
+
+    def setUp(self):
+        super().setUp()
+        rejected = self.create_node(self.owner, self.mesh, device_id=2)
+        Device.objects.filter(pk=rejected["uuid"]).update(is_allowed=False, archive_enabled=True)
+        self.make_public()
+
+    @staticmethod
+    def counts(mesh):
+        return mesh.get("device_count"), mesh.get("archived_device_count")
+
+    def test_the_owner_counts_rejected_and_archived_devices(self):
+        detail = self.client.get(f"/meshes/{self.mesh['id']}", **self.auth_headers(self.owner)).json()
+        [listed] = self.client.get("/meshes", **self.auth_headers(self.owner)).json()
+
+        self.assertEqual(self.counts(detail), (2, 1))
+        self.assertEqual(self.counts(listed), (2, 1))
+
+    def test_a_viewer_counts_the_devices_it_can_list(self):
+        detail = self.as_outsider("get", f"/meshes/{self.mesh['id']}").json()
+        [listed] = self.as_outsider("get", "/meshes").json()
+        anonymous = self.client.get(f"/meshes/{self.mesh['id']}").json()
+
+        for mesh in (detail, listed, anonymous):
+            self.assertEqual(self.counts(mesh), (1, None))
+        self.assertEqual(len(self.as_outsider("get", f"/meshes/{self.mesh['id']}/devices").json()), 1)
+
+    def test_a_superuser_counts_every_device(self):
+        self.promote_to_superuser(self.outsider)
+
+        [listed] = self.as_outsider("get", "/meshes").json()
+
+        self.assertEqual(self.counts(listed), (2, 1))
+
+    def test_the_list_makes_no_query_per_mesh(self):
+        with CaptureQueriesContext(connection) as captured:
+            self.client.get("/meshes", **self.auth_headers(self.owner))
+        one_mesh = len(captured)
+        other = self.create_mesh(self.owner, channel_id="other")
+        self.create_node(self.owner, other, device_id=3)
+
+        with self.assertNumQueries(one_mesh):
+            listed = self.client.get("/meshes", **self.auth_headers(self.owner)).json()
+
+        self.assertEqual({m["id"]: m["device_count"] for m in listed}, {self.mesh["id"]: 2, other["id"]: 1})
+        self.assertTrue(all(m["terms_accepted_version"] for m in listed))
+
+    def test_the_list_shows_the_newest_terms_acceptance(self):
+        accepted = TermsAcceptance.objects.get(mesh_id=self.mesh["id"])
+        renewed = TermsAcceptance.objects.get(pk=accepted.pk)
+        renewed.pk = None
+        renewed.terms_version = "renewed"
+        renewed.accepted_at = accepted.accepted_at + timedelta(days=1)
+        renewed.save()
+
+        [owned] = self.client.get("/meshes", **self.auth_headers(self.owner)).json()
+        [viewed] = self.as_outsider("get", "/meshes").json()
+
+        self.assertEqual(owned["terms_accepted_version"], "renewed")
+        self.assertNotIn("terms_accepted_version", viewed)
+
+    def test_a_new_mesh_starts_at_zero(self):
+        created = self.create_mesh(self.owner, channel_id="fresh")
+
+        self.assertEqual(self.counts(created), (0, 0))
 
 
 class ViewerCannotWriteTests(MeshVisibilityTestCase):
