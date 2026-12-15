@@ -1609,11 +1609,28 @@ class BackfillResultSerializer(serializers.Serializer):
 
 
 
+class RfLinkEndSerializer(serializers.Serializer):
+    """The registered device at one end of a link."""
+
+    uuid = serializers.UUIDField()
+    name = serializers.CharField(allow_null=True)
+    label = serializers.CharField(allow_null=True)
+    short_name = serializers.CharField(allow_null=True)
+    latitude = serializers.FloatField(allow_null=True)
+    longitude = serializers.FloatField(allow_null=True)
+
+
+_LINK_END_HELP = (
+    "Null when the node is not registered on the mesh, or is a rejected registration and the caller "
+    "is not the mesh's owner."
+)
+
+
 class RfLinkSerializer(serializers.Serializer):
     from_node = serializers.IntegerField(help_text="The node that transmitted.")
     to_node = serializers.IntegerField(help_text="The node that heard it and measured the SNR.")
-    from_device_uuid = serializers.UUIDField(allow_null=True)
-    to_device_uuid = serializers.UUIDField(allow_null=True)
+    from_device = RfLinkEndSerializer(allow_null=True, help_text=f"The device that transmitted. {_LINK_END_HELP}")
+    to_device = RfLinkEndSerializer(allow_null=True, help_text=f"The device that heard it. {_LINK_END_HELP}")
     source = serializers.ChoiceField(
         choices=RfLinkSource.choices,
         help_text="`traceroute` hops, `neighborinfo` reports, or `direct` receptions by a gateway with no hop.",

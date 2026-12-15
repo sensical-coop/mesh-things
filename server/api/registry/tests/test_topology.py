@@ -119,13 +119,31 @@ class LinksRouteTests(TopologyTestCase):
         body = self.client.get(self.url(), **self.auth_headers(self.owner)).json()
 
         self.assertEqual([(l["from_node"], l["to_node"]) for l in body], [(A, R1), (R1, B)])
-        self.assertEqual(body[0]["from_device_uuid"], self.node_a["uuid"])
         self.assertEqual(body[0]["snr_mean"], 4.0)
         self.assertAlmostEqual(body[0]["distance_km"], 505, delta=2)
         self.assertIsNone(body[1]["distance_km"])
 
         wider = self.client.get(self.url(), {"since": "30d"}, **self.auth_headers(self.owner)).json()
         self.assertEqual(len(wider), 3)
+
+    def test_each_end_names_and_places_its_device(self):
+        Device.objects.filter(pk=self.node_a["uuid"]).update(name="Rooftop", label="roof", short_name="RT")
+
+        body = self.client.get(self.url(), **self.auth_headers(self.owner)).json()
+
+        self.assertEqual(
+            body[0]["from_device"],
+            {
+                "uuid": self.node_a["uuid"],
+                "name": "Rooftop",
+                "label": "roof",
+                "short_name": "RT",
+                "latitude": 41.3874,
+                "longitude": 2.1686,
+            },
+        )
+        self.assertEqual(body[1]["from_device"]["uuid"], self.node_r1["uuid"])
+        self.assertIsNone(body[1]["to_device"])  # B is not registered
 
     def test_filter_by_node_in_either_form(self):
         for node in (str(B), f"!{B:08x}"):
@@ -144,13 +162,16 @@ class LinksRouteTests(TopologyTestCase):
         Mesh.objects.filter(pk=self.mesh_id).update(is_public=True)
         self.assertEqual(self.client.get(self.url()).status_code, 200)
 
-    def test_a_rejected_node_is_not_named_to_viewers(self):
+    def test_a_rejected_node_is_named_to_its_owner_only(self):
         Device.objects.filter(pk=self.node_a["uuid"]).update(is_allowed=False)
         Mesh.objects.filter(pk=self.mesh_id).update(is_public=True)
 
-        body = self.client.get(self.url()).json()
+        def from_a(body):
+            return next(link["from_device"] for link in body if link["from_node"] == A)
 
-        self.assertIsNone(body[0]["from_device_uuid"] if body[0]["from_node"] == A else body[1]["from_device_uuid"])
+        self.assertIsNone(from_a(self.client.get(self.url()).json()))
+        owned = from_a(self.client.get(self.url(), **self.auth_headers(self.owner)).json())
+        self.assertEqual(owned["uuid"], self.node_a["uuid"])
 
 
 class TraceroutesRouteTests(TopologyTestCase):

@@ -324,7 +324,9 @@ class Meshes:
         gateway with no hop in between. Each is directional, since the SNR is
         measured by the receiving node, so a pair heard both ways has two links.
         Direct links are added once an hour. Links not heard for 30 days are
-        deleted. A public mesh's links are readable without credentials.
+        deleted. Each end carries the registered device's name and position,
+        so the links can be labelled and mapped without listing the mesh's
+        devices. A public mesh's links are readable without credentials.
 
         Args:
             since: Maximum time since a link was last heard, one of `24h`, `7d`
@@ -1498,7 +1500,9 @@ class AsyncMeshes:
         gateway with no hop in between. Each is directional, since the SNR is
         measured by the receiving node, so a pair heard both ways has two links.
         Direct links are added once an hour. Links not heard for 30 days are
-        deleted. A public mesh's links are readable without credentials.
+        deleted. Each end carries the registered device's name and position,
+        so the links can be labelled and mapped without listing the mesh's
+        devices. A public mesh's links are readable without credentials.
 
         Args:
             since: Maximum time since a link was last heard, one of `24h`, `7d`
