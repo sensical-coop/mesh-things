@@ -24,10 +24,17 @@ Exceptions:
   device is fine rather than that alarms stopped.
 - Alarms marked `replay` come from history being reprocessed, not from a
   device reporting now, and are never emailed.
+
+When the mail server fails, nothing is sent again straight away. A summary that
+fails stays open and is retried after a delay that doubles each time, up to an hour,
+with the same Message-ID, and the alarms that arrive meanwhile join it. A first
+alarm email that fails is held the same way, so the device gets one summary once
+sending works again rather than one email per alarm.
 """
 import json
 import os
 import time
+import uuid
 from datetime import datetime, timezone
 
 import redis
@@ -39,7 +46,7 @@ from kafka import KafkaConsumer
 
 from mesh_things.detectors import ABSENCE
 from registry.consumer_loop import consume_forever
-from registry.emailing import console_url, default_alarm_email_cooldown_seconds, send_templated_email
+from registry.emailing import EmailPaused, console_url, default_alarm_email_cooldown_seconds, send_templated_email
 from registry.models import Device
 
 log = structlog.get_logger()
@@ -56,6 +63,12 @@ ABSENCE_EMAIL_INTERVAL_SECONDS = 24 * 3600
 # the time it started. Refreshed by its hourly re-raises, so it lapses once they stop.
 CONDITION_KEY_PREFIX = "registry:alarm-condition:"
 CONDITION_TTL_SECONDS = 2 * 24 * 3600
+# Per window whose summary is waiting to be sent: attempts so far, the Message-ID every
+# attempt reuses, and whether the window's first email failed too.
+RETRY_KEY_PREFIX = "registry:alarm-retry:"
+RETRY_MIN_SECONDS = 60
+RETRY_MAX_SECONDS = 3600
+RETRY_TTL_SECONDS = 7 * 24 * 3600
 ALARM_REMINDER_SECONDS = int(float(os.environ.get("REGISTRY__ALARM_REMINDER_HOURS", "24")) * 3600)
 
 _redis = None
@@ -139,8 +152,7 @@ class Command(BaseCommand):
             closes_at = r.zscore(WINDOWS_KEY, window)
             if closes_at is not None and closes_at <= now:
                 # The tick hasn't closed it yet, so close it before opening a new one.
-                Command._flush_window(window, now)
-                closes_at = None
+                closes_at = Command._close_or_postpone(window, now)
             if closes_at is not None and (repeat or detector != ABSENCE):
                 Command._hold(window, event)
                 log.debug("Alarm held for the summary", window=window, detector=detector)
@@ -159,13 +171,15 @@ class Command(BaseCommand):
         try:
             Command._send_alarm_email(device, event, cooldown_seconds)
             Command._remember(window, event, now)
-        except Exception:
+        except Exception as e:
+            if cooldown_seconds <= 0:
+                if detector == ABSENCE:
+                    redis_client().delete(ABSENCE_EMAILED_KEY_PREFIX + window)
+                raise
+            Command._hold(window, event)
             if opened:
-                # Without the first email, later alarms must not be held silently.
-                redis_client().zrem(WINDOWS_KEY, window)
-            if detector == ABSENCE:
-                redis_client().delete(ABSENCE_EMAILED_KEY_PREFIX + window)
-            raise
+                Command._retry_later(window, now, first_unsent=True)
+            log.warning("Failed to send alarm email, held for the summary", window=window, detector=detector, error=str(e))
 
     @staticmethod
     def _condition_key(window: str, detector: str | None, channel: str | None) -> str:
@@ -224,11 +238,40 @@ class Command(BaseCommand):
         """Close every window that has ended, emailing a summary where alarms were held."""
         now = time.time() if now is None else now
         for window in redis_client().zrangebyscore(WINDOWS_KEY, "-inf", now):
-            try:
-                Command._flush_window(window, now)
-            except Exception as e:
-                # Left open, so the next tick retries it.
-                log.warning("Failed to send alarm summary", window=window, error=str(e))
+            Command._close_or_postpone(window, now)
+
+    @staticmethod
+    def _close_or_postpone(window: str, now: float) -> float | None:
+        """Close an ended window, or move its close later when its summary cannot be sent.
+
+        Returns:
+            The window's new close time, or None once it is closed.
+        """
+        try:
+            Command._flush_window(window, now)
+            return None
+        except EmailPaused as e:
+            # Not an attempt: nothing reached the mail server, so try again as the pause ends.
+            redis_client().zadd(WINDOWS_KEY, {window: e.until})
+            log.info("Alarm summary waits for the email pause to end", window=window, retry_at=e.until)
+            return e.until
+        except Exception as e:
+            closes_at = Command._retry_later(window, now)
+            log.warning("Failed to send alarm summary, retrying later", window=window, error=str(e), retry_at=closes_at)
+            return closes_at
+
+    @staticmethod
+    def _retry_later(window: str, now: float, first_unsent: bool = False) -> float:
+        """Move a window's close to its next retry, a delay that doubles with each attempt."""
+        r = redis_client()
+        key = RETRY_KEY_PREFIX + window
+        attempts = r.hincrby(key, "attempts", 1)
+        if first_unsent:
+            r.hset(key, "first_unsent", 1)
+        r.expire(key, RETRY_TTL_SECONDS)
+        closes_at = now + min(RETRY_MIN_SECONDS * 2 ** (attempts - 1), RETRY_MAX_SECONDS)
+        r.zadd(WINDOWS_KEY, {window: closes_at})
+        return closes_at
 
     @staticmethod
     def _flush_window(window: str, now: float | None = None) -> None:
@@ -238,9 +281,19 @@ class Command(BaseCommand):
         if held:
             Command._send_summary_email(window, held, now)
         pipe = r.pipeline()
-        pipe.delete(key)
+        pipe.delete(key, RETRY_KEY_PREFIX + window)
         pipe.zrem(WINDOWS_KEY, window)
         pipe.execute()
+
+    @staticmethod
+    def _summary_message_id(window: str) -> str:
+        """The Message-ID of a window's summary, the same on every attempt to send it."""
+        r = redis_client()
+        key = RETRY_KEY_PREFIX + window
+        domain = settings.DEFAULT_FROM_EMAIL.rpartition("@")[2].strip("> ") or "localhost"
+        r.hsetnx(key, "message_id", f"<alarm-summary.{uuid.uuid4().hex}@{domain}>")
+        r.expire(key, RETRY_TTL_SECONDS)
+        return r.hget(key, "message_id")
 
     @staticmethod
     def _send_alarm_email(device: Device, event: dict, cooldown_seconds: int, since: str | None = None, reminder: bool = False) -> None:
@@ -313,7 +366,9 @@ class Command(BaseCommand):
                 "alarms": alarms,
                 "total": sum(a["count"] for a in alarms),
                 "details": _device_details(device),
+                "first_unsent": bool(redis_client().hget(RETRY_KEY_PREFIX + window, "first_unsent")),
             },
+            message_id=Command._summary_message_id(window),
         )
         log.info("Sent quality alarm summary", device_id=device.device_id, kinds=len(alarms))
         # A summary counts as emailing each of its conditions, so no reminder follows straight away.

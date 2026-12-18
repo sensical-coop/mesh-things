@@ -1,7 +1,9 @@
 {% autoescape off %}Hi {{ name }},
 
-Since the last alarm email about this device, its data-quality checks were
-triggered {{ total }} more time(s).
+{% if first_unsent %}The alarms on this device could not be emailed when they happened, so they
+were held and are reported here together. Its data-quality checks were
+triggered {{ total }} time(s).{% else %}Since the last alarm email about this device, its data-quality checks were
+triggered {{ total }} more time(s).{% endif %}
 
   Device:   {{ device_label }} (node {{ device_id }})
             {{ device_link }}

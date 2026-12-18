@@ -1,11 +1,12 @@
 """Every email's outcome is recorded, and superusers can read whether sending works."""
+import time
 from smtplib import SMTPServerDisconnected
 from unittest.mock import patch
 
 from django.core import mail
 
 from registry import email_health
-from registry.emailing import send_templated_email
+from registry.emailing import EmailPaused, send_templated_email
 
 from .helpers import RegistryTestCase
 
@@ -62,3 +63,128 @@ class EmailStatusTests(RegistryTestCase):
         member = self.create_owner(name="Member", email="email-status-member@example.com")
 
         self.status(owner=member, expect=403)
+
+
+class EmailPauseTests(RegistryTestCase):
+    """Automatic emails pause after failures in a row, so an outage is not met with a retry per alarm."""
+
+    def setUp(self):
+        super().setUp()
+        email_health._client().delete(email_health.HEALTH_KEY, email_health.SENT_KEY, email_health.FAILED_KEY)
+        mail.outbox.clear()
+
+    @staticmethod
+    def fail_times(count: int, start: float = 1_000.0) -> float:
+        for i in range(count):
+            email_health.record_failed("quality_alarm", SMTPServerDisconnected("timed out"), now=start + i)
+        return start + count - 1
+
+    @staticmethod
+    def send_alarm():
+        send_templated_email(
+            "someone@example.com", "Subject", "disk_space",
+            {"name": "A", "percent": 90, "free_gb": 1, "threshold": 80, "instance": "x"},
+        )
+
+    def test_not_paused_before_three_failures_in_a_row(self):
+        last = self.fail_times(email_health.PAUSE_AFTER_FAILURES - 1)
+
+        self.assertIsNone(email_health.paused_until(now=last))
+
+    def test_pause_doubles_with_each_failure_up_to_an_hour(self):
+        pauses = []
+        for failures in range(email_health.PAUSE_AFTER_FAILURES, email_health.PAUSE_AFTER_FAILURES + 8):
+            email_health._client().delete(email_health.HEALTH_KEY)
+            last = self.fail_times(failures)
+            pauses.append(email_health.paused_until(now=last) - last)
+
+        self.assertEqual(pauses, [60, 120, 240, 480, 960, 1920, 3600, 3600])
+
+    def test_pause_ends_after_its_delay(self):
+        last = self.fail_times(email_health.PAUSE_AFTER_FAILURES)
+
+        self.assertIsNone(email_health.paused_until(now=last + email_health.PAUSE_MIN_S))
+
+    def test_a_success_clears_the_pause(self):
+        last = self.fail_times(email_health.PAUSE_AFTER_FAILURES + 2)
+        email_health.record_sent("password_reset", now=last + 1)
+
+        self.assertIsNone(email_health.paused_until(now=last + 2))
+
+    def test_automatic_emails_are_not_tried_while_paused(self):
+        self.fail_times(email_health.PAUSE_AFTER_FAILURES, start=time.time())
+
+        with patch("registry.emailing.EmailMultiAlternatives.send") as send:
+            with self.assertRaises(EmailPaused) as raised:
+                self.send_alarm()
+
+        send.assert_not_called()
+        self.assertGreater(raised.exception.until, time.time())
+        # Not an attempt, so it neither counts as a failure nor lengthens the pause.
+        self.assertEqual(email_health.summary()["failed_24h"], email_health.PAUSE_AFTER_FAILURES)
+
+    def test_emails_someone_just_asked_for_are_sent_while_paused(self):
+        self.fail_times(email_health.PAUSE_AFTER_FAILURES, start=time.time())
+
+        send_templated_email("someone@example.com", "Subject", "password_reset", {"name": "A", "reset_link": "x", "ttl_hours": 1})
+
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_a_given_message_id_is_sent(self):
+        send_templated_email(
+            "someone@example.com", "Subject", "password_reset", {"name": "A", "reset_link": "x", "ttl_hours": 1},
+            message_id="<fixed.1@example.com>",
+        )
+
+        self.assertEqual(mail.outbox[0].extra_headers["Message-ID"], "<fixed.1@example.com>")
+        self.assertEqual(mail.outbox[0].message()["Message-ID"], "<fixed.1@example.com>")
+
+
+class RecipientCapTests(RegistryTestCase):
+    """No recipient gets more than the hourly cap of automatic emails."""
+
+    def setUp(self):
+        super().setUp()
+        mail.outbox.clear()
+
+    @staticmethod
+    def send_alarm(to="capped@example.com"):
+        send_templated_email(
+            to, "Subject", "disk_space",
+            {"name": "A", "percent": 90, "free_gb": 1, "threshold": 80, "instance": "x"},
+        )
+
+    def test_slots_run_out_at_the_cap_and_come_back_next_hour(self):
+        hour = 1_800_000_000.0 - 1_800_000_000.0 % email_health.HOUR_S
+
+        taken = [email_health.take_recipient_slot("a@example.com", 3, now=hour + i) for i in range(4)]
+
+        self.assertEqual(taken, [None, None, None, hour + email_health.HOUR_S])
+        self.assertIsNone(email_health.take_recipient_slot("a@example.com", 3, now=hour + email_health.HOUR_S))
+        self.assertIsNone(email_health.take_recipient_slot("b@example.com", 3, now=hour + 5))
+
+    def test_the_address_is_counted_whatever_its_case(self):
+        email_health.take_recipient_slot("Mixed@Example.com", 1, now=1_000.0)
+
+        self.assertIsNotNone(email_health.take_recipient_slot("mixed@example.com", 1, now=1_001.0))
+
+    def test_a_cap_of_zero_never_limits(self):
+        for i in range(50):
+            self.assertIsNone(email_health.take_recipient_slot("a@example.com", 0, now=1_000.0 + i))
+
+    def test_automatic_emails_over_the_cap_are_not_sent(self):
+        with patch.dict("os.environ", {"REGISTRY__EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "2"}):
+            self.send_alarm()
+            self.send_alarm()
+            with self.assertRaises(EmailPaused):
+                self.send_alarm()
+            self.send_alarm(to="someone-else@example.com")
+
+        self.assertEqual([m.to[0] for m in mail.outbox], ["capped@example.com", "capped@example.com", "someone-else@example.com"])
+
+    def test_emails_someone_just_asked_for_are_not_capped(self):
+        with patch.dict("os.environ", {"REGISTRY__EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "1"}):
+            for _ in range(3):
+                send_templated_email("capped@example.com", "Subject", "password_reset", {"name": "A", "reset_link": "x", "ttl_hours": 1})
+
+        self.assertEqual(len(mail.outbox), 3)

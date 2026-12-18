@@ -1,10 +1,15 @@
 import uuid
+from smtplib import SMTPServerDisconnected
 from unittest.mock import patch
 
 from django.core import mail
+from django.core.mail import EmailMultiAlternatives
 
+from registry import email_health
 from registry.management.commands.consume_quality_alarms import (
     ALARM_EMAIL_COOLDOWN_SECONDS,
+    RETRY_MAX_SECONDS,
+    RETRY_MIN_SECONDS,
     WINDOWS_KEY,
     Command as AlarmCommand,
     redis_client,
@@ -14,6 +19,7 @@ from registry.models import Device, Mesh, Owner
 from .helpers import SIGNUP_TERMS, RegistryTestCase
 
 NOW = 1_800_000_000.0
+SMTP_TIMEOUT = SMTPServerDisconnected("Connection unexpectedly closed: The read operation timed out")
 
 
 def _window(mesh, device_id=1):
@@ -374,20 +380,95 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         self.assertEqual(len(mail.outbox), 1)
         self.assertIsNone(redis_client().zscore(WINDOWS_KEY, _window(mesh)))
 
-    def test_failed_summary_is_retried_on_the_next_tick(self):
+    def test_failed_summary_is_retried_after_a_delay_not_on_the_next_tick(self):
         _, mesh = self._device()
         AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
         AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW + 10)
+        closes = NOW + ALARM_EMAIL_COOLDOWN_SECONDS
 
         with patch(
             "registry.management.commands.consume_quality_alarms.send_templated_email",
             side_effect=RuntimeError("smtp down"),
         ):
-            AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
-        AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS + 10)
+            AlarmCommand.flush_due_windows(now=closes)
+        AlarmCommand.flush_due_windows(now=closes + 10)
+        self.assertEqual(len(mail.outbox), 1)
+
+        AlarmCommand.flush_due_windows(now=closes + RETRY_MIN_SECONDS)
 
         self.assertEqual(len(mail.outbox), 2)
         self.assertIn("Alarm summary", mail.outbox[1].subject)
+        self.assertIn("1 more time(s)", mail.outbox[1].body)
+
+    def test_retry_delay_doubles_up_to_an_hour(self):
+        _, mesh = self._device()
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW + 10)
+        now = NOW + ALARM_EMAIL_COOLDOWN_SECONDS
+        delays = []
+
+        with patch(
+            "registry.management.commands.consume_quality_alarms.send_templated_email",
+            side_effect=RuntimeError("smtp down"),
+        ):
+            for _ in range(9):
+                AlarmCommand.flush_due_windows(now=now)
+                next_close = redis_client().zscore(WINDOWS_KEY, _window(mesh))
+                delays.append(next_close - now)
+                now = next_close
+
+        self.assertEqual(delays, [60, 120, 240, 480, 960, 1920, 3600, 3600, 3600])
+        self.assertEqual(RETRY_MAX_SECONDS, 3600)
+
+    def test_every_attempt_at_a_summary_has_the_same_message_id(self):
+        # If the server took an attempt but answered too late, its retries are the same message, not new ones.
+        _, mesh = self._device()
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW + 10)
+        now = NOW + ALARM_EMAIL_COOLDOWN_SECONDS
+        message_ids = []
+
+        def fail(message, *args, **kwargs):
+            message_ids.append(message.extra_headers["Message-ID"])
+            raise SMTP_TIMEOUT
+
+        with patch.object(EmailMultiAlternatives, "send", autospec=True, side_effect=fail):
+            for _ in range(2):
+                AlarmCommand.flush_due_windows(now=now)
+                now = redis_client().zscore(WINDOWS_KEY, _window(mesh))
+        AlarmCommand.flush_due_windows(now=now)
+
+        self.assertEqual(len(set(message_ids)), 1)
+        self.assertEqual(mail.outbox[-1].extra_headers["Message-ID"], message_ids[0])
+        self.assertRegex(message_ids[0], r"^<alarm-summary\.[0-9a-f]{32}@[^>]+>$")
+
+    def test_the_next_summary_gets_a_new_message_id(self):
+        _, mesh = self._device()
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW + 10)
+        AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
+        later = NOW + 2 * ALARM_EMAIL_COOLDOWN_SECONDS
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=later)
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=later + 10)
+        AlarmCommand.flush_due_windows(now=later + ALARM_EMAIL_COOLDOWN_SECONDS)
+
+        summaries = [m for m in mail.outbox if "Alarm summary" in m.subject]
+        self.assertEqual(len(summaries), 2)
+        self.assertNotEqual(summaries[0].extra_headers["Message-ID"], summaries[1].extra_headers["Message-ID"])
+
+    def test_alarm_on_an_ended_window_whose_summary_fails_is_held_not_lost(self):
+        _, mesh = self._device()
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW + 10)
+        closes = NOW + ALARM_EMAIL_COOLDOWN_SECONDS
+
+        with patch.object(EmailMultiAlternatives, "send", side_effect=SMTP_TIMEOUT):
+            AlarmCommand._handle(_alarm(mesh["id"], 1, detector="range"), now=closes + 1)
+        AlarmCommand.flush_due_windows(now=closes + 1 + RETRY_MIN_SECONDS)
+
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertIn("2 more time(s)", mail.outbox[1].body)
+        self.assertIn("(range)", mail.outbox[1].body)
 
     def test_alarm_for_an_unknown_device_is_skipped(self):
         _, mesh = self._device()
@@ -417,9 +498,10 @@ class QualityAlarmRoutingTests(RegistryTestCase):
 
         self.assertEqual(len(mail.outbox), 0)
 
-    def test_send_failure_propagates_for_the_poll_loop_to_catch(self):
-        # A broken SMTP server must not kill the consumer
-        _, mesh = self._device()
+    def test_send_failure_without_a_cooldown_propagates_for_the_poll_loop_to_catch(self):
+        # No window to hold it in; the poll loop logs it, and the consumer keeps running.
+        owner, mesh = self._device()
+        Owner.objects.filter(pk=owner["id"]).update(alarm_email_cooldown_seconds=0)
 
         with patch(
             "registry.management.commands.consume_quality_alarms.send_templated_email",
@@ -428,16 +510,118 @@ class QualityAlarmRoutingTests(RegistryTestCase):
             with self.assertRaises(RuntimeError):
                 AlarmCommand._handle(_alarm(mesh["id"], 1))
 
-    def test_failed_first_email_does_not_open_a_window(self):
-        # Otherwise the next alarms would be held with no email ever sent.
+    def test_failed_first_email_is_held_and_sent_in_the_summary_soon_after(self):
+        # Not dropped, and later alarms join it rather than each trying an email of its own.
         _, mesh = self._device()
 
-        with patch(
-            "registry.management.commands.consume_quality_alarms.send_templated_email",
-            side_effect=RuntimeError("smtp down"),
-        ):
-            with self.assertRaises(RuntimeError):
-                AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
-        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW + 10)
+        with patch.object(EmailMultiAlternatives, "send", side_effect=SMTP_TIMEOUT):
+            AlarmCommand._handle(_alarm(mesh["id"], 1, message="first"), now=NOW)
+        AlarmCommand._handle(_alarm(mesh["id"], 1, message="second"), now=NOW + 10)
+        self.assertEqual(len(mail.outbox), 0)
+
+        AlarmCommand.flush_due_windows(now=NOW + RETRY_MIN_SECONDS)
 
         self.assertEqual(len(mail.outbox), 1)
+        summary = mail.outbox[0]
+        self.assertIn("Alarm summary", summary.subject)
+        self.assertIn("could not be emailed when they happened", summary.body)
+        self.assertIn("triggered 2 time(s)", summary.body)
+        self.assertNotIn("more time(s)", summary.body)
+        self.assertIn("Latest: second", summary.body)
+        html = summary.alternatives[0][0]
+        self.assertIn("could not be emailed when they happened", html)
+
+    def test_failed_absence_email_is_held_and_not_retried_on_its_own(self):
+        _, mesh = self._device()
+
+        with patch.object(EmailMultiAlternatives, "send", side_effect=SMTP_TIMEOUT) as send:
+            AlarmCommand._handle(_alarm(mesh["id"], 1, detector="absence", channel=None), now=NOW)
+            AlarmCommand._handle(_alarm(mesh["id"], 1, detector="absence", channel=None), now=NOW + 30)
+        AlarmCommand.flush_due_windows(now=NOW + RETRY_MIN_SECONDS)
+
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("Alarm summary", mail.outbox[0].subject)
+        self.assertIn("(absence)", mail.outbox[0].body)
+
+
+class RecipientCapAlarmTests(RegistryTestCase):
+    """An owner whose devices alarm at once gets the capped number of emails, and the rest in summaries."""
+
+    def test_alarms_over_the_cap_are_held_and_summarised_after_the_hour(self):
+        owner = self.create_owner(name="Alice", email="many-devices@example.com")
+        mesh = self.create_mesh(owner)
+        for device_id in range(1, 5):
+            self.create_node(owner, mesh, device_id=device_id, label=f"node {device_id}")
+        mail.outbox.clear()
+        hour_end = NOW - NOW % 3600 + 3600
+
+        with patch.dict("os.environ", {"REGISTRY__EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "2"}), \
+                patch.object(email_health, "time") as clock:
+            clock.time.return_value = NOW
+            for device_id in range(1, 5):
+                AlarmCommand._handle(_alarm(mesh["id"], device_id), now=NOW)
+            AlarmCommand.flush_due_windows(now=NOW + RETRY_MIN_SECONDS)
+            self.assertEqual(len(mail.outbox), 2)
+
+            clock.time.return_value = hour_end
+            AlarmCommand.flush_due_windows(now=hour_end)
+
+        self.assertEqual(len(mail.outbox), 4)
+        self.assertTrue(all("Alarm summary" in m.subject for m in mail.outbox[2:]))
+        self.assertIn("could not be emailed when they happened", mail.outbox[2].body)
+
+
+class EmailOutageTests(RegistryTestCase):
+    """The mail server times out for six hours while a device keeps alarming, as on 2026-12-16."""
+
+    TICK_SECONDS = 10
+    OUTAGE_SECONDS = 6 * 3600
+
+    def setUp(self):
+        super().setUp()
+        owner = self.create_owner(name="Alice", email="outage-owner@example.com")
+        self.mesh = self.create_mesh(owner)
+        self.create_node(owner, self.mesh, device_id=1, label="greenhouse")
+        mail.outbox.clear()
+
+    def run_outage(self, open_window_first: bool):
+        """Tick every 10 s and alarm every 3 h through the outage; return the attempts made."""
+        # The pause reads the clock itself, so it runs on the same simulated time.
+        clock = patch.object(email_health, "time")
+        self.addCleanup(clock.stop)
+        clock.start().time.side_effect = lambda: self.now
+        self.now = start = NOW
+        if open_window_first:
+            AlarmCommand._handle(_alarm(self.mesh["id"], 1), now=start - 3000)
+            AlarmCommand._handle(_alarm(self.mesh["id"], 1), now=start - 2000)
+            start = NOW - 3000 + ALARM_EMAIL_COOLDOWN_SECONDS
+        with patch.object(EmailMultiAlternatives, "send", side_effect=SMTP_TIMEOUT) as send:
+            now = start
+            while now < start + self.OUTAGE_SECONDS:
+                self.now = now
+                if (now - start) % (3 * 3600) == 0:
+                    AlarmCommand._handle(_alarm(self.mesh["id"], 1, detector="absence", channel=None), now=now)
+                AlarmCommand.flush_due_windows(now=now)
+                now += self.TICK_SECONDS
+        attempts = send.call_count
+        for _ in range(int(RETRY_MAX_SECONDS / self.TICK_SECONDS) + 1):
+            self.now = now
+            AlarmCommand.flush_due_windows(now=now)
+            now += self.TICK_SECONDS
+        return attempts
+
+    def test_an_open_window_does_not_retry_on_every_tick(self):
+        attempts = self.run_outage(open_window_first=True)
+
+        # The pause and the per-window delay keep it to a handful, not the 1930 of that day.
+        self.assertLessEqual(attempts, 12)
+        summaries = [m for m in mail.outbox if "Alarm summary" in m.subject]
+        self.assertEqual(len(summaries), 1)
+
+    def test_a_first_alarm_during_the_outage_ends_in_one_summary(self):
+        attempts = self.run_outage(open_window_first=False)
+
+        self.assertLessEqual(attempts, 12)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("could not be emailed when they happened", mail.outbox[0].body)
