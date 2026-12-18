@@ -442,6 +442,67 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         self.assertEqual(mail.outbox[-1].extra_headers["Message-ID"], message_ids[0])
         self.assertRegex(message_ids[0], r"^<alarm-summary\.[0-9a-f]{32}@[^>]+>$")
 
+    def test_a_summary_that_gained_alarms_gets_a_new_message_id(self):
+        # The server may have kept the first attempt; the retry is different content, so it must not be dropped as a copy.
+        _, mesh = self._device()
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW + 10)
+        closes = NOW + ALARM_EMAIL_COOLDOWN_SECONDS
+        message_ids = []
+
+        def fail(message, *args, **kwargs):
+            message_ids.append(message.extra_headers["Message-ID"])
+            raise SMTP_TIMEOUT
+
+        with patch.object(EmailMultiAlternatives, "send", autospec=True, side_effect=fail):
+            AlarmCommand.flush_due_windows(now=closes)
+        AlarmCommand._handle(_alarm(mesh["id"], 1, detector="range"), now=closes + 5)
+        AlarmCommand.flush_due_windows(now=closes + RETRY_MIN_SECONDS)
+
+        self.assertNotEqual(mail.outbox[-1].extra_headers["Message-ID"], message_ids[0])
+        self.assertIn("(range)", mail.outbox[-1].body)
+
+    def test_absence_waits_for_a_summary_that_is_failing(self):
+        _, mesh = self._device()
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW + 10)
+        closes = NOW + ALARM_EMAIL_COOLDOWN_SECONDS
+
+        with patch.object(EmailMultiAlternatives, "send", side_effect=SMTP_TIMEOUT) as send:
+            AlarmCommand._handle(_alarm(mesh["id"], 1, detector="absence", channel=None), now=closes + 1)
+            AlarmCommand._handle(_alarm(mesh["id"], 1, detector="absence", channel=None, repeat=False), now=closes + 2)
+
+        self.assertEqual(send.call_count, 1)
+        AlarmCommand.flush_due_windows(now=closes + 1 + RETRY_MIN_SECONDS)
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertIn("(absence)", mail.outbox[1].body)
+
+    def test_a_reminder_that_cannot_be_sent_is_held_for_a_summary(self):
+        _, mesh = self._device()
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+        AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
+        due = NOW + 25 * 3600
+
+        with patch.object(EmailMultiAlternatives, "send", side_effect=SMTP_TIMEOUT):
+            AlarmCommand._handle(_alarm(mesh["id"], 1, repeat=True), now=due)
+        AlarmCommand.flush_due_windows(now=due + RETRY_MIN_SECONDS)
+
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertIn("Alarm summary", mail.outbox[1].subject)
+        self.assertIn("could not be emailed when they happened", mail.outbox[1].body)
+
+    def test_a_new_window_drops_retry_state_left_by_an_older_worker(self):
+        _, mesh = self._device()
+        redis_client().hset(f"registry:alarm-retry:{_window(mesh)}", mapping={"attempts": 5, "first_unsent": 1})
+
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW + 10)
+        AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
+
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertIn("1 more time(s)", mail.outbox[1].body)
+        self.assertNotIn("could not be emailed", mail.outbox[1].body)
+
     def test_the_next_summary_gets_a_new_message_id(self):
         _, mesh = self._device()
         AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
@@ -556,7 +617,7 @@ class RecipientCapAlarmTests(RegistryTestCase):
         mail.outbox.clear()
         hour_end = NOW - NOW % 3600 + 3600
 
-        with patch.dict("os.environ", {"REGISTRY__EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "2"}), \
+        with patch.dict("os.environ", {"REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "2"}), \
                 patch.object(email_health, "time") as clock:
             clock.time.return_value = NOW
             for device_id in range(1, 5):

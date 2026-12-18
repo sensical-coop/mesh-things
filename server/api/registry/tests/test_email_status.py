@@ -1,6 +1,6 @@
 """Every email's outcome is recorded, and superusers can read whether sending works."""
 import time
-from smtplib import SMTPServerDisconnected
+from smtplib import SMTPDataError, SMTPRecipientsRefused, SMTPServerDisconnected
 from unittest.mock import patch
 
 from django.core import mail
@@ -66,7 +66,7 @@ class EmailStatusTests(RegistryTestCase):
 
 
 class EmailPauseTests(RegistryTestCase):
-    """Automatic emails pause after failures in a row, so an outage is not met with a retry per alarm."""
+    """Alarm emails pause after outage failures in a row, so an outage is not met with a retry per alarm."""
 
     def setUp(self):
         super().setUp()
@@ -80,10 +80,11 @@ class EmailPauseTests(RegistryTestCase):
         return start + count - 1
 
     @staticmethod
-    def send_alarm():
+    def send_disk_alert(throttled: bool):
         send_templated_email(
             "someone@example.com", "Subject", "disk_space",
             {"name": "A", "percent": 90, "free_gb": 1, "threshold": 80, "instance": "x"},
+            throttled=throttled,
         )
 
     def test_not_paused_before_three_failures_in_a_row(self):
@@ -111,24 +112,41 @@ class EmailPauseTests(RegistryTestCase):
 
         self.assertIsNone(email_health.paused_until(now=last + 2))
 
-    def test_automatic_emails_are_not_tried_while_paused(self):
+    def test_throttled_emails_are_not_tried_while_paused(self):
         self.fail_times(email_health.PAUSE_AFTER_FAILURES, start=time.time())
 
         with patch("registry.emailing.EmailMultiAlternatives.send") as send:
             with self.assertRaises(EmailPaused) as raised:
-                self.send_alarm()
+                self.send_disk_alert(throttled=True)
 
         send.assert_not_called()
         self.assertGreater(raised.exception.until, time.time())
         # Not an attempt, so it neither counts as a failure nor lengthens the pause.
         self.assertEqual(email_health.summary()["failed_24h"], email_health.PAUSE_AFTER_FAILURES)
 
-    def test_emails_someone_just_asked_for_are_sent_while_paused(self):
+    def test_other_emails_are_still_tried_while_paused(self):
+        # Their callers keep nothing to retry, so holding them back would lose them.
         self.fail_times(email_health.PAUSE_AFTER_FAILURES, start=time.time())
 
+        self.send_disk_alert(throttled=False)
         send_templated_email("someone@example.com", "Subject", "password_reset", {"name": "A", "reset_link": "x", "ttl_hours": 1})
 
-        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(len(mail.outbox), 2)
+
+    def test_a_refusal_is_not_an_outage_and_ends_the_run(self):
+        # A rejected recipient means the server answered, so other alarms must not pause.
+        self.fail_times(email_health.PAUSE_AFTER_FAILURES - 1)
+        email_health.record_failed("quality_alarm", SMTPRecipientsRefused({"x@example.com": (550, b"no")}), now=2_000.0)
+        email_health.record_failed("quality_alarm", SMTPServerDisconnected("timed out"), now=2_001.0)
+
+        self.assertIsNone(email_health.paused_until(now=2_002.0))
+
+    def test_timeouts_and_unreachable_servers_are_outages(self):
+        self.assertTrue(email_health.is_outage(SMTPServerDisconnected("Connection unexpectedly closed: timed out")))
+        self.assertTrue(email_health.is_outage(TimeoutError("timed out")))
+        self.assertTrue(email_health.is_outage(OSError(101, "Network is unreachable")))
+        self.assertFalse(email_health.is_outage(SMTPRecipientsRefused({})))
+        self.assertFalse(email_health.is_outage(SMTPDataError(554, b"rejected")))
 
     def test_a_given_message_id_is_sent(self):
         send_templated_email(
@@ -141,17 +159,18 @@ class EmailPauseTests(RegistryTestCase):
 
 
 class RecipientCapTests(RegistryTestCase):
-    """No recipient gets more than the hourly cap of automatic emails."""
+    """No recipient gets more than the hourly cap of alarm emails."""
 
     def setUp(self):
         super().setUp()
         mail.outbox.clear()
 
     @staticmethod
-    def send_alarm(to="capped@example.com"):
+    def send_alarm(to="capped@example.com", throttled=True):
         send_templated_email(
             to, "Subject", "disk_space",
             {"name": "A", "percent": 90, "free_gb": 1, "threshold": 80, "instance": "x"},
+            throttled=throttled,
         )
 
     def test_slots_run_out_at_the_cap_and_come_back_next_hour(self):
@@ -172,8 +191,8 @@ class RecipientCapTests(RegistryTestCase):
         for i in range(50):
             self.assertIsNone(email_health.take_recipient_slot("a@example.com", 0, now=1_000.0 + i))
 
-    def test_automatic_emails_over_the_cap_are_not_sent(self):
-        with patch.dict("os.environ", {"REGISTRY__EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "2"}):
+    def test_throttled_emails_over_the_cap_are_not_sent(self):
+        with patch.dict("os.environ", {"REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "2"}):
             self.send_alarm()
             self.send_alarm()
             with self.assertRaises(EmailPaused):
@@ -182,9 +201,9 @@ class RecipientCapTests(RegistryTestCase):
 
         self.assertEqual([m.to[0] for m in mail.outbox], ["capped@example.com", "capped@example.com", "someone-else@example.com"])
 
-    def test_emails_someone_just_asked_for_are_not_capped(self):
-        with patch.dict("os.environ", {"REGISTRY__EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "1"}):
+    def test_other_emails_are_not_capped(self):
+        with patch.dict("os.environ", {"REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "1"}):
             for _ in range(3):
-                send_templated_email("capped@example.com", "Subject", "password_reset", {"name": "A", "reset_link": "x", "ttl_hours": 1})
+                self.send_alarm(throttled=False)
 
         self.assertEqual(len(mail.outbox), 3)

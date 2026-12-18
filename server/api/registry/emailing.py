@@ -17,20 +17,18 @@ log = structlog.get_logger()
 ALARM_EMAIL_COOLDOWN_MIN_SECONDS = 0
 ALARM_EMAIL_COOLDOWN_MAX_SECONDS = 30 * 24 * 3600  # 30 days
 
-# Sent because someone asked for them just now, so a pause would only fail their request.
-REQUESTED_TEMPLATES = {"verify_email", "password_reset"}
 
 
 class EmailPaused(Exception):
-    """Automatic emails are paused after several failures in a row at the mail server."""
+    """A throttled email was not tried: the mail server is down, or its recipient reached the hourly cap."""
 
-    def __init__(self, until: float, reason: str = "after repeated failures"):
-        super().__init__(f"Automatic emails are paused until {until:.0f} {reason}")
+    def __init__(self, until: float, reason: str = "while the mail server keeps failing"):
+        super().__init__(f"Alarm emails are paused until {until:.0f} {reason}")
         self.until = until
 
 
-def max_emails_per_recipient_per_hour() -> int:
-    return int(os.environ.get("REGISTRY__EMAIL_MAX_PER_RECIPIENT_PER_HOUR", 20))
+def alarm_email_max_per_recipient_per_hour() -> int:
+    return int(os.environ.get("REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_HOUR", 20))
 
 
 def default_alarm_email_cooldown_seconds() -> int:
@@ -51,24 +49,30 @@ def console_url(*segments) -> str:
 
 
 def send_templated_email(
-    to_email: str, subject: str, template_name: str, context: dict, message_id: str | None = None
+    to_email: str,
+    subject: str,
+    template_name: str,
+    context: dict,
+    message_id: str | None = None,
+    throttled: bool = False,
 ) -> None:
     """Render registry/emails/<template_name>.txt and send it, with an HTML part when
     registry/emails/<template_name>.html exists, recording whether the mail server took it.
 
     Args:
-        message_id: Message-ID header to send with, so every retry of one email is the same
-            message. Defaults to a new one.
+        message_id: Message-ID header to send with. Defaults to a new one.
+        throttled: Hold back while the mail server keeps failing, and count the email
+            against its recipient's hourly cap. Only for callers that keep what was not
+            sent and try again later, as the alarm emails do.
 
     Raises:
-        EmailPaused: Automatic emails are paused, or this recipient reached its hourly cap;
-            nothing was sent.
+        EmailPaused: With `throttled`, the email was not tried.
     """
-    if template_name not in REQUESTED_TEMPLATES:
+    if throttled:
         until = email_health.paused_until()
         if until is not None:
             raise EmailPaused(until)
-        until = email_health.take_recipient_slot(to_email, max_emails_per_recipient_per_hour())
+        until = email_health.take_recipient_slot(to_email, alarm_email_max_per_recipient_per_hour())
         if until is not None:
             raise EmailPaused(until, f"for {to_email}, who reached the hourly cap")
     context = {"subject": subject, **context}

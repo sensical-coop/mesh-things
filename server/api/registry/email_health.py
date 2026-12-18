@@ -3,12 +3,14 @@
 Every send records its outcome in Redis: the last success and the last failure, and
 one entry per send in a sorted set trimmed to a day, so a count needs no scan.
 
-It also counts failures in a row. After PAUSE_AFTER_FAILURES of them, automatic emails
-pause for a delay that doubles with every further failure, so an outage at the mail
-provider is not met with a send attempt for every alarm.
+It also counts the mail server's outage failures in a row (it could not be reached, or
+did not answer in time). After PAUSE_AFTER_FAILURES of them, alarm emails pause for a delay
+that doubles with every further failure, so an outage at the mail provider is not met with
+a send attempt for every alarm.
 """
 import time
 import uuid
+from smtplib import SMTPConnectError, SMTPException, SMTPServerDisconnected
 
 import redis
 from django.conf import settings
@@ -33,10 +35,20 @@ def _client() -> redis.Redis:
     return _redis
 
 
-def _record(key: str, fields: dict, now: float, failed: bool) -> None:
+def is_outage(error: Exception) -> bool:
+    """Whether a send failed because the mail server could not be reached or did not answer.
+
+    A refusal, such as a rejected recipient, means the server is up.
+    """
+    if isinstance(error, (SMTPServerDisconnected, SMTPConnectError)):
+        return True
+    return isinstance(error, OSError) and not isinstance(error, SMTPException)
+
+
+def _record(key: str, fields: dict, now: float, outage: bool) -> None:
     pipe = _client().pipeline()
     pipe.hset(HEALTH_KEY, mapping=fields)
-    if failed:
+    if outage:
         pipe.hincrby(HEALTH_KEY, "failures_in_a_row", 1)
     else:
         pipe.hset(HEALTH_KEY, "failures_in_a_row", 0)
@@ -48,13 +60,13 @@ def _record(key: str, fields: dict, now: float, failed: bool) -> None:
 
 def record_sent(template: str, now: float | None = None) -> None:
     now = time.time() if now is None else now
-    _record(SENT_KEY, {"last_sent_at": now, "last_sent_template": template}, now, failed=False)
+    _record(SENT_KEY, {"last_sent_at": now, "last_sent_template": template}, now, outage=False)
 
 
 def record_failed(template: str, error: Exception, now: float | None = None) -> None:
     now = time.time() if now is None else now
     message = f"{type(error).__name__}: {error}"[:ERROR_MAX_CHARS]
-    _record(FAILED_KEY, {"last_failed_at": now, "last_failed_template": template, "last_error": message}, now, failed=True)
+    _record(FAILED_KEY, {"last_failed_at": now, "last_failed_template": template, "last_error": message}, now, outage=is_outage(error))
 
 
 RECIPIENT_KEY_PREFIX = "registry:email-recipient:"
@@ -62,7 +74,10 @@ HOUR_S = 3600
 
 
 def take_recipient_slot(email: str, cap: int, now: float | None = None) -> float | None:
-    """Count an email to `email` in this clock hour.
+    """Count an attempt to email `email` in this clock hour.
+
+    Attempts count whether or not they succeed, since one that timed out may still have
+    been delivered.
 
     Returns:
         None when it may be sent, or the start of the next hour once `cap` is reached.
@@ -81,7 +96,7 @@ def take_recipient_slot(email: str, cap: int, now: float | None = None) -> float
 
 
 def paused_until(now: float | None = None) -> float | None:
-    """When automatic emails may be tried again, or None when they are not paused."""
+    """When alarm emails may be tried again, or None when they are not paused."""
     now = time.time() if now is None else now
     health = _client().hgetall(HEALTH_KEY)
     failures = int(health.get("failures_in_a_row") or 0)
