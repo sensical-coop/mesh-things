@@ -182,6 +182,19 @@ class NodePortSerializer(serializers.Serializer):
     points = PointSerializer(many=True, help_text="Packets of this kind sent per `window`.")
 
 
+class NodeGatewaySerializer(serializers.Serializer):
+    gateway_id = serializers.IntegerField(help_text="Node number of the gateway.")
+    gateway_uuid = serializers.UUIDField(
+        allow_null=True, help_text="The gateway's registration. Null when it is not registered on the mesh, or is rejected."
+    )
+    packets = serializers.IntegerField(help_text="The node's packets this gateway heard over the air, each counted once.")
+    direct_packets = serializers.IntegerField(help_text="Of those, the packets it heard with no hop in between.")
+    snr_mean = serializers.FloatField(
+        allow_null=True, help_text="Mean SNR in dB of the direct receptions. Null when there are none."
+    )
+    snr = PointSerializer(many=True, help_text="Mean SNR in dB of the direct receptions per `window`.")
+
+
 class NodeTrafficResponseSerializer(serializers.Serializer):
     mesh_id = serializers.CharField()
     node_id = serializers.IntegerField()
@@ -192,6 +205,7 @@ class NodeTrafficResponseSerializer(serializers.Serializer):
     receptions = serializers.IntegerField()
     ports = NodePortSerializer(many=True)
     points = PointSerializer(many=True, help_text="Packets sent per `window`.")
+    gateways = NodeGatewaySerializer(many=True, help_text="Gateways that heard the node over the air, most packets first.")
 
 
 class ArchivePartitionSerializer(serializers.Serializer):
