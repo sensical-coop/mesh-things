@@ -37,7 +37,9 @@ def main():
     meshes = api.meshes.list()
     print(f"\n{len(meshes)} mesh(es) for the authenticated owner:")
     for m in meshes:
-        print(f"  {m['id']}  channel={m['channel_id']!r}  label={m['label']!r}")
+        # archived_device_count is left out on meshes the caller does not own.
+        archived = f"  archived={m['archived_device_count']}" if "archived_device_count" in m else ""
+        print(f"  {m['id']}  channel={m['channel_id']!r}  label={m['label']!r}  devices={m['device_count']}{archived}")
 
     gateways = api.devices.list(is_gateway=True)
     print(f"\n{len(gateways)} gateway(s) for the authenticated owner:")
