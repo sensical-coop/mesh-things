@@ -503,10 +503,10 @@ class Owners:
         """
 
     def login_create(self, *, body: dict[str, Any]) -> Any:
-        """Sign in with email and password, returning the owner profile and a session cookie.
+        """Sign in with email and password, returning the owner's record and a session cookie.
 
         An owner whose email is not verified yet is signed in too, with `is_active`
-        false in the profile, and can only reach its own account until it verifies.
+        false in the record, and can only reach its own account until it verifies.
         Attempts are limited per email and source address; once the limit is
         reached even the correct password is refused with `429` for about a minute.
         """
@@ -543,7 +543,7 @@ class Owners:
         """
 
     def me_get(self) -> Any:
-        """Return the authenticated owner's own record, including their devices."""
+        """Return the authenticated owner's own record."""
 
     def me_operator_request_create(self, *, body: dict[str, Any]) -> Any:
         """Ask for the operator role, which lets an owner create sources.
@@ -1679,10 +1679,10 @@ class AsyncOwners:
         """
 
     async def login_create(self, *, body: dict[str, Any]) -> Any:
-        """Sign in with email and password, returning the owner profile and a session cookie.
+        """Sign in with email and password, returning the owner's record and a session cookie.
 
         An owner whose email is not verified yet is signed in too, with `is_active`
-        false in the profile, and can only reach its own account until it verifies.
+        false in the record, and can only reach its own account until it verifies.
         Attempts are limited per email and source address; once the limit is
         reached even the correct password is refused with `429` for about a minute.
         """
@@ -1719,7 +1719,7 @@ class AsyncOwners:
         """
 
     async def me_get(self) -> Any:
-        """Return the authenticated owner's own record, including their devices."""
+        """Return the authenticated owner's own record."""
 
     async def me_operator_request_create(self, *, body: dict[str, Any]) -> Any:
         """Ask for the operator role, which lets an owner create sources.

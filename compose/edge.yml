@@ -1,0 +1,11 @@
+# Lets Caddy reach other compose projects on this host, such as the apps on a staging
+# server (their docker-compose.edge.yml). Their sites go in caddy/sites/. Create the
+# network once:
+#   docker network create edge
+services:
+  caddy:
+    networks: [default, edge]
+
+networks:
+  edge:
+    external: true

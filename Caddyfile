@@ -1,5 +1,16 @@
 # The readings role owns /readings/*; the registry role serves everything else.
 {$CADDY_SITE_ADDRESS::80} {
+	# Both API roles answer through here, so neither compresses on its own. The
+	# schema's OpenAPI content types are not in Caddy's default list.
+	encode zstd gzip {
+		match {
+			header Content-Type application/json*
+			header Content-Type application/vnd.oai.openapi*
+			header Content-Type application/javascript*
+			header Content-Type text/*
+		}
+	}
+
 	handle / {
 		header Content-Type application/json
 		respond `{
@@ -23,7 +34,7 @@
 }
 
 # Admin UIs
-# Kafka UI, the Flink dashboard, InfluxDB and the MinIO console with their own addresses
+# Kafka UI, InfluxDB and the MinIO console with their own addresses
 # because they can't be proxied
 (admin_ui) {
 	basic_auth bcrypt {
@@ -31,11 +42,6 @@
 		# Add a user:  ./scripts/caddy-admin-user.sh <name>
 		import /etc/caddy/credentials/*.txt
 	}
-}
-
-{$CADDY_FLINK_ADDRESS::8181} {
-	import admin_ui
-	reverse_proxy jobmanager:8081
 }
 
 {$CADDY_KAFKAUI_ADDRESS::8182} {
@@ -67,3 +73,6 @@
 {$CADDY_S3_ADDRESS::8185} {
 	reverse_proxy minio:9000
 }
+
+# Other sites on this host, one file each in caddy/sites/ (see compose/edge.yml).
+import /etc/caddy/sites/*.caddy

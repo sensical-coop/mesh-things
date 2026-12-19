@@ -17,7 +17,7 @@ urlpatterns = [
     path("owners/me/rotate-key", views.OwnerRotateKeyView.as_view()),
     path("owners/me/resend-verification", views.OwnerResendVerificationView.as_view()),
     path("owners/me/change-password", views.OwnerChangePasswordView.as_view()),
-    path("owners/me/devices", views.OwnerDeviceIdsView.as_view()),
+    path("owners/me/devices", views.OwnerDevicesView.as_view()),
     path("owners/me/terms-acceptance", views.OwnerTermsAcceptanceView.as_view()),
     path("terms", views.TermsView.as_view()),
     path("owners/me/operator-request", views.OwnerOperatorRequestView.as_view()),

@@ -1,4 +1,5 @@
-"""Offset handling for the lite decode consumer."""
+"""Offset handling and config replay for the decode consumer."""
+import json
 from unittest.mock import MagicMock, patch
 
 from pipeline.decode_consumer import DecodeConsumer
@@ -110,3 +111,18 @@ def test_only_the_failing_partition_is_rewound():
 
     consumer.raw_consumer.seek.assert_called_once_with(first, 11)
     consumer.raw_consumer.commit.assert_called_once()
+
+def test_replaying_config_rebuilds_gateways_and_rejections_by_topic():
+    consumer = _make_consumer()
+    consumer.keys_topic, consumer.node_rejections_topic = "mesh.keys.v1", "mesh.node_rejections.v1"
+    records = [
+        MagicMock(topic="mesh.keys.v1", value=json.dumps({"key": "!aabbccdd", "op": "upsert", "mesh_id": "m"}).encode()),
+        MagicMock(topic="mesh.node_rejections.v1", value=json.dumps({"key": "m:7", "op": "upsert"}).encode()),
+    ]
+    consumer.config_consumer = MagicMock()
+
+    with patch("pipeline.decode_consumer.replay_to_end", side_effect=lambda _, apply: [apply(r) for r in records]):
+        consumer.replay_config()
+
+    assert set(consumer.gateway_state) == {"!aabbccdd"}
+    assert consumer.rejected_nodes == {"m:7"}

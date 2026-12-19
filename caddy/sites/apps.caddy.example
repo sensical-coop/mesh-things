@@ -1,0 +1,17 @@
+# The Mesh Things apps, joined to the edge network by their docker-compose.edge.yml.
+# Copy to apps.caddy and set the domain.
+staging.app.yourdomain.com {
+	# The docs app is built with /docs as its base, so the path is passed on unchanged.
+	@docs path /docs /docs/*
+	handle @docs {
+		reverse_proxy apps-docs:80
+	}
+
+	reverse_proxy apps-web:80
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		# Keeps a staging deploy out of search results.
+		X-Robots-Tag "noindex, nofollow"
+	}
+}

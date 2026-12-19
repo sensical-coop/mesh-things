@@ -128,7 +128,7 @@ class TestStepJoin:
         assert join.state == new_state()
 
     def test_state_survives_a_json_round_trip(self):
-        # Flink keeps it as a serialised string between elements.
+        # The consumer keeps it in Redis as a serialised string between readings.
         join = self._join()
         join.add(WORKING, 100, 300)
         join.add(AUXILIARY, 100, 100)
