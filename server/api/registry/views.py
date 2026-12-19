@@ -38,6 +38,7 @@ from .data_lifecycle import (
     schedule_mesh_deletion,
 )
 from . import email_health, postprocessing, sinks, topology
+from . import emqx_client
 from .emqx_client import get_emqx_client
 from .exceptions import BadGateway, Conflict
 from .gateways import save_gateway
@@ -78,6 +79,8 @@ from .models import (
     can_edit_mesh,
     can_view_mesh,
     visible_meshes_for,
+    with_device_counts,
+    with_mesh_terms,
 )
 from .permissions import IsOperator, IsSuperuser, IsVerifiedOwner, ReadOnlyOrVerifiedOwner
 from .serializers import (
@@ -93,7 +96,6 @@ from .serializers import (
     DeviceUpdateSerializer,
     GatewayBrokerSerializer,
     OwnerDevicesSerializer,
-    OwnerProfileSerializer,
     MeasurementTypeCreateSerializer,
     MeasurementTypeReadSerializer,
     MeasurementTypeUpdateSerializer,
@@ -604,17 +606,17 @@ class CsrfCookieView(APIView):
 
 
 class OwnerLoginView(APIView):
-    """Sign in with email and password, returning the owner profile and a session cookie.
+    """Sign in with email and password, returning the owner's record and a session cookie.
 
     An owner whose email is not verified yet is signed in too, with `is_active`
-    false in the profile, and can only reach its own account until it verifies.
+    false in the record, and can only reach its own account until it verifies.
     Attempts are limited per email and source address; once the limit is
     reached even the correct password is refused with `429` for about a minute.
     """
 
     permission_classes = [AllowAny]
 
-    @extend_schema(request=OwnerLoginSerializer, responses=OwnerProfileSerializer)
+    @extend_schema(request=OwnerLoginSerializer, responses=OwnerReadSerializer)
     def post(self, request):
         serializer = OwnerLoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -624,9 +626,7 @@ class OwnerLoginView(APIView):
             raise AuthenticationFailed("Invalid email or password")
 
         auth_login(request, owner)
-        data = OwnerReadSerializer(owner).data
-        data["devices"] = _devices_for_owner(owner)
-        return Response(data)
+        return Response(OwnerReadSerializer(owner).data)
 
 
 class OwnerLogoutView(APIView):
@@ -837,12 +837,10 @@ class OwnerDetailView(APIView):
 class OwnerMeView(APIView):
     permission_classes = [IsAuthenticated]
 
-    @extend_schema(responses=OwnerProfileSerializer)
+    @extend_schema(responses=OwnerReadSerializer)
     def get(self, request):
-        """Return the authenticated owner's own record, including their devices."""
-        data = OwnerReadSerializer(request.user).data
-        data["devices"] = _devices_for_owner(request.user)
-        return Response(data)
+        """Return the authenticated owner's own record."""
+        return Response(OwnerReadSerializer(request.user).data)
 
     @extend_schema(request=OwnerUpdateSerializer, responses=OwnerReadSerializer)
     def put(self, request):
@@ -966,7 +964,7 @@ def _devices_for_owner(owner: Owner) -> list[dict]:
     ).data
 
 
-class OwnerDeviceIdsView(APIView):
+class OwnerDevicesView(APIView):
     """List the devices the authenticated owner may access."""
 
     permission_classes = [IsVerifiedOwner]
@@ -1016,8 +1014,9 @@ class MeshListCreateView(APIView):
         """List the meshes the caller may read, or every mesh for a superuser.
 
         Alongside their own, this includes public meshes. Without credentials,
-        only public meshes are listed. The pre-shared key, the source and the
-        terms status are included only for meshes the caller owns.
+        only public meshes are listed. The pre-shared key, the source, the
+        terms status and the count of archived devices are included only for
+        meshes the caller owns, or every mesh for a superuser.
 
         Args:
             owned: Restrict to meshes the caller owns. Defaults to false.
@@ -1036,7 +1035,10 @@ class MeshListCreateView(APIView):
             # The source is hidden from viewers, so the filter must not reveal it either.
             if not request.user.is_superuser:
                 qs = qs.filter(owner_id=request.user.id)
-        return Response(MeshSerializer(qs, many=True, context=_viewer_context(request)).data)
+        context = _viewer_context(request)
+        viewer = (context["viewer_id"], context["viewer_is_superuser"])
+        qs = with_mesh_terms(with_device_counts(qs, *viewer), *viewer)
+        return Response(MeshSerializer(qs, many=True, context=context).data)
 
     @extend_schema(request=MeshCreateSerializer, responses={201: MeshSerializer})
     def post(self, request):
@@ -1110,7 +1112,8 @@ class MeshDetailView(APIView):
         """Return one mesh.
 
         A public mesh is readable without credentials. The pre-shared key, the
-        source and the terms status are included only for the mesh's owner.
+        source, the terms status and the count of archived devices are included
+        only for the mesh's owner and superusers.
         """
         mesh = _get_mesh_or_404(mesh_id)
         _require_mesh_visible(mesh, request.user)
@@ -1299,15 +1302,22 @@ def _node_filter(request) -> int | None:
     return parsed
 
 
-def _mesh_positions(mesh: Mesh, user) -> dict[int, tuple[str, tuple[float, float] | None]]:
-    """Registration ID and position of each device the caller may see on the mesh."""
+LINK_END_FIELDS = ("uuid", "name", "label", "short_name", "latitude", "longitude")
+
+
+def _mesh_link_ends(mesh: Mesh, user) -> dict[int, dict]:
+    """Each device the caller may see on the mesh, by node number, as a link or route end."""
     devices = mesh.devices.all()
     if not can_edit_mesh(user, mesh):
         devices = devices.filter(is_allowed=True)
-    return {
-        device_id: (str(pk), (lat, lon) if lat is not None and lon is not None else None)
-        for device_id, pk, lat, lon in devices.values_list("device_id", "id", "latitude", "longitude")
-    }
+    rows = devices.values_list("device_id", "id", "name", "label", "short_name", "latitude", "longitude")
+    return {device_id: dict(zip(LINK_END_FIELDS, (str(pk), *rest))) for device_id, pk, *rest in rows}
+
+
+def _position(end: dict | None) -> tuple[float, float] | None:
+    if end is None or end["latitude"] is None or end["longitude"] is None:
+        return None
+    return end["latitude"], end["longitude"]
 
 
 class MeshLinksView(APIView):
@@ -1328,7 +1338,9 @@ class MeshLinksView(APIView):
         gateway with no hop in between. Each is directional, since the SNR is
         measured by the receiving node, so a pair heard both ways has two links.
         Direct links are added once an hour. Links not heard for 30 days are
-        deleted. A public mesh's links are readable without credentials.
+        deleted. Each end carries the registered device's name and position,
+        so the links can be labelled and mapped without listing the mesh's
+        devices. A public mesh's links are readable without credentials.
 
         Args:
             since: Maximum time since a link was last heard, one of `24h`, `7d`
@@ -1344,7 +1356,7 @@ class MeshLinksView(APIView):
         node = _node_filter(request)
         if node is not None:
             links = links.filter(Q(from_node=node) | Q(to_node=node))
-        known = _mesh_positions(mesh, request.user)
+        known = _mesh_link_ends(mesh, request.user)
         body = []
         for link in links:
             src, dst = known.get(link.from_node), known.get(link.to_node)
@@ -1352,15 +1364,15 @@ class MeshLinksView(APIView):
                 {
                     "from_node": link.from_node,
                     "to_node": link.to_node,
-                    "from_device_uuid": src[0] if src else None,
-                    "to_device_uuid": dst[0] if dst else None,
+                    "from_device": src,
+                    "to_device": dst,
                     "source": link.source,
                     "samples": link.samples,
                     "snr_mean": link.snr_sum / link.samples if link.samples else 0.0,
                     "last_snr": link.last_snr,
                     "first_seen": link.first_seen,
                     "last_seen": link.last_seen,
-                    "distance_km": distance_km(src and src[1], dst and dst[1]),
+                    "distance_km": distance_km(_position(src), _position(dst)),
                 }
             )
         body.sort(key=lambda row: (row["distance_km"] is None, -(row["distance_km"] or 0), -row["samples"]))
@@ -1409,7 +1421,7 @@ class MeshTraceroutesView(APIView):
             except ValueError:
                 raise ValidationError({"before": ["Expected an ISO 8601 timestamp."]})
         node = _node_filter(request)
-        known = _mesh_positions(mesh, request.user)
+        known = _mesh_link_ends(mesh, request.user)
         body = []
         for traceroute in traceroutes.iterator():
             paths = traceroute_paths(topology.as_event(traceroute))
@@ -1424,7 +1436,7 @@ class MeshTraceroutesView(APIView):
 
 def _traceroute_row(traceroute: Traceroute, paths: dict, known: dict) -> dict:
     towards = paths["towards"]
-    positions = [known.get(n, (None, None))[1] for n in towards]
+    positions = [_position(known.get(n)) for n in towards]
     hops = [distance_km(a, b) for a, b in zip(positions, positions[1:])]
     return {
         "id": traceroute.id,
@@ -2594,6 +2606,8 @@ def _get_source_or_404(request, source_id) -> Source:
 def _source_status(source: Source) -> str:
     if source.paused_at is not None:
         return "paused"
+    if not emqx_client.emqx_configured():
+        return "unknown"
     try:
         return get_emqx_client().source_status(str(source.id))
     except Exception as e:
@@ -2757,11 +2771,12 @@ class SourceListCreateView(APIView):
         """
         _require_operator(request)
         sources_qs = list(request.user.visible_sources.order_by("created_at"))
-        try:
-            statuses = get_emqx_client().source_statuses()
-        except Exception as e:
-            log.warning("source_statuses_unavailable", error=str(e))
-            statuses = None
+        statuses = None
+        if emqx_client.emqx_configured():
+            try:
+                statuses = get_emqx_client().source_statuses()
+            except Exception as e:
+                log.warning("source_statuses_unavailable", error=str(e))
         for source in sources_qs:
             if source.paused_at is not None:
                 source.status = "paused"
@@ -2943,6 +2958,8 @@ def _get_sink_or_404(request, sink_id) -> Sink:
 
 
 def _sink_connections() -> dict[str, int] | None:
+    if not emqx_client.emqx_configured():
+        return None
     try:
         return get_emqx_client().sink_connections()
     except Exception as e:

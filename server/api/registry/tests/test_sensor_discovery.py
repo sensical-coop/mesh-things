@@ -125,7 +125,7 @@ class SensorDiscoveryConsumerTests(SeededCatalogTestCase):
         self.assertIsNone(measurement_type.quantity_kind)
 
     def test_events_without_field_units_still_work(self):
-        # Decoded telemetry (flink/decode_job.py) publishes discovery without
+        # Decoded telemetry (pipeline/decode_consumer.py) publishes discovery without
         # units and must be unaffected - the field is additive.
         owner = self.create_owner()
         mesh = self.create_mesh(owner)

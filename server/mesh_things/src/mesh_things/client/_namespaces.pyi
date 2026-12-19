@@ -313,7 +313,8 @@ class Meshes:
         """Return one mesh.
 
         A public mesh is readable without credentials. The pre-shared key, the
-        source and the terms status are included only for the mesh's owner.
+        source, the terms status and the count of archived devices are included
+        only for the mesh's owner and superusers.
         """
 
     def links_list(self, mesh_id: str, *, node_id: int | str | None = None, since: Literal['24h', '30d', '7d'] | None = None) -> Any:
@@ -324,7 +325,9 @@ class Meshes:
         gateway with no hop in between. Each is directional, since the SNR is
         measured by the receiving node, so a pair heard both ways has two links.
         Direct links are added once an hour. Links not heard for 30 days are
-        deleted. A public mesh's links are readable without credentials.
+        deleted. Each end carries the registered device's name and position,
+        so the links can be labelled and mapped without listing the mesh's
+        devices. A public mesh's links are readable without credentials.
 
         Args:
             since: Maximum time since a link was last heard, one of `24h`, `7d`
@@ -336,8 +339,9 @@ class Meshes:
         """List the meshes the caller may read, or every mesh for a superuser.
 
         Alongside their own, this includes public meshes. Without credentials,
-        only public meshes are listed. The pre-shared key, the source and the
-        terms status are included only for meshes the caller owns.
+        only public meshes are listed. The pre-shared key, the source, the
+        terms status and the count of archived devices are included only for
+        meshes the caller owns, or every mesh for a superuser.
 
         Args:
             owned: Restrict to meshes the caller owns. Defaults to false.
@@ -501,10 +505,10 @@ class Owners:
         """
 
     def login_create(self, *, body: dict[str, Any]) -> Any:
-        """Sign in with email and password, returning the owner profile and a session cookie.
+        """Sign in with email and password, returning the owner's record and a session cookie.
 
         An owner whose email is not verified yet is signed in too, with `is_active`
-        false in the profile, and can only reach its own account until it verifies.
+        false in the record, and can only reach its own account until it verifies.
         Attempts are limited per email and source address; once the limit is
         reached even the correct password is refused with `429` for about a minute.
         """
@@ -541,7 +545,7 @@ class Owners:
         """
 
     def me_get(self) -> Any:
-        """Return the authenticated owner's own record, including their devices."""
+        """Return the authenticated owner's own record."""
 
     def me_operator_request_create(self, *, body: dict[str, Any]) -> Any:
         """Ask for the operator role, which lets an owner create sources.
@@ -1519,7 +1523,8 @@ class AsyncMeshes:
         """Return one mesh.
 
         A public mesh is readable without credentials. The pre-shared key, the
-        source and the terms status are included only for the mesh's owner.
+        source, the terms status and the count of archived devices are included
+        only for the mesh's owner and superusers.
         """
 
     async def links_list(self, mesh_id: str, *, node_id: int | str | None = None, since: Literal['24h', '30d', '7d'] | None = None) -> Any:
@@ -1530,7 +1535,9 @@ class AsyncMeshes:
         gateway with no hop in between. Each is directional, since the SNR is
         measured by the receiving node, so a pair heard both ways has two links.
         Direct links are added once an hour. Links not heard for 30 days are
-        deleted. A public mesh's links are readable without credentials.
+        deleted. Each end carries the registered device's name and position,
+        so the links can be labelled and mapped without listing the mesh's
+        devices. A public mesh's links are readable without credentials.
 
         Args:
             since: Maximum time since a link was last heard, one of `24h`, `7d`
@@ -1542,8 +1549,9 @@ class AsyncMeshes:
         """List the meshes the caller may read, or every mesh for a superuser.
 
         Alongside their own, this includes public meshes. Without credentials,
-        only public meshes are listed. The pre-shared key, the source and the
-        terms status are included only for meshes the caller owns.
+        only public meshes are listed. The pre-shared key, the source, the
+        terms status and the count of archived devices are included only for
+        meshes the caller owns, or every mesh for a superuser.
 
         Args:
             owned: Restrict to meshes the caller owns. Defaults to false.
@@ -1707,10 +1715,10 @@ class AsyncOwners:
         """
 
     async def login_create(self, *, body: dict[str, Any]) -> Any:
-        """Sign in with email and password, returning the owner profile and a session cookie.
+        """Sign in with email and password, returning the owner's record and a session cookie.
 
         An owner whose email is not verified yet is signed in too, with `is_active`
-        false in the profile, and can only reach its own account until it verifies.
+        false in the record, and can only reach its own account until it verifies.
         Attempts are limited per email and source address; once the limit is
         reached even the correct password is refused with `429` for about a minute.
         """
@@ -1747,7 +1755,7 @@ class AsyncOwners:
         """
 
     async def me_get(self) -> Any:
-        """Return the authenticated owner's own record, including their devices."""
+        """Return the authenticated owner's own record."""
 
     async def me_operator_request_create(self, *, body: dict[str, Any]) -> Any:
         """Ask for the operator role, which lets an owner create sources.

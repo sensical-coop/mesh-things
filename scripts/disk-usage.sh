@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Report where the deployment's disk goes: Docker images, build cache,
-# container logs, volumes, Flink checkpoints and savepoints, Kafka topics,
+# container logs, volumes, Kafka topics,
 # InfluxDB buckets, Postgres tables and backups.
 # Read-only; run it after a deploy or when the disk fills up.
 #
@@ -41,9 +41,6 @@ fi
 
 echo "== volumes"
 docker system df -v | grep -E "^${PROJECT}_" | sort -k3 -h -r
-
-echo "== flink checkpoints and savepoints"
-"${COMPOSE[@]}" exec -T jobmanager sh -c 'du -sh /opt/flink/checkpoints/* /opt/flink/savepoints/* 2>/dev/null'
 
 echo "== kafka topics (MB)"
 "${COMPOSE[@]}" exec -T kafka sh -c 'du -sm /var/lib/kafka/data; du -sm /var/lib/kafka/data/* | sort -rn | head -10'
