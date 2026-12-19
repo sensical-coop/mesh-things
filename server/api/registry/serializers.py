@@ -1077,15 +1077,6 @@ class DeviceReadSerializer(serializers.ModelSerializer):
         return data
 
 
-class OwnerProfileSerializer(OwnerReadSerializer):
-    """An owner's own record together with the devices they may access."""
-
-    devices = DeviceReadSerializer(many=True, read_only=True)
-
-    class Meta(OwnerReadSerializer.Meta):
-        fields = OwnerReadSerializer.Meta.fields + ["devices"]
-
-
 class OwnerDevicesSerializer(serializers.Serializer):
     """Documents the body of the owner device listing."""
 
