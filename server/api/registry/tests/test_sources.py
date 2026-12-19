@@ -258,6 +258,23 @@ class SourceFailurePolicyTests(RegistryTestCase):
         self.assertEqual(resp.status_code, 409)
         self.fake_emqx.delete_source.assert_not_called()
 
+    def test_without_a_broker_the_status_is_unknown_and_nothing_is_asked_or_logged(self):
+        source = self.create_source(self.operator)
+        self.fake_emqx.reset_mock()
+
+        with (
+            patch("registry.emqx_client.emqx_configured", return_value=False),
+            patch("registry.views.log") as log,
+        ):
+            listed = self.client.get("/sources", **self.auth_headers(self.operator))
+            detail = self.client.get(f"/sources/{source['id']}", **self.auth_headers(self.operator))
+
+        self.assertEqual([s["status"] for s in listed.json()], ["unknown"])
+        self.assertEqual(detail.json()["status"], "unknown")
+        self.fake_emqx.source_statuses.assert_not_called()
+        self.fake_emqx.source_status.assert_not_called()
+        log.warning.assert_not_called()
+
     def test_status_is_unknown_when_emqx_is_unreachable(self):
         source = self.create_source(self.operator)
         self.fake_emqx.source_status.side_effect = RuntimeError("emqx down")
