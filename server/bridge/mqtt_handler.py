@@ -241,7 +241,7 @@ class MQTTHandler(object):
                             self.drops[reason] = self.drops.get(reason, 0) + 1
                             log.debug('Dropping message', topic=message.topic.value, reason=reason)
                             continue
-                        # Keyed by gateway, which decode_job.py's broadcast-state lookup keys off of.
+                        # Keyed by gateway, the key the decoder looks gateway config up by.
                         self.kafka_producer.send(
                             os.environ['MQTT_BRIDGE__KAFKA_TOPIC'], key=gateway_id.encode(), value=message.payload
                         )

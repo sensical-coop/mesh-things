@@ -1,7 +1,4 @@
-"""Gateway config from mesh.keys.v1 and mesh.node_rejections.v1, for the non-Flink runtimes.
-
-The twin of decode_job.py's broadcast state.
-"""
+"""Gateway config from mesh.keys.v1 and mesh.node_rejections.v1, replayed from the compacted topics."""
 import json
 
 import structlog
@@ -29,17 +26,20 @@ def apply_config_event(gateway_state: dict, rejected_nodes: set, is_rejection: b
         gateway_state[key] = gateway_entry(event)
 
 
-def replay_consumer(bootstrap_servers: str, topic: str) -> KafkaConsumer:
-    """A consumer positioned at the start of every partition of a compacted topic.
+def replay_consumer(bootstrap_servers: str, *topics: str) -> KafkaConsumer:
+    """A consumer positioned at the start of every partition of one or more compacted topics.
 
-    It has no group, so each process reads the whole topic rather than a share of it.
+    It has no group, so each process reads the whole topics rather than a share of them,
+    and rebuilds its state from the start after every restart.
     """
     consumer = KafkaConsumer(bootstrap_servers=bootstrap_servers, group_id=None, enable_auto_commit=False)
-    found = consumer.partitions_for_topic(topic)
-    # Replaying nothing would leave a gate built on this state open, so fail and be restarted.
-    if not found:
-        raise RuntimeError(f"Topic {topic} has no partitions")
-    partitions = [TopicPartition(topic, p) for p in sorted(found)]
+    partitions = []
+    for topic in topics:
+        found = consumer.partitions_for_topic(topic)
+        # Replaying nothing would leave a gate built on this state open, so fail and be restarted.
+        if not found:
+            raise RuntimeError(f"Topic {topic} has no partitions")
+        partitions += [TopicPartition(topic, p) for p in sorted(found)]
     consumer.assign(partitions)
     consumer.seek_to_beginning(*partitions)
     return consumer

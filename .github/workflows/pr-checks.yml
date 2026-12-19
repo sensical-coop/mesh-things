@@ -2,7 +2,7 @@ name: PR checks
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, develop]
   workflow_call:
 
 env:
@@ -70,7 +70,6 @@ jobs:
         dockerfile:
           - Dockerfile
           - api/Dockerfile
-          - flink/Dockerfile
           - quality_worker/Dockerfile
           - monitor/Dockerfile
     steps:

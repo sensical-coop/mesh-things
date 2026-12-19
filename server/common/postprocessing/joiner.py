@@ -12,7 +12,7 @@ sample be dropped once a partner channel has moved past it without a match,
 and a partner sample be dropped once no current or future base sample can use
 it.
 
-State is a plain JSON-serialisable dict so it can live in Flink keyed state:
+State is a plain JSON-serialisable dict, so the consumer can keep it in Redis:
     {"buffers": {channel: [[time, value], ...]}, "pending": [[time, value], ...],
      "base_latest": time | None}
 """

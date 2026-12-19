@@ -19,7 +19,7 @@ setup(
     author='oscgonfer',
     license='AGPL-3.0-only',
     packages=find_packages(exclude=['mesh_things*']),
-    keywords=['meshtastic', 'kafka', 'influxdb', 'flink'],
+    keywords=['meshtastic', 'kafka', 'influxdb'],
     # project_urls=PROJECT_URLS,
     # long_description = open('README.md').read(),
     # long_description_content_type='text/markdown',
@@ -35,6 +35,8 @@ setup(
             'mesh_stats_writer=writer.mesh_stats_writer:main',
             'kafka_s3_writer=writer.kafka_s3_writer:main',
             'decode_consumer=pipeline.decode_consumer:main',
+            'postprocessing_consumer=pipeline.postprocessing_consumer:main',
+            'pattern_detection_consumer=pipeline.pattern_detection_consumer:main',
             'sink_dispatcher=pipeline.sink_dispatcher:main'
         ],
     },
