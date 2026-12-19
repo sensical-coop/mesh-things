@@ -3,7 +3,7 @@
   python manage.py consume_quality_alarms
 
 Consumes mesh.telemetry.alarms.v1:
-- Flink stream jobs (flat_value/range/absence)
+- the stream checks (flat_value and range from pattern_detection_consumer, absence from run_absence_detection)
 - quality_worker's batch checks (completeness).
 
 The first alarm on a device is emailed and opens a window of

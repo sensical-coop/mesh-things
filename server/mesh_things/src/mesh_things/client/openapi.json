@@ -1376,7 +1376,7 @@
     "/meshes": {
       "get": {
         "operationId": "meshes_list",
-        "description": "List the meshes the caller may read, or every mesh for a superuser.\n\nAlongside their own, this includes public meshes. Without credentials,\nonly public meshes are listed. The pre-shared key, the source and the\nterms status are included only for meshes the caller owns.\n\nArgs:\n    owned: Restrict to meshes the caller owns. Defaults to false.\n    source_id: Restrict to meshes bridged from one source. Matches\n        only meshes the caller owns, or any mesh for a superuser.",
+        "description": "List the meshes the caller may read, or every mesh for a superuser.\n\nAlongside their own, this includes public meshes. Without credentials,\nonly public meshes are listed. The pre-shared key, the source, the\nterms status and the count of archived devices are included only for\nmeshes the caller owns, or every mesh for a superuser.\n\nArgs:\n    owned: Restrict to meshes the caller owns. Defaults to false.\n    source_id: Restrict to meshes bridged from one source. Matches\n        only meshes the caller owns, or any mesh for a superuser.",
         "parameters": [
           {
             "in": "query",
@@ -1474,7 +1474,7 @@
     "/meshes/{mesh_id}": {
       "get": {
         "operationId": "meshes_retrieve",
-        "description": "Return one mesh.\n\nA public mesh is readable without credentials. The pre-shared key, the\nsource and the terms status are included only for the mesh's owner.",
+        "description": "Return one mesh.\n\nA public mesh is readable without credentials. The pre-shared key, the\nsource, the terms status and the count of archived devices are included\nonly for the mesh's owner and superusers.",
         "parameters": [
           {
             "in": "path",
@@ -2294,7 +2294,7 @@
     "/owners/login": {
       "post": {
         "operationId": "owners_login_create",
-        "description": "Sign in with email and password, returning the owner profile and a session cookie.\n\nAn owner whose email is not verified yet is signed in too, with `is_active`\nfalse in the profile, and can only reach its own account until it verifies.\nAttempts are limited per email and source address; once the limit is\nreached even the correct password is refused with `429` for about a minute.",
+        "description": "Sign in with email and password, returning the owner's record and a session cookie.\n\nAn owner whose email is not verified yet is signed in too, with `is_active`\nfalse in the record, and can only reach its own account until it verifies.\nAttempts are limited per email and source address; once the limit is\nreached even the correct password is refused with `429` for about a minute.",
         "tags": [
           "owners"
         ],
@@ -2332,7 +2332,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OwnerProfile"
+                  "$ref": "#/components/schemas/OwnerRead"
                 }
               }
             },
@@ -2368,7 +2368,7 @@
     "/owners/me": {
       "get": {
         "operationId": "owners_me_retrieve",
-        "description": "Return the authenticated owner's own record, including their devices.",
+        "description": "Return the authenticated owner's own record.",
         "tags": [
           "owners"
         ],
@@ -2385,7 +2385,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OwnerProfile"
+                  "$ref": "#/components/schemas/OwnerRead"
                 }
               }
             },
@@ -4307,7 +4307,7 @@
     "/readings/meshes/{mesh_id}/nodes/{node_id}/traffic": {
       "get": {
         "operationId": "readings_meshes_nodes_traffic_retrieve",
-        "description": "Return how much a node transmitted over a fixed range, and of which kinds of packet.\n\nCounts every packet the mesh's gateways heard from the node, including ones\nthat could not be decrypted (`portnum` null). Kept per hour, so the range\nstarts at `hourly_start`, the whole hour on or before its start. A device on\na public mesh is readable without credentials.\n\nArgs:\n    range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.\n        Defaults to `24h`.",
+        "description": "Return how much a node transmitted over a fixed range, and of which kinds of packet.\n\nCounts every packet the mesh's gateways heard from the node, including ones\nthat could not be decrypted (`portnum` null). Kept per hour, so the range\nstarts at `hourly_start`, the whole hour on or before its start. Each kind\nof packet carries its own series per `window` alongside the total, so a\nchart can be stacked by kind. A device on a public mesh is readable without\ncredentials.\n\nArgs:\n    range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.\n        Defaults to `24h`.",
         "parameters": [
           {
             "in": "path",
@@ -7366,6 +7366,16 @@
             "nullable": true,
             "description": "Date the mesh's protocol version stops being offered, or null when none is set."
           },
+          "device_count": {
+            "type": "integer",
+            "readOnly": true,
+            "description": "Devices registered on the mesh. Rejected registrations count only for the mesh's owner and superusers."
+          },
+          "archived_device_count": {
+            "type": "integer",
+            "readOnly": true,
+            "description": "Devices on the mesh with archiving enabled. Shown only to the mesh's owner and superusers."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -7380,6 +7390,7 @@
         "required": [
           "channel_id",
           "created_at",
+          "device_count",
           "id",
           "owner_id",
           "protocol_status",
@@ -7539,6 +7550,16 @@
             "nullable": true,
             "description": "Date the mesh's protocol version stops being offered, or null when none is set."
           },
+          "device_count": {
+            "type": "integer",
+            "readOnly": true,
+            "description": "Devices registered on the mesh. Rejected registrations count only for the mesh's owner and superusers."
+          },
+          "archived_device_count": {
+            "type": "integer",
+            "readOnly": true,
+            "description": "Devices on the mesh with archiving enabled. Shown only to the mesh's owner and superusers."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -7551,8 +7572,10 @@
           }
         },
         "required": [
+          "archived_device_count",
           "channel_id",
           "created_at",
+          "device_count",
           "id",
           "owner_id",
           "paused_at",
@@ -8087,11 +8110,19 @@
           },
           "packets": {
             "type": "integer"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Point"
+            },
+            "description": "Packets of this kind sent per `window`."
           }
         },
         "required": [
           "name",
           "packets",
+          "points",
           "portnum"
         ]
       },
@@ -8407,123 +8438,6 @@
         "required": [
           "email",
           "password"
-        ]
-      },
-      "OwnerProfile": {
-        "type": "object",
-        "description": "An owner's own record together with the devices they may access.",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "readOnly": true
-          },
-          "name": {
-            "type": "string",
-            "readOnly": true
-          },
-          "email": {
-            "type": "string",
-            "format": "email",
-            "readOnly": true
-          },
-          "is_superuser": {
-            "type": "boolean",
-            "readOnly": true,
-            "title": "Superuser status",
-            "description": "Designates that this user has all permissions without explicitly assigning them."
-          },
-          "is_staff": {
-            "type": "boolean",
-            "readOnly": true
-          },
-          "role": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/RoleEnum"
-              }
-            ],
-            "readOnly": true
-          },
-          "is_active": {
-            "type": "boolean",
-            "readOnly": true
-          },
-          "email_verified_at": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true,
-            "nullable": true
-          },
-          "email_verification_sent_at": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true,
-            "nullable": true
-          },
-          "last_login": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true,
-            "nullable": true
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true
-          },
-          "alarm_email_cooldown_seconds": {
-            "type": "integer",
-            "readOnly": true,
-            "nullable": true
-          },
-          "status_alerts_enabled": {
-            "type": "boolean",
-            "readOnly": true
-          },
-          "source_rate_alerts_enabled": {
-            "type": "boolean",
-            "readOnly": true
-          },
-          "terms_accepted_version": {
-            "type": "string",
-            "nullable": true,
-            "description": "Version of the account terms last accepted. Null if never accepted. They never lapse.",
-            "readOnly": true
-          },
-          "terms_accepted_at": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true,
-            "description": "When the account terms were last accepted. Null if never accepted.",
-            "readOnly": true
-          },
-          "devices": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DeviceRead"
-            },
-            "readOnly": true
-          }
-        },
-        "required": [
-          "alarm_email_cooldown_seconds",
-          "created_at",
-          "devices",
-          "email",
-          "email_verification_sent_at",
-          "email_verified_at",
-          "id",
-          "is_active",
-          "is_staff",
-          "is_superuser",
-          "last_login",
-          "name",
-          "role",
-          "source_rate_alerts_enabled",
-          "status_alerts_enabled",
-          "terms_accepted_at",
-          "terms_accepted_version"
         ]
       },
       "OwnerPublic": {

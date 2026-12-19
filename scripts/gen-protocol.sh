@@ -9,7 +9,7 @@
 # several sets load side by side in one descriptor pool.
 #
 # protoc 29 writes code that needs protobuf 5.29 or later at runtime, which is the
-# package's floor and what the Flink image runs.
+# package's floor.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

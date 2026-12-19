@@ -2,7 +2,7 @@
 
 This exists for work that fundamentally needs history: gap analysis that can
 only be seen across a window, and postprocessing backfills over stored data.
-Per-point checks and live postprocessing belong in Flink instead.
+Per-point checks and live postprocessing belong in the stream consumers instead.
 """
 import os
 

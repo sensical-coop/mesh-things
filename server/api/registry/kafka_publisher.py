@@ -21,8 +21,7 @@ def gateway_kafka_key(device: Device) -> str:
 
 
 def node_rejection_kafka_key(device: Device) -> str:
-    """Compound mesh_id:device_id key - matches decode_job.py's
-    NODE_REJECTED_STATE key."""
+    """Compound mesh_id:device_id key, the form the decoder looks rejected nodes up by."""
     return f"{device.mesh_id}:{device.device_id}"
 
 
