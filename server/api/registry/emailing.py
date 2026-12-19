@@ -1,6 +1,7 @@
 import os
 from urllib.parse import urlencode
 
+import redis
 import structlog
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
@@ -69,12 +70,17 @@ def send_templated_email(
         EmailPaused: With `throttled`, the email was not tried.
     """
     if throttled:
-        until = email_health.paused_until()
-        if until is not None:
-            raise EmailPaused(until)
-        until = email_health.take_recipient_slot(to_email, alarm_email_max_per_recipient_per_hour())
-        if until is not None:
-            raise EmailPaused(until, f"for {to_email}, who reached the hourly cap")
+        try:
+            paused = email_health.paused_until()
+            capped = None if paused else email_health.take_recipient_slot(to_email, alarm_email_max_per_recipient_per_hour())
+        except redis.RedisError as e:
+            # Throttling guards the mail server; without Redis, sending is still worth a try.
+            log.warning("Email throttling unavailable, sending anyway", template=template_name, error=str(e))
+            paused = capped = None
+        if paused is not None:
+            raise EmailPaused(paused)
+        if capped is not None:
+            raise EmailPaused(capped, f"for {to_email}, who reached the hourly cap")
     context = {"subject": subject, **context}
     message = EmailMultiAlternatives(
         subject,

@@ -172,9 +172,8 @@ class Command(BaseCommand):
                 except Exception as e:
                     if cooldown_seconds <= 0:
                         raise
-                    Command._hold(window, event)
-                    Command._retry_later(window, now, first_unsent=True)
-                    log.warning("Failed to send alarm reminder, held for the summary", window=window, detector=detector, error=str(e))
+                    Command._defer(window, event, now, e, schedule=True)
+                    log.warning("Alarm reminder not sent, held for the summary", window=window, detector=detector, error=str(e))
                     return
                 Command._remember(window, event, now)
                 return
@@ -189,10 +188,25 @@ class Command(BaseCommand):
                 if detector == ABSENCE:
                     redis_client().delete(ABSENCE_EMAILED_KEY_PREFIX + window)
                 raise
-            Command._hold(window, event)
-            if opened:
+            Command._defer(window, event, now, e, schedule=opened)
+            log.warning("Alarm email not sent, held for the summary", window=window, detector=detector, error=str(e))
+
+    @staticmethod
+    def _defer(window: str, event: dict, now: float, error: Exception, schedule: bool) -> None:
+        """Hold an alarm whose email was not sent, for the window's summary.
+
+        With `schedule`, the window is moved to its next try first, so a failure while
+        holding leaves an empty window rather than an alarm that nothing will send. A
+        pause or a full hourly cap waits for its end without counting as an attempt.
+        """
+        if schedule:
+            if isinstance(error, EmailPaused):
+                r = redis_client()
+                r.hset(RETRY_KEY_PREFIX + window, "first_unsent", 1)
+                r.zadd(WINDOWS_KEY, {window: error.until})
+            else:
                 Command._retry_later(window, now, first_unsent=True)
-            log.warning("Failed to send alarm email, held for the summary", window=window, detector=detector, error=str(e))
+        Command._hold(window, event)
 
     @staticmethod
     def _condition_key(window: str, detector: str | None, channel: str | None) -> str:

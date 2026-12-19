@@ -3,6 +3,7 @@ import time
 from smtplib import SMTPDataError, SMTPRecipientsRefused, SMTPServerDisconnected
 from unittest.mock import patch
 
+import redis
 from django.core import mail
 
 from registry import email_health
@@ -132,6 +133,12 @@ class EmailPauseTests(RegistryTestCase):
         send_templated_email("someone@example.com", "Subject", "password_reset", {"name": "A", "reset_link": "x", "ttl_hours": 1})
 
         self.assertEqual(len(mail.outbox), 2)
+
+    def test_throttled_emails_are_sent_when_redis_is_unavailable(self):
+        with patch.object(email_health, "paused_until", side_effect=redis.ConnectionError("down")):
+            self.send_disk_alert(throttled=True)
+
+        self.assertEqual(len(mail.outbox), 1)
 
     def test_a_refusal_is_not_an_outage_and_ends_the_run(self):
         # A rejected recipient means the server answered, so other alarms must not pause.

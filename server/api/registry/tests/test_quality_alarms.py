@@ -491,6 +491,32 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         self.assertIn("Alarm summary", mail.outbox[1].subject)
         self.assertIn("could not be emailed when they happened", mail.outbox[1].body)
 
+    def test_a_paused_first_email_waits_for_the_pause_without_counting_an_attempt(self):
+        _, mesh = self._device()
+        with patch.object(email_health, "paused_until", return_value=NOW + 300):
+            AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+
+        self.assertEqual(redis_client().zscore(WINDOWS_KEY, _window(mesh)), NOW + 300)
+        self.assertIsNone(redis_client().hget(f"registry:alarm-retry:{_window(mesh)}", "attempts"))
+        with patch.object(EmailMultiAlternatives, "send", side_effect=SMTP_TIMEOUT):
+            AlarmCommand.flush_due_windows(now=NOW + 300)
+        # The first real failure waits the shortest delay.
+        self.assertEqual(redis_client().zscore(WINDOWS_KEY, _window(mesh)), NOW + 300 + RETRY_MIN_SECONDS)
+
+    def test_a_reminder_is_scheduled_before_it_is_held(self):
+        # If holding it fails, an empty window is left, never a held alarm nothing will send.
+        _, mesh = self._device()
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+        AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
+        due = NOW + 25 * 3600
+
+        with patch.object(EmailMultiAlternatives, "send", side_effect=SMTP_TIMEOUT), \
+                patch.object(AlarmCommand, "_hold", side_effect=RuntimeError("redis gone")):
+            with self.assertRaises(RuntimeError):
+                AlarmCommand._handle(_alarm(mesh["id"], 1, repeat=True), now=due)
+
+        self.assertIsNotNone(redis_client().zscore(WINDOWS_KEY, _window(mesh)))
+
     def test_a_new_window_drops_retry_state_left_by_an_older_worker(self):
         _, mesh = self._device()
         redis_client().hset(f"registry:alarm-retry:{_window(mesh)}", mapping={"attempts": 5, "first_unsent": 1})
