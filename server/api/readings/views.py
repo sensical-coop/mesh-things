@@ -8,6 +8,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+import mesh_things
 from mesh_things.channels import (
     channel_name,
     measurement_of,
@@ -495,7 +496,8 @@ class MeshStatsView(ReadingsAPIView):
         range_ = request.query_params.get("range", "24h")
         if range_ not in MESH_STATS_RANGES:
             raise ValidationError(f"range must be one of {', '.join(MESH_STATS_RANGES)}")
-        key = f"mesh-stats:{mesh_id}:{range_}"
+        # The version in the key keeps a body cached before a release from being served after it.
+        key = f"mesh-stats:{mesh_things.__version__}:{mesh_id}:{range_}"
         body = cache.get(key)
         if body is None:
             body = MeshStatsResponseSerializer(_mesh_stats(str(mesh_id), range_, datetime.now(timezone.utc))).data
@@ -509,8 +511,8 @@ def _node_traffic(mesh_id: str, node_id: int, range_: str, now: datetime) -> dic
     raw = get_client().node_traffic(mesh_id, node_id, hourly_start.strftime("%Y-%m-%dT%H:%M:%SZ"), window)
     ports = sorted(
         (
-            {"portnum": _int_or_none(portnum), "name": portnum_name(_int_or_none(portnum)), "packets": packets}
-            for portnum, packets in raw["ports"].items()
+            {"portnum": _int_or_none(portnum), "name": portnum_name(_int_or_none(portnum)), **port}
+            for portnum, port in raw["ports"].items()
         ),
         key=lambda p: -p["packets"],
     )
@@ -532,8 +534,10 @@ class NodeTrafficView(ReadingsAPIView):
 
     Counts every packet the mesh's gateways heard from the node, including ones
     that could not be decrypted (`portnum` null). Kept per hour, so the range
-    starts at `hourly_start`, the whole hour on or before its start. A device on
-    a public mesh is readable without credentials.
+    starts at `hourly_start`, the whole hour on or before its start. Each kind
+    of packet carries its own series per `window` alongside the total, so a
+    chart can be stacked by kind. A device on a public mesh is readable without
+    credentials.
 
     Args:
         range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.
@@ -551,7 +555,7 @@ class NodeTrafficView(ReadingsAPIView):
         range_ = request.query_params.get("range", "24h")
         if range_ not in NODE_TRAFFIC_WINDOWS:
             raise ValidationError(f"range must be one of {', '.join(NODE_TRAFFIC_WINDOWS)}")
-        key = f"node-traffic:{mesh_id}:{node_id}:{range_}"
+        key = f"node-traffic:{mesh_things.__version__}:{mesh_id}:{node_id}:{range_}"
         body = cache.get(key)
         if body is None:
             body = NodeTrafficResponseSerializer(
