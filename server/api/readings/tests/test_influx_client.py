@@ -60,6 +60,11 @@ class TimeseriesFluxTests(SimpleTestCase):
             if "aggregateWindow" in flux:
                 self.assertLess(flux.index("unique("), flux.index("aggregateWindow"))
 
+    def test_alarms_at_the_same_time_are_all_read(self):
+        # Two channels can alarm on one packet; they are separate alarms, not copies.
+        for flux in (self._flux(measurement="alarms"), self._flux(measurement="alarms", window="1h")):
+            self.assertNotIn("unique(", flux)
+
     def test_agg_function_is_interpolated_from_the_validated_set(self):
         self.assertIn("fn: max", self._flux(window="1h", agg="max"))
 

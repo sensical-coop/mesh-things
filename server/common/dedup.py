@@ -57,10 +57,9 @@ class PacketDedup:
         key = packet_key(event)
         if key is None:
             return False
-        if self.store.set(key, source, nx=True, ex=self.ttl_seconds):
-            return False
-        first = self.store.get(key)
-        # Expired between the two calls: nothing was seen within the window.
+        # One atomic call (Redis 7): claims the key, or returns the first copy's source,
+        # so a key that expires in between can never let two copies through unmarked.
+        first = self.store.set(key, source, nx=True, ex=self.ttl_seconds, get=True)
         duplicate = first is not None and first != source
         if duplicate:
             event[DUPLICATE] = True

@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -23,7 +24,7 @@ RAW_TOPIC = "mesh.telemetry.raw.v1"
 
 
 class FakeRedis:
-    """SET NX EX and GET, with a clock the test moves."""
+    """SET NX EX (with GET, as in Redis 7) and GET, with a clock the test moves."""
 
     def __init__(self):
         self.values, self.expiry, self.now = {}, {}, 0.0
@@ -34,13 +35,14 @@ class FakeRedis:
             self.expiry.pop(key, None)
         return key in self.values
 
-    def set(self, key, value, nx=False, ex=None):
-        if nx and self._alive(key):
-            return None
+    def set(self, key, value, nx=False, ex=None, get=False):
+        previous = self.values[key] if self._alive(key) else None
+        if nx and previous is not None:
+            return previous if get else None
         self.values[key] = value
         if ex:
             self.expiry[key] = self.now + ex
-        return True
+        return previous if get else True
 
     def get(self, key):
         return self.values.get(key) if self._alive(key) else None
@@ -97,12 +99,21 @@ class TestPacketDedup:
         assert packet_key(_event(mesh_id=None, channel_id="LongFast")).endswith("channel:LongFast:7:1")
         assert packet_key(_event(mesh_id=None, channel_id="A")) != packet_key(_event(mesh_id=None, channel_id="B"))
 
-    def test_expiry_between_the_two_calls_is_not_a_duplicate(self):
-        store = MagicMock()
-        store.set.return_value = None
-        store.get.return_value = None
+    def test_after_an_expiry_the_next_copy_claims_the_key_and_the_one_after_is_marked(self):
+        store = FakeRedis()
+        dedup = PacketDedup(store, ttl_seconds=60)
+        dedup.mark(_event(), f"{RAW_TOPIC}:0:10")
 
-        assert PacketDedup(store, ttl_seconds=60).mark(_event(), f"{RAW_TOPIC}:0:10") is False
+        store.now = 61
+        assert dedup.mark(_event(), f"{RAW_TOPIC}:0:20") is False
+        assert dedup.mark(_event(), f"{RAW_TOPIC}:0:21") is True
+
+    def test_the_claim_is_one_atomic_call(self):
+        store = MagicMock()
+        store.set.return_value = f"{RAW_TOPIC}:0:10"
+
+        assert PacketDedup(store, ttl_seconds=60).mark(_event(), f"{RAW_TOPIC}:0:11") is True
+        store.get.assert_not_called()
 
     def test_the_window_comes_from_the_environment(self, monkeypatch):
         monkeypatch.setenv("DECODE_CONSUMER__DEDUP_TTL_SECONDS", "120")
@@ -110,7 +121,7 @@ class TestPacketDedup:
 
         PacketDedup(store).mark(_event(), f"{RAW_TOPIC}:0:10")
 
-        assert store.set.call_args.kwargs == {"nx": True, "ex": 120}
+        assert store.set.call_args.kwargs == {"nx": True, "ex": 120, "get": True}
 
 
 @pytest.mark.skipif(not os.environ.get("TEST_REDIS_URL"), reason="needs a Redis, see docs/testing.md")
@@ -123,6 +134,13 @@ def test_against_a_real_redis():
     assert dedup.mark(_event(packet_id=424242), f"{RAW_TOPIC}:0:10") is False
     assert dedup.mark(_event(packet_id=424242), f"{RAW_TOPIC}:0:11") is True
     assert 0 < store.ttl(packet_key(_event(packet_id=424242))) <= 60
+
+    # Once the key expires, the next copy claims it and the one after is marked.
+    store.pexpire(packet_key(_event(packet_id=424242)), 1)
+    time.sleep(0.05)
+    assert dedup.mark(_event(packet_id=424242), f"{RAW_TOPIC}:0:20") is False
+    assert dedup.mark(_event(packet_id=424242), f"{RAW_TOPIC}:0:21") is True
+    store.delete(packet_key(_event(packet_id=424242)))
 
 
 # The decoder, with real packets as several gateways hear them.

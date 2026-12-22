@@ -96,14 +96,16 @@ class InfluxQueryClient:
 
         # One table per field: points that arrived through another gateway or protocol
         # version are one series, not several each sorted and windowed on its own, and a
-        # reading stored once per gateway that heard it counts once.
+        # reading stored once per gateway that heard it counts once. Alarms are written
+        # once each, and two channels can alarm at the same time, so they all stay.
+        dedup_stage = "" if measurement == ALARMS else '|> unique(column: "_time")'
         flux = f'''{imports}
 from(bucket: "{self._bucket_for(measurement)}")
   |> range(start: {start}, stop: {stop})
   |> filter(fn: (r) => {filters})
   {numeric_only}
   |> group(columns: ["_measurement", "_field"])
-  |> unique(column: "_time")
+  {dedup_stage}
   {agg_stage}
   |> sort(columns: ["_time"])
 '''
