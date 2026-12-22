@@ -25,12 +25,18 @@ jobs:
           - lock: server/monitor/requirements.lock
           - lock: server/quality_worker/requirements.lock
           # apache-beam, which apache-flink 2.2 requires, caps httplib2 below 0.23 and
-          # pyarrow below 17 (issue #70).
+          # pyarrow below 17 (issue #70). It also brings orjson, which our jobs never call
+          # (they use json), and whose 2026-12 advisories have no fixed release yet. Flink
+          # and this lock go with the switch to the stream consumers.
           - lock: server/flink/requirements.lock
             ignore: >-
               --ignore-vuln PYSEC-2026-3444
               --ignore-vuln PYSEC-2024-161
               --ignore-vuln PYSEC-2026-113
+              --ignore-vuln PYSEC-2026-4403
+              --ignore-vuln PYSEC-2026-4404
+              --ignore-vuln PYSEC-2026-4405
+              --ignore-vuln PYSEC-2026-4406
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
