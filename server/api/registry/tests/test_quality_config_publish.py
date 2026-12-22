@@ -2,7 +2,7 @@ from io import StringIO
 
 from django.core.management import call_command
 
-from registry.models import DeviceTelemetryVariant, Measurement, TelemetryVariant, TelemetryVariantMeasurement
+from registry.models import Device, DeviceTelemetryVariant, Measurement, TelemetryVariant, TelemetryVariantMeasurement
 
 from .helpers import RegistryTestCase
 
@@ -132,3 +132,47 @@ class QualityConfigPublishTests(RegistryTestCase):
         self.assertEqual(resp.status_code, 200)
         measurement.refresh_from_db()
         self.assertEqual((measurement.valid_min, measurement.valid_max), (-40, 85))
+
+
+class PublishQualityConfigCommandTests(RegistryTestCase):
+    """A fresh install publishes nothing until the catalog is edited, so the command fills the topic."""
+
+    def setUp(self):
+        super().setUp()
+        call_command("seed_measurement_catalog", stdout=StringIO())
+        self.fake_publisher.reset_mock()
+
+    def test_every_catalog_channel_is_published(self):
+        call_command("publish_quality_config", stdout=StringIO())
+
+        published = {c.args[0].id for c in self.fake_publisher.publish_variant_measurement_config.call_args_list}
+        self.assertEqual(published, set(TelemetryVariantMeasurement.objects.values_list("id", flat=True)))
+        self.assertGreater(len(published), 0)
+
+    def test_devices_and_channels_with_their_own_settings_are_published(self):
+        owner = self.create_owner()
+        mesh = self.create_mesh(owner)
+        with_intervals = self.create_node(owner, mesh, device_id=1)
+        self.create_node(owner, mesh, device_id=2)
+        Device.objects.filter(pk=with_intervals["uuid"]).update(reading_interval_seconds=300)
+        variant = TelemetryVariant.objects.get(payload_kind="telemetry:environment_metrics")
+        link = TelemetryVariantMeasurement.objects.filter(telemetry_variant=variant).first()
+        dtv = DeviceTelemetryVariant.objects.create(device_id=with_intervals["uuid"], telemetry_variant=variant)
+        Measurement.objects.create(device_telemetry_variant=dtv, measurement_type=link.measurement_type, valid_min=0, valid_max=50)
+        self.fake_publisher.reset_mock()
+
+        call_command("publish_quality_config", stdout=StringIO())
+
+        # The device and the channel that set nothing fall back to the catalog, so they are not published.
+        devices = [c.args[0].device_id for c in self.fake_publisher.publish_device_intervals.call_args_list]
+        self.assertEqual(devices, [1])
+        channels = self.fake_publisher.publish_measurement_alarms.call_args_list
+        self.assertEqual(len(channels), 1)
+        self.assertEqual(channels[0].args[1].valid_max, 50)
+
+    def test_a_kafka_failure_stops_the_command_unless_best_effort(self):
+        self.fake_publisher.publish_variant_measurement_config.side_effect = RuntimeError("kafka down")
+
+        with self.assertRaises(RuntimeError):
+            call_command("publish_quality_config", stdout=StringIO())
+        call_command("publish_quality_config", "--best-effort", stdout=StringIO())
