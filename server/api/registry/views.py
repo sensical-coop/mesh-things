@@ -35,6 +35,7 @@ from .data_lifecycle import (
     resume_mesh,
     resume_sink,
     resume_source,
+    run_deletion,
     schedule_mesh_deletion,
 )
 from . import email_health, postprocessing, sinks, topology
@@ -3262,6 +3263,34 @@ class SinkTermsAcceptanceView(APIView):
             raise BadGateway(f"Failed to resume the sink, terms NOT renewed: {e}")
         record_acceptance(TermsKind.SINK, request.user, serializer.validated_data["terms_locale"], sink=sink)
         return Response(_sink_read_data(sink), status=status.HTTP_201_CREATED)
+
+
+class DataDeletionRunView(APIView):
+    permission_classes = [IsVerifiedOwner]
+
+    @extend_schema(operation_id="data_deletions_run", request=None, responses=DataDeletionSerializer)
+    def post(self, request, deletion_id):
+        """Delete the readings of a scheduled deletion now, without waiting for `delete_after`. Superusers only.
+
+        Use it when a mesh's data has to go before its grace period ends, for
+        example at its owner's request, after deleting the mesh. Only a pending
+        deletion can be run. Its readings are removed from the time-series store
+        and the archive before the response returns, which can take a while for a
+        large mesh.
+
+        If removing them fails, the response is 502 and the deletion stays
+        pending, with the error in `last_error`. The next lifecycle pass retries
+        it as usual.
+        """
+        _require_superuser(request)
+        deletion = DataDeletion.objects.filter(pk=deletion_id).first()
+        if deletion is None:
+            raise NotFound("No such data deletion")
+        if deletion.status != DataDeletionStatus.PENDING:
+            raise Conflict(f"Only a pending deletion can be run; this one is {deletion.status}.")
+        if not run_deletion(deletion, timezone.now()):
+            raise BadGateway(f"Deleting the readings failed, the deletion stays pending: {deletion.last_error}")
+        return Response(DataDeletionSerializer(deletion).data)
 
 
 class DataDeletionListView(APIView):

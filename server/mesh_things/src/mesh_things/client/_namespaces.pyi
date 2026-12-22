@@ -24,6 +24,20 @@ class DataDeletions:
             mesh_id: Restrict to one mesh.
         """
 
+    def run(self, deletion_id: str) -> Any:
+        """Delete the readings of a scheduled deletion now, without waiting for `delete_after`. Superusers only.
+
+        Use it when a mesh's data has to go before its grace period ends, for
+        example at its owner's request, after deleting the mesh. Only a pending
+        deletion can be run. Its readings are removed from the time-series store
+        and the archive before the response returns, which can take a while for a
+        large mesh.
+
+        If removing them fails, the response is 502 and the deletion stays
+        pending, with the error in `last_error`. The next lifecycle pass retries
+        it as usual.
+        """
+
 class Detectors:
     def list(self) -> Any:
         """List the alarm detectors and what each one needs to trigger.
@@ -1232,6 +1246,20 @@ class AsyncDataDeletions:
         Args:
             status: `pending`, the default, `cancelled`, `done`, or `all`.
             mesh_id: Restrict to one mesh.
+        """
+
+    async def run(self, deletion_id: str) -> Any:
+        """Delete the readings of a scheduled deletion now, without waiting for `delete_after`. Superusers only.
+
+        Use it when a mesh's data has to go before its grace period ends, for
+        example at its owner's request, after deleting the mesh. Only a pending
+        deletion can be run. Its readings are removed from the time-series store
+        and the archive before the response returns, which can take a while for a
+        large mesh.
+
+        If removing them fails, the response is 502 and the deletion stays
+        pending, with the error in `last_error`. The next lifecycle pass retries
+        it as usual.
         """
 
 class AsyncDetectors:

@@ -44,6 +44,7 @@ urlpatterns = [
     path("sinks/<uuid:sink_id>/credentials", views.SinkCredentialsView.as_view()),
     path("sinks/<uuid:sink_id>/terms-acceptance", views.SinkTermsAcceptanceView.as_view()),
     path("data-deletions", views.DataDeletionListView.as_view()),
+    path("data-deletions/<uuid:deletion_id>/run", views.DataDeletionRunView.as_view()),
     path("devices", views.DeviceListCreateView.as_view()),
     path("devices/<uuid:device_uuid>", views.DeviceDetailView.as_view()),
     path("devices/<uuid:device_uuid>/telemetry-variants", views.DeviceTelemetryVariantsView.as_view()),

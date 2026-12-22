@@ -373,25 +373,27 @@ def discard_stale_sink_sessions(now: datetime) -> int:
 
 def purge_due_deletions(now: datetime) -> int:
     """Delete the readings of every deletion past its grace period. Failures are retried next pass."""
-    store = get_data_store()
-    done = 0
-    for deletion in DataDeletion.objects.filter(status=DataDeletionStatus.PENDING, delete_after__lte=now):
-        try:
-            store.delete_mesh_readings(str(deletion.mesh_id), deletion.data_until or now)
-        except Exception as e:
-            deletion.attempts += 1
-            deletion.last_error = str(e)[:2000]
-            deletion.save(update_fields=["attempts", "last_error"])
-            log.warning("data_deletion_failed", deletion_id=str(deletion.id), error=str(e))
-            continue
-        deletion.status = DataDeletionStatus.DONE
+    due = DataDeletion.objects.filter(status=DataDeletionStatus.PENDING, delete_after__lte=now)
+    return sum(run_deletion(deletion, now) for deletion in due)
+
+
+def run_deletion(deletion: DataDeletion, now: datetime) -> bool:
+    """Delete one deletion's readings and record the outcome; a failure leaves it pending, with its error."""
+    try:
+        get_data_store().delete_mesh_readings(str(deletion.mesh_id), deletion.data_until or now)
+    except Exception as e:
         deletion.attempts += 1
-        deletion.last_error = ""
-        deletion.completed_at = timezone.now()
-        deletion.save(update_fields=["status", "attempts", "last_error", "completed_at"])
-        log.info("Data deletion done", deletion_id=str(deletion.id), mesh_id=str(deletion.mesh_id), reason=deletion.reason)
-        done += 1
-    return done
+        deletion.last_error = str(e)[:2000]
+        deletion.save(update_fields=["attempts", "last_error"])
+        log.warning("data_deletion_failed", deletion_id=str(deletion.id), error=str(e))
+        return False
+    deletion.status = DataDeletionStatus.DONE
+    deletion.attempts += 1
+    deletion.last_error = ""
+    deletion.completed_at = timezone.now()
+    deletion.save(update_fields=["status", "attempts", "last_error", "completed_at"])
+    log.info("Data deletion done", deletion_id=str(deletion.id), mesh_id=str(deletion.mesh_id), reason=deletion.reason)
+    return True
 
 
 def resume_paused() -> int:

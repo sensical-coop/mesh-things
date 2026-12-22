@@ -271,6 +271,16 @@ docker compose exec registry_api python manage.py createsuperuser --email you@ex
 
 A superuser can see and manage every owner's meshes and devices, including their channel and admin keys.
 
+A deleted mesh keeps its readings until its scheduled deletion's grace period ends. A superuser can list the scheduled deletions, and delete a mesh's readings straight away when they have to go sooner:
+
+```bash
+# Scheduled deletions that are still pending, optionally for one mesh
+python3 registry_run_data_deletion.py --mesh-id <mesh id>
+
+# Delete that deletion's readings now, from the time-series store and the archive
+python3 registry_run_data_deletion.py --run <deletion id>
+```
+
 ## Opening data in a browser
 
 A browser cannot send your API key in a header, so you can also add it to the address as `access_token`. This is handy for a quick look:

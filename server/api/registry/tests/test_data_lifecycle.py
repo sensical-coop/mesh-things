@@ -330,6 +330,55 @@ class DataDeletionListTests(LifecycleTestCase):
         self.assertEqual(self.client.get("/data-deletions?status=nope", **self.auth_headers(admin)).status_code, 400)
 
 
+class DataDeletionRunTests(LifecycleTestCase):
+    """A superuser can delete a mesh's readings without waiting for the grace period."""
+
+    def setUp(self):
+        super().setUp()
+        mesh = self.create_mesh(self.operator)
+        self.mesh_id = mesh["id"]
+        self.client.delete(f"/meshes/{mesh['id']}", **self.auth_headers(self.operator))
+        self.deletion = DataDeletion.objects.get(mesh_id=mesh["id"])
+        self.admin = self.create_owner(name="Admin", email="run-admin@example.com")
+        self.promote_to_superuser(self.admin)
+
+    def run_now(self, owner=None, deletion_id=None):
+        return self.client.post(
+            f"/data-deletions/{deletion_id or self.deletion.id}/run", **self.auth_headers(owner or self.admin)
+        )
+
+    def test_a_pending_deletion_runs_now(self):
+        resp = self.run_now()
+
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.json()["status"], "done")
+        self.assertEqual(self.fake_store.delete_mesh_readings.call_args.args[0], self.mesh_id)
+        self.assertGreater(self.deletion.delete_after, timezone.now())
+
+    def test_only_superusers_run_deletions(self):
+        self.assertEqual(self.run_now(owner=self.operator).status_code, 403)
+        self.fake_store.delete_mesh_readings.assert_not_called()
+
+    def test_a_deletion_that_is_not_pending_is_refused(self):
+        self.run_now()
+
+        self.assertEqual(self.run_now().status_code, 409)
+        self.assertEqual(self.fake_store.delete_mesh_readings.call_count, 1)
+
+    def test_a_failure_leaves_it_pending_with_the_error(self):
+        self.fake_store.delete_mesh_readings.side_effect = RuntimeError("influx down")
+
+        resp = self.run_now()
+
+        self.assertEqual(resp.status_code, 502)
+        self.deletion.refresh_from_db()
+        self.assertEqual((self.deletion.status, self.deletion.attempts), ("pending", 1))
+        self.assertIn("influx down", self.deletion.last_error)
+
+    def test_an_unknown_deletion_is_not_found(self):
+        self.assertEqual(self.run_now(deletion_id="00000000-0000-0000-0000-000000000000").status_code, 404)
+
+
 MESH = "5b1f3c1e-8a55-4a8e-9a0f-1d2b3c4d5e6f"
 
 

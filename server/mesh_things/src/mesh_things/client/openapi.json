@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.9.6"
+    "version": "0.9.7"
   },
   "paths": {
     "/algorithms": {
@@ -80,6 +80,46 @@
                   "items": {
                     "$ref": "#/components/schemas/DataDeletion"
                   }
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/data-deletions/{deletion_id}/run": {
+      "post": {
+        "operationId": "data_deletions_run",
+        "description": "Delete the readings of a scheduled deletion now, without waiting for `delete_after`. Superusers only.\n\nUse it when a mesh's data has to go before its grace period ends, for\nexample at its owner's request, after deleting the mesh. Only a pending\ndeletion can be run. Its readings are removed from the time-series store\nand the archive before the response returns, which can take a while for a\nlarge mesh.\n\nIf removing them fails, the response is 502 and the deletion stays\npending, with the error in `last_error`. The next lifecycle pass retries\nit as usual.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deletion_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "data-deletions"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataDeletion"
                 }
               }
             },
