@@ -1,8 +1,8 @@
 {% extends "emails/base.html" %}
 {% block content %}
 {% include "emails/_chip.html" with label="Alarm summary" tone="warning" %}
-<h1 style="margin:12px 0 8px 0;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-0.02em;color:#1b1c1f;">{{ total }} more alarm{{ total|pluralize }} on {{ device_label }}</h1>
-<p style="margin:0;font-size:15px;line-height:22px;color:#1b1c1f;">Hi {{ name }}, since the last alarm email about this device its data-quality checks were triggered {{ total }} more time{{ total|pluralize }}.</p>
+<h1 style="margin:12px 0 8px 0;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-0.02em;color:#1b1c1f;">{{ total }}{% if not first_unsent %} more{% endif %} alarm{{ total|pluralize }} on {{ device_label }}</h1>
+<p style="margin:0;font-size:15px;line-height:22px;color:#1b1c1f;">Hi {{ name }}, {% if first_unsent %}the alarms on this device could not be emailed when they happened, so they were held and are reported here together. Its data-quality checks were triggered {{ total }} time{{ total|pluralize }}.{% else %}since the last alarm email about this device its data-quality checks were triggered {{ total }} more time{{ total|pluralize }}.{% endif %}</p>
 {% include "emails/_details.html" %}
 {% for alarm in alarms %}
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 12px 0;border:1px solid #e4e4e5;border-radius:8px;">

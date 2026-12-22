@@ -1,6 +1,7 @@
 import os
 from urllib.parse import urlencode
 
+import redis
 import structlog
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
@@ -16,6 +17,19 @@ log = structlog.get_logger()
 
 ALARM_EMAIL_COOLDOWN_MIN_SECONDS = 0
 ALARM_EMAIL_COOLDOWN_MAX_SECONDS = 30 * 24 * 3600  # 30 days
+
+
+
+class EmailPaused(Exception):
+    """A throttled email was not tried: the mail server is down, or its recipient reached the hourly cap."""
+
+    def __init__(self, until: float, reason: str = "while the mail server keeps failing"):
+        super().__init__(f"Alarm emails are paused until {until:.0f} {reason}")
+        self.until = until
+
+
+def alarm_email_max_per_recipient_per_hour() -> int:
+    return int(os.environ.get("REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_HOUR", 20))
 
 
 def default_alarm_email_cooldown_seconds() -> int:
@@ -35,12 +49,45 @@ def console_url(*segments) -> str:
     return frontend_url(settings.FRONTEND_CONSOLE_PATH, *segments)
 
 
-def send_templated_email(to_email: str, subject: str, template_name: str, context: dict) -> None:
+def send_templated_email(
+    to_email: str,
+    subject: str,
+    template_name: str,
+    context: dict,
+    message_id: str | None = None,
+    throttled: bool = False,
+) -> None:
     """Render registry/emails/<template_name>.txt and send it, with an HTML part when
-    registry/emails/<template_name>.html exists, recording whether the mail server took it."""
+    registry/emails/<template_name>.html exists, recording whether the mail server took it.
+
+    Args:
+        message_id: Message-ID header to send with. Defaults to a new one.
+        throttled: Hold back while the mail server keeps failing, and count the email
+            against its recipient's hourly cap. Only for callers that keep what was not
+            sent and try again later, as the alarm emails do.
+
+    Raises:
+        EmailPaused: With `throttled`, the email was not tried.
+    """
+    if throttled:
+        try:
+            paused = email_health.paused_until()
+            capped = None if paused else email_health.take_recipient_slot(to_email, alarm_email_max_per_recipient_per_hour())
+        except redis.RedisError as e:
+            # Throttling guards the mail server; without Redis, sending is still worth a try.
+            log.warning("Email throttling unavailable, sending anyway", template=template_name, error=str(e))
+            paused = capped = None
+        if paused is not None:
+            raise EmailPaused(paused)
+        if capped is not None:
+            raise EmailPaused(capped, f"for {to_email}, who reached the hourly cap")
     context = {"subject": subject, **context}
     message = EmailMultiAlternatives(
-        subject, render_to_string(f"registry/emails/{template_name}.txt", context), settings.DEFAULT_FROM_EMAIL, [to_email]
+        subject,
+        render_to_string(f"registry/emails/{template_name}.txt", context),
+        settings.DEFAULT_FROM_EMAIL,
+        [to_email],
+        headers={"Message-ID": message_id} if message_id else None,
     )
     try:
         html = render_to_string(f"registry/emails/{template_name}.html", context)
