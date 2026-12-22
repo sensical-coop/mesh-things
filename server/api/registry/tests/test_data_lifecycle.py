@@ -441,6 +441,45 @@ class SinkSessionTests(SimpleTestCase):
         self.emqx.sink_sessions.assert_not_called()
 
 
+class SinkRuleTests(SimpleTestCase):
+    """Each pass puts back the sinks' broker rules another writer on the shared broker dropped."""
+
+    def setUp(self):
+        self.emqx = MagicMock()
+        self.has_sinks = patch.object(data_lifecycle.Sink.objects, "exists", return_value=True)
+        for target in (
+            patch.object(data_lifecycle, "get_emqx_client", return_value=self.emqx),
+            patch.dict("os.environ", {"REGISTRY__EMQX_API_URL": "https://emqx.example.org/api/v5"}),
+            self.has_sinks,
+        ):
+            target.start()
+            self.addCleanup(target.stop)
+
+    def test_a_missing_rule_is_restored_and_counted(self):
+        self.emqx.apply_sink_namespace.return_value = True
+
+        with patch.object(data_lifecycle.log, "warning") as warning:
+            self.assertEqual(data_lifecycle.restore_sink_rules(), 1)
+        warning.assert_called_once_with("sink_rules_restored")
+
+    def test_rules_in_place_count_nothing(self):
+        self.emqx.apply_sink_namespace.return_value = False
+
+        self.assertEqual(data_lifecycle.restore_sink_rules(), 0)
+
+    def test_an_unreachable_broker_skips_the_step(self):
+        self.emqx.apply_sink_namespace.side_effect = RuntimeError("emqx down")
+
+        self.assertEqual(data_lifecycle.restore_sink_rules(), 0)
+
+    def test_nothing_runs_without_sinks_or_emqx(self):
+        with patch.object(data_lifecycle.Sink.objects, "exists", return_value=False):
+            self.assertEqual(data_lifecycle.restore_sink_rules(), 0)
+        with patch.dict("os.environ", {"REGISTRY__EMQX_API_URL": ""}):
+            self.assertEqual(data_lifecycle.restore_sink_rules(), 0)
+        self.emqx.apply_sink_namespace.assert_not_called()
+
+
 class _Stop(Exception):
     pass
 
