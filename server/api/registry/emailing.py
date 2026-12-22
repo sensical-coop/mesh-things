@@ -146,22 +146,33 @@ def send_operator_request_email(operator_request) -> None:
 
 
 def send_plan_request_email(plan_request) -> None:
-    """Notify every active superuser with an email address of a new plan request."""
+    """Notify every active superuser with an email address of a new plan request.
+
+    A failure for one does not stop the others: it is logged, and the last one raised once
+    all were tried.
+    """
     requester = plan_request.owner
+    failed = None
     for superuser in Owner.objects.filter(is_superuser=True, is_active=True).exclude(email=""):
-        send_templated_email(
-            to_email=superuser.email,
-            subject=f"{plan_request.plan.name} plan requested - Mesh Things",
-            template_name="plan_request_received",
-            context={
-                "name": superuser.name,
-                "requester_name": requester.name,
-                "requester_email": requester.email,
-                "plan": plan_request.plan.name,
-                "reason": plan_request.reason,
-                "request_link": console_url("plan-requests", plan_request.id),
-            },
-        )
+        try:
+            send_templated_email(
+                to_email=superuser.email,
+                subject=f"{plan_request.plan.name} plan requested - Mesh Things",
+                template_name="plan_request_received",
+                context={
+                    "name": superuser.name,
+                    "requester_name": requester.name,
+                    "requester_email": requester.email,
+                    "plan": plan_request.plan.name,
+                    "reason": plan_request.reason,
+                    "request_link": console_url("plan-requests", plan_request.id),
+                },
+            )
+        except Exception as e:
+            log.warning("plan_request_email_failed", to_owner_id=str(superuser.id), error=str(e))
+            failed = e
+    if failed is not None:
+        raise failed
 
 
 def send_plan_request_decided_email(plan_request) -> None:

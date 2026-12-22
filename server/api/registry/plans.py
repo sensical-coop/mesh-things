@@ -57,9 +57,13 @@ def plan_of(owner: Owner) -> tuple[Plan, AccountPlan | None]:
     return Plan.objects.get(code=FREE), None
 
 
-def limits_for(owner: Owner) -> dict[str, int | None]:
-    """Each limit of the owner's plan, with the grant's overrides applied; None is unlimited."""
-    plan, granted = plan_of(owner)
+def limits_for(owner: Owner, plan: Plan | None = None, granted: AccountPlan | None = None) -> dict[str, int | None]:
+    """Each limit of the owner's plan, with the grant's overrides applied; None is unlimited.
+
+    Pass the `plan` and `granted` already read from `plan_of`, so both describe the same moment.
+    """
+    if plan is None:
+        plan, granted = plan_of(owner)
     limits = {}
     for kind in LIMITS:
         override = getattr(granted, f"max_{kind}", None) if granted else None

@@ -655,7 +655,7 @@ def _owner_plan(owner) -> dict:
     plan, granted = plans.plan_of(owner)
     return {
         "plan": PlanSerializer(plan).data,
-        "limits": plans.limits_for(owner),
+        "limits": plans.limits_for(owner, plan, granted),
         "usage": plans.usage_for(owner),
         "limits_enabled": plans.limits_enabled(),
         "unlimited": owner.is_superuser,

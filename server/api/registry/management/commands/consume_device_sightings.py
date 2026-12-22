@@ -47,8 +47,9 @@ class Command(BaseCommand):
         """Register a newly heard node, rejected when its owner's plan has no room for another device."""
         allowed = plans.has_room(mesh.owner, "active_devices")
         # is_gateway defaults to False on the model (an auto-discovered sighting is always a node).
-        device, _ = Device.objects.get_or_create(mesh=mesh, device_id=device_id, defaults={"is_allowed": allowed})
-        if allowed:
+        device, created = Device.objects.get_or_create(mesh=mesh, device_id=device_id, defaults={"is_allowed": allowed})
+        # Registered allowed by someone else in between: theirs stands.
+        if allowed or not created:
             return device
         log.info("Device registered rejected, plan limit reached", mesh_id=str(mesh.id), device_id=device_id)
         try:

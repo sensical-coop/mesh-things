@@ -1,11 +1,12 @@
 """Plans hold each account to its limits, owners ask for higher ones, and superusers grant them."""
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.core import mail
 from django.test import override_settings
 from django.utils import timezone
 
-from registry import plans
+from registry import emailing, plans
 from registry.management.commands.consume_device_sightings import Command as Sightings
 from registry.models import AccountPlan, Device, Plan, PlanRequest
 
@@ -206,6 +207,23 @@ class PlanRequestTests(PlanTestCase):
         self.assertEqual([m.to for m in mail.outbox], [["plan-admin@example.com"]])
         self.assertIn("Medium plan requested", mail.outbox[0].subject)
 
+    def test_one_superusers_failed_email_does_not_stop_the_others(self):
+        second = self.create_owner(name="Admin 2", email="plan-admin2@example.com")
+        self.promote_to_superuser(second)
+        mail.outbox.clear()
+        real_send = emailing.send_templated_email
+
+        def first_fails(to_email, *args, **kwargs):
+            if to_email == "plan-admin@example.com":
+                raise RuntimeError("mail server down")
+            return real_send(to_email, *args, **kwargs)
+
+        with patch.object(emailing, "send_templated_email", side_effect=first_fails):
+            resp = self.ask()
+
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual([m.to for m in mail.outbox], [["plan-admin2@example.com"]])
+
     def test_one_pending_request_at_a_time(self):
         self.ask()
 
@@ -290,6 +308,16 @@ class HeardOverTheLimitTests(PlanTestCase):
         self.hear(11)
 
         self.assertEqual(len(mail.outbox), 1)
+
+    @LIMITED
+    def test_a_node_registered_allowed_meanwhile_is_left_allowed(self):
+        # Another writer took the last place between the lookup and the registration.
+        Device.objects.create(mesh_id=self.mesh["id"], device_id=10, is_allowed=True)
+
+        device = Sightings._register(Device.objects.get(mesh_id=self.mesh["id"], device_id=1).mesh, 10)
+
+        self.assertTrue(device.is_allowed)
+        self.fake_publisher.publish_node_reject.assert_not_called()
 
     def test_without_limits_every_node_is_allowed(self):
         self.assertTrue(self.hear(10).is_allowed)
