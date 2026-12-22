@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from mesh_things import codec, node_ids
 
+from . import plans
 from .exceptions import BadGateway
 from .kafka_publisher import get_publisher, publish_gateway_state
 from .models import Device, Mesh
@@ -76,6 +77,9 @@ def discover_gateway(event: dict) -> Device | None:
     if rows.filter(is_allowed=False).exists():
         return None
     device = rows.first()
+    if device is None and not plans.has_room(mesh.owner, "active_devices"):
+        log.info("Gateway not discovered, plan limit reached", mesh_id=str(mesh.id), gateway_id=event["gateway_id"])
+        return None
     if device is None:
         device = Device(mesh=mesh, device_id=gateway_num, is_gateway=True, discovered_at=timezone.now())
         save_gateway(device)

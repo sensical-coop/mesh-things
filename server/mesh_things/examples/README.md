@@ -261,6 +261,31 @@ Each row keeps its decoded content in a `payload_json` column, since that conten
 > **Note**
 > The temporary credentials last one hour by default and cannot be withdrawn early. On storage providers that cannot issue them, `archive_download.py` still works.
 
+## Plans
+
+An instance can hold each account to a plan: how many meshes, active devices, sources and sinks it may have. Accounts start on Free, and you ask for a higher plan the way you ask for the operator role. Any price is agreed with the cooperative directly.
+
+```bash
+# The plans and their limits
+python3 registry_plans.py --list
+
+# Your plan, and how much of each limit you use
+python3 registry_plans.py
+
+# Ask for a higher plan; superusers are emailed
+python3 registry_plans.py --request medium --reason "Three sites for our community network"
+```
+
+Superusers decide the requests, and grant or revoke plans directly, with limits of an account's own where agreed:
+
+```bash
+python3 registry_plans.py --api-key $SUPERUSER_API_KEY --requests
+python3 registry_plans.py --api-key $SUPERUSER_API_KEY --approve <request id> --note "Invoice sent"
+python3 registry_plans.py --api-key $SUPERUSER_API_KEY --owner-id <owner id> --grant custom --max-devices 1700 \
+  --note "Community partner agreement, reviewed yearly"
+python3 registry_plans.py --api-key $SUPERUSER_API_KEY --owner-id <owner id> --revoke
+```
+
 ## Superusers
 
 Superusers manage the whole instance. The role cannot be granted through the API: it is given with a command inside the API's container.

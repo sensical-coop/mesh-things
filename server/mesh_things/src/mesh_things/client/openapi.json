@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.9.6"
+    "version": "0.10.0"
   },
   "paths": {
     "/algorithms": {
@@ -2267,6 +2267,135 @@
         }
       }
     },
+    "/owners/{owner_id}/plan": {
+      "get": {
+        "operationId": "owners_plan_retrieve",
+        "description": "Return an owner's plan, limits and usage. Superusers only.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "owners"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerPlan"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "put": {
+        "operationId": "owners_plan_update",
+        "description": "Put an owner on a plan, with limits of their own where agreed. Superusers only.\n\nReplaces any earlier grant, including its limits. The owner is not\nemailed. Nothing the account already holds is removed if the new limits\nare lower; only new meshes, devices, sources and sinks are refused.\n\nArgs:\n    plan: Code of the plan. Required.\n    max_meshes: Meshes for this account, in place of the plan's. Null\n        keeps the plan's.\n    max_active_devices: Active devices for this account. Null keeps the\n        plan's.\n    max_sources: Sources for this account. Null keeps the plan's.\n    max_sinks: Sinks for this account. Null keeps the plan's.\n    note: Why the plan was granted, for example the agreement it comes\n        from. Shown to the owner.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "owners"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanGrant"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanGrant"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanGrant"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerPlan"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "delete": {
+        "operationId": "owners_plan_destroy",
+        "description": "Revoke an owner's plan, which returns the account to Free. Superusers only.\n\nNothing the account holds is removed; anything beyond the Free limits\nstays, and only new meshes, devices, sources and sinks are refused.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "owners"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No response body"
+          }
+        }
+      }
+    },
     "/owners/csrf-cookie": {
       "get": {
         "operationId": "owners_csrf_cookie_retrieve",
@@ -2646,6 +2775,111 @@
         }
       }
     },
+    "/owners/me/plan": {
+      "get": {
+        "operationId": "owners_me_plan_retrieve",
+        "description": "Return the caller's plan, its limits, and how much of each the account uses.\n\nAn account without a plan granted by a superuser is on Free. When\n`limits_enabled` is false the instance limits nobody, and superusers are\nnever limited.",
+        "tags": [
+          "owners"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerPlan"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/owners/me/plan-request": {
+      "get": {
+        "operationId": "owners_me_plan_request_retrieve",
+        "description": "Return the caller's most recent plan request and its status.",
+        "tags": [
+          "owners"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanRequest"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "post": {
+        "operationId": "owners_me_plan_request_create",
+        "description": "Ask for a plan, which a superuser approves or rejects.\n\nEvery superuser is emailed. Billing, where the plan has a price, is\narranged with the cooperative directly. Only one request can be pending\nat a time, and the plan cannot be the one the caller is already on.\nLimited to 3 requests a day.\n\nArgs:\n    plan: Code of a plan from the plan list. Required.\n    reason: What the plan is for. Shown to superusers. Required.",
+        "tags": [
+          "owners"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequestCreate"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequestCreate"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequestCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanRequest"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
     "/owners/me/resend-verification": {
       "post": {
         "operationId": "owners_me_resend_verification_create",
@@ -2886,6 +3120,237 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Detail"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/plan-requests": {
+      "get": {
+        "operationId": "plan_requests_list",
+        "description": "List plan requests, newest first. Superusers only.\n\nArgs:\n    status: `pending`, the default, `approved`, `rejected`, or `all`.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            },
+            "description": "`pending` (the default), `approved`, `rejected`, or `all`."
+          }
+        ],
+        "tags": [
+          "plan-requests"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PlanRequestAdmin"
+                  }
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/plan-requests/{request_id}": {
+      "get": {
+        "operationId": "plan_requests_retrieve",
+        "description": "Return one plan request. Superusers only.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "plan-requests"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanRequestAdmin"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "put": {
+        "operationId": "plan_requests_update",
+        "description": "Approve or reject a pending plan request. Superusers only.\n\nApproving puts the requester on the plan, replacing any earlier grant\nand its limits. The requester is emailed the decision, and the decision\nstands even if that email fails.\n\nArgs:\n    decision: `approve` or `reject`. Required.\n    note: Message to the requester, included in the email and kept on\n        the grant. Optional.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "plan-requests"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorRequestDecision"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorRequestDecision"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorRequestDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanRequestAdmin"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/plans": {
+      "get": {
+        "operationId": "plans_list",
+        "description": "List the plans an account can be on, and their limits, cheapest first.\n\nSuperusers also see the plans kept for grants only. Prices are agreed\nwith the cooperative, not listed here.",
+        "tags": [
+          "plans"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {}
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Plan"
+                  }
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/plans/{plan_code}": {
+      "patch": {
+        "operationId": "plans_partial_update",
+        "description": "Change a plan's name, description or limits. Superusers only.\n\nThe new limits apply to every account on the plan straight away, except\nwhere an account's grant sets its own. Nothing an account already holds\nis removed when a limit goes down; only new meshes, devices, sources and\nsinks are refused.\n\nArgs:\n    name: Name shown to owners.\n    description: Short description shown to owners.\n    max_meshes: Meshes per account. Null is unlimited.\n    max_active_devices: Active devices per account. Null is unlimited.\n    max_sources: Sources per account. Null is unlimited.\n    max_sinks: Sinks per account. Null is unlimited.\n    is_public: Whether owners see the plan and can ask for it.\n    sort_order: Position in the list, lowest first.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_code",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "plans"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedPlan"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedPlan"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedPlan"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
                 }
               }
             },
@@ -8492,6 +8957,57 @@
           "password"
         ]
       },
+      "OwnerPlan": {
+        "type": "object",
+        "description": "An account's plan, its effective limits and what it uses.",
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/Plan"
+          },
+          "limits": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PlanLimits"
+              }
+            ],
+            "description": "The plan's limits with any granted for this account alone. Null is unlimited."
+          },
+          "usage": {
+            "$ref": "#/components/schemas/PlanUsage"
+          },
+          "limits_enabled": {
+            "type": "boolean",
+            "description": "Whether this instance holds accounts to their plan. When false, nothing is limited."
+          },
+          "unlimited": {
+            "type": "boolean",
+            "description": "True for superusers, who are never limited."
+          },
+          "granted": {
+            "type": "boolean",
+            "description": "Whether a superuser granted the plan. Without a grant it is Free."
+          },
+          "granted_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "note": {
+            "type": "string",
+            "description": "The superuser's note on the grant."
+          }
+        },
+        "required": [
+          "granted",
+          "granted_at",
+          "limits",
+          "limits_enabled",
+          "note",
+          "plan",
+          "unlimited",
+          "usage"
+        ]
+      },
       "OwnerPublic": {
         "type": "object",
         "description": "Public directory",
@@ -8807,6 +9323,348 @@
           "status_alerts_enabled",
           "terms_accepted_at",
           "terms_accepted_version"
+        ]
+      },
+      "PatchedPlan": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "readOnly": true,
+            "pattern": "^[-a-zA-Z0-9_]+$"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "description": {
+            "type": "string"
+          },
+          "max_meshes": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true,
+            "description": "Null is unlimited."
+          },
+          "max_active_devices": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true,
+            "description": "Allowed devices heard or registered within the active period. Null is unlimited."
+          },
+          "max_sources": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true,
+            "description": "Null is unlimited."
+          },
+          "max_sinks": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true,
+            "description": "Null is unlimited."
+          },
+          "is_public": {
+            "type": "boolean"
+          },
+          "sort_order": {
+            "type": "integer",
+            "maximum": 32767,
+            "minimum": 0
+          }
+        }
+      },
+      "Plan": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "readOnly": true,
+            "pattern": "^[-a-zA-Z0-9_]+$"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "description": {
+            "type": "string"
+          },
+          "max_meshes": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true,
+            "description": "Null is unlimited."
+          },
+          "max_active_devices": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true,
+            "description": "Allowed devices heard or registered within the active period. Null is unlimited."
+          },
+          "max_sources": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true,
+            "description": "Null is unlimited."
+          },
+          "max_sinks": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true,
+            "description": "Null is unlimited."
+          },
+          "is_public": {
+            "type": "boolean"
+          },
+          "sort_order": {
+            "type": "integer",
+            "maximum": 32767,
+            "minimum": 0
+          }
+        },
+        "required": [
+          "code",
+          "name"
+        ]
+      },
+      "PlanGrant": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "string"
+          },
+          "max_meshes": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "max_active_devices": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "max_sources": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "max_sinks": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "note": {
+            "type": "string",
+            "default": "",
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "plan"
+        ]
+      },
+      "PlanLimits": {
+        "type": "object",
+        "properties": {
+          "meshes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "active_devices": {
+            "type": "integer",
+            "nullable": true
+          },
+          "sources": {
+            "type": "integer",
+            "nullable": true
+          },
+          "sinks": {
+            "type": "integer",
+            "nullable": true
+          }
+        },
+        "required": [
+          "active_devices",
+          "meshes",
+          "sinks",
+          "sources"
+        ]
+      },
+      "PlanRequest": {
+        "type": "object",
+        "description": "A plan request as its requester sees it.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "plan": {
+            "type": "string",
+            "readOnly": true
+          },
+          "plan_name": {
+            "type": "string",
+            "readOnly": true
+          },
+          "reason": {
+            "type": "string",
+            "readOnly": true
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OperatorRequestStatusEnum"
+              }
+            ],
+            "readOnly": true
+          },
+          "decision_note": {
+            "type": "string",
+            "readOnly": true
+          },
+          "decided_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
+          }
+        },
+        "required": [
+          "created_at",
+          "decided_at",
+          "decision_note",
+          "id",
+          "plan",
+          "plan_name",
+          "reason",
+          "status"
+        ]
+      },
+      "PlanRequestAdmin": {
+        "type": "object",
+        "description": "A plan request as a superuser sees it.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "plan": {
+            "type": "string",
+            "readOnly": true
+          },
+          "plan_name": {
+            "type": "string",
+            "readOnly": true
+          },
+          "reason": {
+            "type": "string",
+            "readOnly": true
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OperatorRequestStatusEnum"
+              }
+            ],
+            "readOnly": true
+          },
+          "decision_note": {
+            "type": "string",
+            "readOnly": true
+          },
+          "decided_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "owner_name": {
+            "type": "string",
+            "readOnly": true
+          },
+          "owner_email": {
+            "type": "string",
+            "format": "email",
+            "readOnly": true
+          },
+          "decided_by_id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true,
+            "nullable": true
+          }
+        },
+        "required": [
+          "created_at",
+          "decided_at",
+          "decided_by_id",
+          "decision_note",
+          "id",
+          "owner_email",
+          "owner_id",
+          "owner_name",
+          "plan",
+          "plan_name",
+          "reason",
+          "status"
+        ]
+      },
+      "PlanRequestCreate": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "string",
+            "description": "Code of the plan asked for."
+          },
+          "reason": {
+            "type": "string",
+            "description": "What the higher plan is for. Shown to superusers.",
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "plan",
+          "reason"
+        ]
+      },
+      "PlanUsage": {
+        "type": "object",
+        "properties": {
+          "meshes": {
+            "type": "integer"
+          },
+          "active_devices": {
+            "type": "integer"
+          },
+          "sources": {
+            "type": "integer"
+          },
+          "sinks": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active_devices",
+          "meshes",
+          "sinks",
+          "sources"
         ]
       },
       "Point": {

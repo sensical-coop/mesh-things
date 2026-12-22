@@ -37,6 +37,8 @@ from .models import (
     MeasurementType,
     Mesh,
     OperatorRequest,
+    Plan,
+    PlanRequest,
     Owner,
     OwnerRole,
     PostprocessingBackfill,
@@ -275,6 +277,101 @@ class OperatorRequestAdminSerializer(OperatorRequestSerializer):
 class OperatorRequestDecisionSerializer(serializers.Serializer):
     decision = serializers.ChoiceField(choices=["approve", "reject"])
     note = serializers.CharField(required=False, allow_blank=True, default="", max_length=2000)
+
+
+_LIMIT_HELP = "Null is unlimited."
+
+
+class PlanSerializer(serializers.ModelSerializer):
+    max_meshes = serializers.IntegerField(allow_null=True, min_value=0, required=False, help_text=_LIMIT_HELP)
+    max_active_devices = serializers.IntegerField(
+        allow_null=True, min_value=0, required=False,
+        help_text="Allowed devices heard or registered within the active period. Null is unlimited.",
+    )
+    max_sources = serializers.IntegerField(allow_null=True, min_value=0, required=False, help_text=_LIMIT_HELP)
+    max_sinks = serializers.IntegerField(allow_null=True, min_value=0, required=False, help_text=_LIMIT_HELP)
+
+    class Meta:
+        model = Plan
+        fields = [
+            "code", "name", "description", "max_meshes", "max_active_devices", "max_sources", "max_sinks",
+            "is_public", "sort_order",
+        ]
+        read_only_fields = ["code"]
+
+
+class PlanLimitsSerializer(serializers.Serializer):
+    meshes = serializers.IntegerField(allow_null=True)
+    active_devices = serializers.IntegerField(allow_null=True)
+    sources = serializers.IntegerField(allow_null=True)
+    sinks = serializers.IntegerField(allow_null=True)
+
+
+class PlanUsageSerializer(serializers.Serializer):
+    meshes = serializers.IntegerField()
+    active_devices = serializers.IntegerField()
+    sources = serializers.IntegerField()
+    sinks = serializers.IntegerField()
+
+
+class OwnerPlanSerializer(serializers.Serializer):
+    """An account's plan, its effective limits and what it uses."""
+
+    plan = PlanSerializer()
+    limits = PlanLimitsSerializer(help_text="The plan's limits with any granted for this account alone. Null is unlimited.")
+    usage = PlanUsageSerializer()
+    limits_enabled = serializers.BooleanField(
+        help_text="Whether this instance holds accounts to their plan. When false, nothing is limited."
+    )
+    unlimited = serializers.BooleanField(help_text="True for superusers, who are never limited.")
+    granted = serializers.BooleanField(help_text="Whether a superuser granted the plan. Without a grant it is Free.")
+    granted_at = serializers.DateTimeField(allow_null=True)
+    note = serializers.CharField(allow_blank=True, help_text="The superuser's note on the grant.")
+
+
+class PlanGrantSerializer(serializers.Serializer):
+    plan = serializers.SlugRelatedField(slug_field="code", queryset=Plan.objects.all())
+    max_meshes = serializers.IntegerField(allow_null=True, min_value=0, required=False, default=None)
+    max_active_devices = serializers.IntegerField(allow_null=True, min_value=0, required=False, default=None)
+    max_sources = serializers.IntegerField(allow_null=True, min_value=0, required=False, default=None)
+    max_sinks = serializers.IntegerField(allow_null=True, min_value=0, required=False, default=None)
+    note = serializers.CharField(required=False, allow_blank=True, default="", max_length=2000)
+
+
+class PlanRequestCreateSerializer(serializers.ModelSerializer):
+    plan = serializers.SlugRelatedField(
+        slug_field="code", queryset=Plan.objects.filter(is_public=True), help_text="Code of the plan asked for."
+    )
+
+    class Meta:
+        model = PlanRequest
+        fields = ["plan", "reason"]
+        extra_kwargs = {"reason": {"help_text": "What the higher plan is for. Shown to superusers."}}
+
+
+class PlanRequestSerializer(serializers.ModelSerializer):
+    """A plan request as its requester sees it."""
+
+    plan = serializers.SlugRelatedField(slug_field="code", read_only=True)
+    plan_name = serializers.CharField(source="plan.name", read_only=True)
+
+    class Meta:
+        model = PlanRequest
+        fields = ["id", "plan", "plan_name", "reason", "status", "decision_note", "decided_at", "created_at"]
+        read_only_fields = fields
+
+
+class PlanRequestAdminSerializer(PlanRequestSerializer):
+    """A plan request as a superuser sees it."""
+
+    owner_id = serializers.UUIDField(read_only=True)
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
+    owner_email = serializers.EmailField(source="owner.email", read_only=True)
+    decided_by_id = serializers.UUIDField(read_only=True, allow_null=True)
+
+    class Meta(PlanRequestSerializer.Meta):
+        fields = PlanRequestSerializer.Meta.fields + ["owner_id", "owner_name", "owner_email", "decided_by_id"]
+        read_only_fields = fields
 
 
 class OwnerWithApiKeySerializer(OwnerReadSerializer):

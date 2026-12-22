@@ -145,6 +145,58 @@ def send_operator_request_email(operator_request) -> None:
         )
 
 
+def send_plan_request_email(plan_request) -> None:
+    """Notify every active superuser with an email address of a new plan request."""
+    requester = plan_request.owner
+    for superuser in Owner.objects.filter(is_superuser=True, is_active=True).exclude(email=""):
+        send_templated_email(
+            to_email=superuser.email,
+            subject=f"{plan_request.plan.name} plan requested - Mesh Things",
+            template_name="plan_request_received",
+            context={
+                "name": superuser.name,
+                "requester_name": requester.name,
+                "requester_email": requester.email,
+                "plan": plan_request.plan.name,
+                "reason": plan_request.reason,
+                "request_link": console_url("plan-requests", plan_request.id),
+            },
+        )
+
+
+def send_plan_request_decided_email(plan_request) -> None:
+    owner = plan_request.owner
+    send_templated_email(
+        to_email=owner.email,
+        subject=f"{plan_request.plan.name} plan request {plan_request.status} - Mesh Things",
+        template_name="plan_request_decided",
+        context={
+            "name": owner.name,
+            "plan": plan_request.plan.name,
+            "approved": plan_request.status == OperatorRequestStatus.APPROVED,
+            "note": plan_request.decision_note,
+            "plan_link": console_url("plan"),
+        },
+    )
+
+
+def send_plan_device_limit_email(owner, mesh, device_id: int, limit: int) -> None:
+    """Tell an owner a node was registered rejected because their plan has no room for it."""
+    send_templated_email(
+        to_email=owner.email,
+        subject="A device was not added: your plan's device limit - Mesh Things",
+        template_name="plan_device_limit",
+        context={
+            "name": owner.name,
+            "mesh": str(mesh),
+            "device_id": device_id,
+            "limit": limit,
+            "devices_link": console_url("devices"),
+            "plan_link": console_url("plan"),
+        },
+    )
+
+
 def send_operator_request_decided_email(operator_request) -> None:
     owner = operator_request.owner
     send_templated_email(
