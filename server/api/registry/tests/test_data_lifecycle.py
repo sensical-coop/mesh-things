@@ -331,7 +331,7 @@ class DataDeletionListTests(LifecycleTestCase):
 
 
 class DataDeletionRunTests(LifecycleTestCase):
-    """A superuser can delete a mesh's readings without waiting for the grace period."""
+    """A superuser can have a mesh's readings deleted without waiting for the grace period."""
 
     def setUp(self):
         super().setUp()
@@ -347,33 +347,50 @@ class DataDeletionRunTests(LifecycleTestCase):
             f"/data-deletions/{deletion_id or self.deletion.id}/run", **self.auth_headers(owner or self.admin)
         )
 
-    def test_a_pending_deletion_runs_now(self):
+    def test_running_makes_it_due_and_the_worker_deletes_it(self):
         resp = self.run_now()
 
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(resp.json()["status"], "done")
+        self.assertEqual(resp.status_code, 202, resp.content)
+        self.assertEqual(resp.json()["status"], "pending")
+        self.fake_store.delete_mesh_readings.assert_not_called()
+        self.assertEqual(data_lifecycle.purge_due_deletions(timezone.now()), 1)
+        self.deletion.refresh_from_db()
+        self.assertEqual(self.deletion.status, "done")
         self.assertEqual(self.fake_store.delete_mesh_readings.call_args.args[0], self.mesh_id)
-        self.assertGreater(self.deletion.delete_after, timezone.now())
 
     def test_only_superusers_run_deletions(self):
         self.assertEqual(self.run_now(owner=self.operator).status_code, 403)
-        self.fake_store.delete_mesh_readings.assert_not_called()
+        self.deletion.refresh_from_db()
+        self.assertGreater(self.deletion.delete_after, timezone.now())
 
     def test_a_deletion_that_is_not_pending_is_refused(self):
-        self.run_now()
+        DataDeletion.objects.filter(pk=self.deletion.pk).update(status="cancelled")
 
         self.assertEqual(self.run_now().status_code, 409)
-        self.assertEqual(self.fake_store.delete_mesh_readings.call_count, 1)
 
-    def test_a_failure_leaves_it_pending_with_the_error(self):
+    def test_a_failure_stays_pending_and_due_for_the_next_minute(self):
+        self.run_now()
         self.fake_store.delete_mesh_readings.side_effect = RuntimeError("influx down")
 
-        resp = self.run_now()
+        self.assertEqual(data_lifecycle.purge_due_deletions(timezone.now()), 0)
 
-        self.assertEqual(resp.status_code, 502)
         self.deletion.refresh_from_db()
         self.assertEqual((self.deletion.status, self.deletion.attempts), ("pending", 1))
         self.assertIn("influx down", self.deletion.last_error)
+        self.fake_store.delete_mesh_readings.side_effect = None
+        self.assertEqual(data_lifecycle.purge_due_deletions(timezone.now()), 1)
+
+    def test_a_cancellation_during_the_run_is_kept(self):
+        self.run_now()
+
+        def cancelled_meanwhile(*args):
+            DataDeletion.objects.filter(pk=self.deletion.pk).update(status="cancelled")
+
+        self.fake_store.delete_mesh_readings.side_effect = cancelled_meanwhile
+        data_lifecycle.purge_due_deletions(timezone.now())
+
+        self.deletion.refresh_from_db()
+        self.assertEqual(self.deletion.status, "cancelled")
 
     def test_an_unknown_deletion_is_not_found(self):
         self.assertEqual(self.run_now(deletion_id="00000000-0000-0000-0000-000000000000").status_code, 404)
@@ -397,6 +414,7 @@ class DataStoreTests(SimpleTestCase):
         self.s3.get_paginator.return_value.paginate.return_value = [
             {"Contents": [{"Key": _key("2026-01-01", 9)}, {"Key": _key("2026-01-01", 10)}, {"Key": _key("2026-01-01", 11)}]}
         ]
+        self.s3.delete_objects.return_value = {}
         self.store._s3_client = lambda: self.s3
 
     def deleted_keys(self):
@@ -419,6 +437,15 @@ class DataStoreTests(SimpleTestCase):
         with self.assertRaises(ValueError):
             self.store.delete_mesh_readings('x" OR _measurement="y', datetime.now(dt_timezone.utc))
         self.delete_api.delete.assert_not_called()
+
+    def test_objects_the_archive_did_not_delete_fail_the_deletion(self):
+        # S3 answers 200 and lists the keys it kept, so they have to be read from the response.
+        self.s3.delete_objects.return_value = {"Errors": [{"Key": _key("2026-01-01", 9), "Code": "AccessDenied", "Message": "no"}]}
+
+        with self.assertRaises(RuntimeError) as raised:
+            self.store.delete_mesh_readings(MESH, datetime(2026, 1, 1, 10, 30, tzinfo=dt_timezone.utc))
+
+        self.assertIn("AccessDenied", str(raised.exception))
 
     def test_without_an_archive_only_influx_is_touched(self):
         self.store.archive_bucket = ""
@@ -495,6 +522,27 @@ class _Stop(Exception):
 
 
 class LoopTests(SimpleTestCase):
+    def test_due_deletions_run_every_minute_between_passes(self):
+        command = "registry.management.commands.run_data_lifecycle"
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 3:
+                raise _Stop
+
+        with (
+            patch(f"{command}.run_pass", return_value={}) as run_pass,
+            patch(f"{command}.purge_due_deletions", return_value=0) as purge,
+            patch(f"{command}.time.sleep", side_effect=sleep),
+            self.assertRaises(_Stop),
+        ):
+            call_command("run_data_lifecycle")
+
+        run_pass.assert_called_once()
+        self.assertEqual(purge.call_count, 2)
+        self.assertTrue(all(seconds <= 60 for seconds in sleeps))
+
     def test_a_failed_pass_drops_the_broken_connection(self):
         command = "registry.management.commands.run_data_lifecycle"
         with (

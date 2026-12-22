@@ -18,6 +18,7 @@ meshes on a deprecated protocol version.
 from datetime import datetime, timedelta
 
 import structlog
+from django.db.models import F
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
@@ -378,22 +379,27 @@ def purge_due_deletions(now: datetime) -> int:
 
 
 def run_deletion(deletion: DataDeletion, now: datetime) -> bool:
-    """Delete one deletion's readings and record the outcome; a failure leaves it pending, with its error."""
+    """Delete one deletion's readings and record the outcome; a failure leaves it pending, with its error.
+
+    Only the lifecycle worker runs deletions, so two never run at once. A renewal can still
+    cancel one in between, so its status is read again first, and the outcome is only
+    written while it is still pending.
+    """
+    deletion.refresh_from_db()
+    if deletion.status != DataDeletionStatus.PENDING:
+        return False
+    still_pending = DataDeletion.objects.filter(pk=deletion.pk, status=DataDeletionStatus.PENDING)
     try:
         get_data_store().delete_mesh_readings(str(deletion.mesh_id), deletion.data_until or now)
     except Exception as e:
-        deletion.attempts += 1
-        deletion.last_error = str(e)[:2000]
-        deletion.save(update_fields=["attempts", "last_error"])
+        still_pending.update(attempts=F("attempts") + 1, last_error=str(e)[:2000])
         log.warning("data_deletion_failed", deletion_id=str(deletion.id), error=str(e))
         return False
-    deletion.status = DataDeletionStatus.DONE
-    deletion.attempts += 1
-    deletion.last_error = ""
-    deletion.completed_at = timezone.now()
-    deletion.save(update_fields=["status", "attempts", "last_error", "completed_at"])
+    done = still_pending.update(
+        status=DataDeletionStatus.DONE, attempts=F("attempts") + 1, last_error="", completed_at=timezone.now()
+    )
     log.info("Data deletion done", deletion_id=str(deletion.id), mesh_id=str(deletion.mesh_id), reason=deletion.reason)
-    return True
+    return bool(done)
 
 
 def resume_paused() -> int:

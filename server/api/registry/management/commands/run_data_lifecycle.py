@@ -5,10 +5,15 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections
 
-from registry.data_lifecycle import run_pass
+from django.utils import timezone
+
+from registry.data_lifecycle import purge_due_deletions, run_pass
 from registry.data_store import get_data_store
 
 log = structlog.get_logger()
+
+# Between passes, deletions a superuser brought forward, or that failed, are run this often.
+DELETION_CHECK_SECONDS = 60
 
 
 class Command(BaseCommand):
@@ -21,7 +26,13 @@ class Command(BaseCommand):
         parser.add_argument("--once", action="store_true", help="Run one pass and exit.")
 
     def handle(self, *args, once: bool, **options):
+        next_pass = 0.0
         while True:
+            if not once and time.monotonic() < next_pass:
+                self._purge()
+                time.sleep(min(DELETION_CHECK_SECONDS, max(0.0, next_pass - time.monotonic())))
+                continue
+            next_pass = time.monotonic() + settings.DATA_LIFECYCLE_INTERVAL_SECONDS
             try:
                 result = run_pass()
                 log.info("Data lifecycle pass", **result)
@@ -37,4 +48,14 @@ class Command(BaseCommand):
                 # Closed here, or the client's finaliser fails during interpreter shutdown.
                 get_data_store().close()
                 return
-            time.sleep(settings.DATA_LIFECYCLE_INTERVAL_SECONDS)
+            time.sleep(min(DELETION_CHECK_SECONDS, settings.DATA_LIFECYCLE_INTERVAL_SECONDS))
+
+    @staticmethod
+    def _purge() -> None:
+        try:
+            done = purge_due_deletions(timezone.now())
+            if done:
+                log.info("Data deletions done between passes", deletions_done=done)
+        except Exception as e:
+            log.warning("Data deletion check failed", error=str(e))
+            close_old_connections()

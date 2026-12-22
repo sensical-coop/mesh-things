@@ -91,7 +91,7 @@
     "/data-deletions/{deletion_id}/run": {
       "post": {
         "operationId": "data_deletions_run",
-        "description": "Delete the readings of a scheduled deletion now, without waiting for `delete_after`. Superusers only.\n\nUse it when a mesh's data has to go before its grace period ends, for\nexample at its owner's request, after deleting the mesh. Only a pending\ndeletion can be run. Its readings are removed from the time-series store\nand the archive before the response returns, which can take a while for a\nlarge mesh.\n\nIf removing them fails, the response is 502 and the deletion stays\npending, with the error in `last_error`. The next lifecycle pass retries\nit as usual.",
+        "description": "Delete the readings of a scheduled deletion within a minute, without waiting for `delete_after`. Superusers only.\n\nUse it when a mesh's data has to go before its grace period ends, for\nexample at its owner's request, after deleting the mesh. Only a pending\ndeletion can be run. Its `delete_after` becomes now, and the instance's\nlifecycle worker deletes the readings from the time-series store and the\narchive within about a minute; follow its `status` in the deletion list.\nIf that fails, the deletion stays pending, with the error in\n`last_error`, and is tried again a minute later.\n\nThe archive is deleted by hour, so for a mesh moved off its source, the\nreadings of the hour the move happened in go too, including any stored\nafter it.",
         "parameters": [
           {
             "in": "path",
@@ -115,7 +115,7 @@
           }
         ],
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
