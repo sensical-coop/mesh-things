@@ -380,6 +380,35 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         self.assertEqual(len(mail.outbox), 1)
         self.assertIsNone(redis_client().zscore(WINDOWS_KEY, _window(mesh)))
 
+    def test_a_summary_is_not_sent_to_a_device_registered_again_under_the_same_node(self):
+        owner, mesh = self._device()
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW + 10)
+        Device.objects.filter(mesh_id=mesh["id"], device_id=1).delete()
+        self.create_node(owner, mesh, device_id=1, label="new greenhouse")
+        mail.outbox.clear()
+
+        AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
+
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertIsNone(redis_client().zscore(WINDOWS_KEY, _window(mesh)))
+
+    def test_the_new_registrations_alarms_replace_its_predecessors(self):
+        owner, mesh = self._device()
+        AlarmCommand._handle(_alarm(mesh["id"], 1, message="old device"), now=NOW)
+        AlarmCommand._handle(_alarm(mesh["id"], 1, message="old device"), now=NOW + 10)
+        Device.objects.filter(mesh_id=mesh["id"], device_id=1).delete()
+        self.create_node(owner, mesh, device_id=1, label="new greenhouse")
+        mail.outbox.clear()
+
+        AlarmCommand._handle(_alarm(mesh["id"], 1, detector="range", message="new device"), now=NOW + 20)
+        AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("new greenhouse", mail.outbox[0].subject)
+        self.assertIn("Latest: new device", mail.outbox[0].body)
+        self.assertNotIn("old device", mail.outbox[0].body)
+
     def test_failed_summary_is_retried_after_a_delay_not_on_the_next_tick(self):
         _, mesh = self._device()
         AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
