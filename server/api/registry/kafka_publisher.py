@@ -69,6 +69,21 @@ class KeyEventPublisher:
             key_serializer=lambda k: k.encode("utf-8"),
         )
 
+    @property
+    def keys_topic(self) -> str:
+        return self._keys_topic
+
+    @property
+    def node_rejections_topic(self) -> str:
+        return self._node_rejections_topic
+
+    def publish_key_delete(self, topic: str, kind: str, key: str) -> None:
+        """Delete a key the registry holds no device for any more, as the decoder reads a delete: by key alone."""
+        event = {"kind": kind, "key": key, "op": "delete", "updated_at": datetime.now(timezone.utc).isoformat()}
+        future = self._producer.send(topic, key=key, value=event)
+        future.get(timeout=10)
+        log.info("Published key delete", topic=topic, key=key)
+
     def publish_gateway_upsert(self, device: Device, mesh: Mesh) -> None:
         """psk_b64/channel_id/source_id/protocol come from the mesh"""
         key = gateway_kafka_key(device)
