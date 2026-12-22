@@ -47,6 +47,10 @@ class FakeRedis:
     def get(self, key):
         return self.values.get(key) if self._alive(key) else None
 
+    def delete(self, key):
+        self.expiry.pop(key, None)
+        return 1 if self.values.pop(key, None) is not None else 0
+
 
 def _event(packet_id=1, node_id=7, mesh_id=MESH, **fields):
     return {"mesh_id": mesh_id, "node_id": node_id, "packet_id": packet_id, **fields}
@@ -215,6 +219,42 @@ class TestDecoder:
         restarted.decode_batch(_records(_raw(5, 7, GATEWAYS[2]), first_offset=50))
 
         assert is_duplicate(restarted.published[0]["decoded"])
+
+    def test_a_copy_that_failed_to_publish_does_not_keep_its_claim(self):
+        # Its gateway is withdrawn before the retry, so the copy is refused then; the next
+        # gateway's copy must be published as the first, not marked and acted on by nobody.
+        store = FakeRedis()
+        consumer = _decoder(store)
+        batch = _records(_raw(5, 7, GATEWAYS[0]), _raw(5, 7, GATEWAYS[1]))
+
+        def fail(events):
+            raise RuntimeError("kafka down")
+
+        consumer._publish = fail
+        consumer.decode_batch(batch)
+        consumer.raw_consumer.seek.assert_called_once()
+
+        consumer._publish = lambda events: consumer.published.append(events)
+        del consumer.gateway_state[GATEWAYS[0]]
+        consumer.decode_batch(batch)
+
+        assert [e["decoded"]["gateway_id"] for e in consumer.published] == [0x11223344]
+        assert not is_duplicate(consumer.published[0]["decoded"])
+
+    def test_a_copy_republished_after_a_failure_is_still_the_first(self):
+        store = FakeRedis()
+        consumer = _decoder(store)
+        batch = _records(_raw(5, 7, GATEWAYS[0]), _raw(5, 7, GATEWAYS[1]))
+
+        def fail(events):
+            raise RuntimeError("kafka down")
+
+        consumer._publish = fail
+        consumer.decode_batch(batch)
+        consumer._publish = lambda events: consumer.published.append(events)
+        consumer.decode_batch(batch)
+
+        assert [is_duplicate(events["decoded"]) for events in consumer.published] == [False, True]
 
     def test_redis_being_away_leaves_the_batch_uncommitted_and_unpublished(self):
         store = MagicMock()

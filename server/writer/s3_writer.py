@@ -217,6 +217,11 @@ class S3Writer(object):
                     except Exception as e:
                         log.exception("Bad message skipped", exc_info=e)
 
+            if messages and not buffer:
+                # Nothing to archive is still progress: commit it, so a restart does not read it again.
+                self.kafka_consumer.commit()
+                continue
+
             now = asyncio.get_event_loop().time()
             should_flush = len(buffer) >= batch_size or (buffer and now - last_flush >= flush_interval)
             if not should_flush:

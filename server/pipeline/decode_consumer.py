@@ -143,9 +143,10 @@ class DecodeConsumer(object):
                     continue
                 if events is None:
                     continue
+                source = f"{record.topic}:{record.partition}:{record.offset}"
                 if "decoded" in events:
                     try:
-                        self.dedup.mark(events["decoded"], f"{record.topic}:{record.partition}:{record.offset}")
+                        self.dedup.mark(events["decoded"], source)
                     except STORE_UNAVAILABLE:
                         # Redis being away is not the packet's fault: leave the batch uncommitted and restart.
                         raise
@@ -153,6 +154,8 @@ class DecodeConsumer(object):
                     self._publish(events)
                 except Exception as e:
                     log.exception("Failed to publish decoded events, rewound to retry", exc_info=e)
+                    if "decoded" in events:
+                        self.dedup.release(events["decoded"], source)
                     retry_from[topic_partition] = record.offset
                     break
 

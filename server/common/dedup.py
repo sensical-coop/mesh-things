@@ -64,3 +64,17 @@ class PacketDedup:
         if duplicate:
             event[DUPLICATE] = True
         return duplicate
+
+    def release(self, event: dict, source: str) -> None:
+        """Give up the claim `source` holds on its packet, once its record failed to publish.
+
+        Otherwise a copy that is then refused on retry, as when its gateway was withdrawn
+        in between, would leave every other copy marked and acted on by nobody.
+
+        Raises:
+            redis.ConnectionError, redis.TimeoutError: Redis is unavailable.
+        """
+        key = packet_key(event)
+        # One decoder owns the raw topic, so nothing claims the key between the two calls.
+        if key is not None and self.store.get(key) == source:
+            self.store.delete(key)
