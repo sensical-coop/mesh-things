@@ -1,5 +1,6 @@
 """The readings views"""
 
+from unittest import mock
 from unittest.mock import MagicMock
 
 from django.core.cache import cache
@@ -548,10 +549,36 @@ class NodeTrafficTests(ReadingsTestCase):
     def setUp(self):
         super().setUp()
         self.fake_client.node_traffic.return_value = {
-            "ports": {"67": 5, "unknown": 2, "3": 1},
+            "ports": {
+                "67": {"packets": 5, "points": [{"time": "2026-10-01T00:00:00+00:00", "value": 5}]},
+                "unknown": {"packets": 2, "points": [{"time": "2026-10-01T00:00:00+00:00", "value": 2}]},
+                "3": {"packets": 1, "points": [{"time": "2026-10-01T00:00:00+00:00", "value": 1}]},
+            },
             "totals": {"packets": 8, "receptions": 14},
             "points": [{"time": "2026-10-01T00:00:00+00:00", "value": 8}],
+            "gateways": {
+                "300": {"packets": 2, "direct_packets": 0, "snr_mean": None, "snr": []},
+                "100": {
+                    "packets": 7,
+                    "direct_packets": 6,
+                    "snr_mean": 5.5,
+                    "snr": [{"time": "2026-10-01T00:00:00+00:00", "value": 5.5}],
+                },
+                "200": {"packets": 4, "direct_packets": 0, "snr_mean": None, "snr": []},
+            },
         }
+
+    def test_gateways_most_packets_first_named_when_allowed(self):
+        named = Device.objects.create(mesh=self.mesh, device_id=100, is_gateway=True)
+        Device.objects.create(mesh=self.mesh, device_id=200, is_gateway=True, is_allowed=False)
+
+        body = self.client.get(self.uuid_url("traffic"), **self.auth_headers()).json()
+
+        self.assertEqual(
+            [(g["gateway_id"], g["gateway_uuid"], g["packets"]) for g in body["gateways"]],
+            [(100, str(named.id), 7), (200, None, 4), (300, None, 2)],
+        )
+        self.assertEqual(body["gateways"][0]["snr"], [{"time": "2026-10-01T00:00:00+00:00", "value": 5.5}])
 
     def test_packets_by_port_busiest_first(self):
         resp = self.client.get(self.uuid_url("traffic"), {"range": "7d"}, **self.auth_headers())
@@ -565,6 +592,14 @@ class NodeTrafficTests(ReadingsTestCase):
             [(p["portnum"], p["name"], p["packets"]) for p in body["ports"]],
             [(67, "TELEMETRY_APP", 5), (None, "ENCRYPTED", 2), (3, "POSITION_APP", 1)],
         )
+        self.assertEqual(body["ports"][0]["points"], [{"time": "2026-10-01T00:00:00+00:00", "value": 5}])
+
+    def test_a_new_version_does_not_serve_a_body_cached_by_the_previous_one(self):
+        self.client.get(self.uuid_url("traffic"), **self.auth_headers())
+        with mock.patch("mesh_things.__version__", "99.0.0"):
+            self.client.get(self.uuid_url("traffic"), **self.auth_headers())
+
+        self.assertEqual(self.fake_client.node_traffic.call_count, 2)
 
     def test_public_meshes_only_without_credentials(self):
         self.assertEqual(self.client.get(self.node_url("traffic")).status_code, 404)

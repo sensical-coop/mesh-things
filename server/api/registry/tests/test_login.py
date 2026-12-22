@@ -70,7 +70,7 @@ class LoginTests(RegistryTestCase):
 
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.json()["id"], owner["id"])
-        self.assertIn("devices", resp.json())
+        self.assertNotIn("devices", resp.json())
         self.assertIn("sessionid", resp.cookies)
 
     def test_login_with_wrong_password_is_401(self):

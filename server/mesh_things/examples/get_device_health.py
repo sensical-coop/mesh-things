@@ -12,6 +12,7 @@ import argparse
 import os
 import sys
 
+from mesh_things import node_ids
 from mesh_things.client import MeshThings
 
 API_URL = os.environ.get("MESH_THINGS_URL", "http://localhost")
@@ -42,7 +43,17 @@ def main():
     traffic = api.readings.devices_traffic_get(args.device_uuid, range=args.range)
     print(f"\nTraffic over the last {traffic['range']}: {traffic['packets']} packet(s), heard {traffic['receptions']} time(s)")
     for port in traffic["ports"]:
-        print(f"  {port['name']:<28} {port['packets']} packet(s)")
+        busiest = max(port["points"], key=lambda point: point["value"], default=None)
+        peak = f", at most {busiest['value']} per {traffic['window']} ({busiest['time']})" if busiest else ""
+        print(f"  {port['name']:<28} {port['packets']} packet(s){peak}")
+
+    print("\nGateways that heard it over the air:")
+    for gateway in traffic["gateways"]:
+        snr = "-" if gateway["snr_mean"] is None else f"{gateway['snr_mean']:.1f} dB"
+        print(
+            f"  {node_ids.to_hex(gateway['gateway_id']):<12} {gateway['packets']} packet(s), "
+            f"{gateway['direct_packets']} direct, mean direct SNR {snr}"
+        )
 
 
 if __name__ == "__main__":
