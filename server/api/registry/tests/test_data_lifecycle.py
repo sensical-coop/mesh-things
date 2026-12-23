@@ -122,6 +122,58 @@ class PurgeTests(LifecycleTestCase):
         self.assertEqual((deletion.status, deletion.attempts, deletion.last_error), ("done", 2, ""))
 
 
+class RecheckTests(LifecycleTestCase):
+    def done_deletion(self, mesh):
+        self.client.delete(f"/meshes/{mesh['id']}", **self.auth_headers(self.operator))
+        deletion = DataDeletion.objects.get(mesh_id=mesh["id"])
+        data_lifecycle.purge_due_deletions(deletion.delete_after)
+        self.fake_store.delete_mesh_readings.reset_mock()
+        deletion.refresh_from_db()
+        return deletion
+
+    def test_a_deleted_meshs_readings_are_deleted_again_up_to_now(self):
+        mesh = self.create_mesh(self.operator)
+        deletion = self.done_deletion(mesh)
+        now = deletion.completed_at + timedelta(hours=1)
+
+        self.assertEqual(data_lifecycle.recheck_done_deletions(now), 1)
+
+        self.fake_store.delete_mesh_readings.assert_called_once_with(mesh["id"], now)
+        deletion.refresh_from_db()
+        self.assertEqual(deletion.status, "done")
+
+    def test_a_mesh_still_registered_is_deleted_again_only_up_to_the_original_cutoff(self):
+        _, mesh = self.sourced_mesh()
+        self.client.put(f"/meshes/{mesh['id']}", {"source_id": None}, format="json", **self.auth_headers(self.operator))
+        deletion = DataDeletion.objects.get()
+        data_lifecycle.purge_due_deletions(deletion.delete_after)
+        self.fake_store.delete_mesh_readings.reset_mock()
+        deletion.refresh_from_db()
+
+        data_lifecycle.recheck_done_deletions(deletion.completed_at + timedelta(hours=1))
+
+        self.fake_store.delete_mesh_readings.assert_called_once_with(mesh["id"], deletion.data_until)
+
+    def test_deletions_done_over_a_week_ago_are_left_alone(self):
+        deletion = self.done_deletion(self.create_mesh(self.operator))
+
+        later = deletion.completed_at + timedelta(days=data_lifecycle.RECHECK_DONE_DELETIONS_DAYS, minutes=1)
+        self.assertEqual(data_lifecycle.recheck_done_deletions(later), 0)
+
+        self.fake_store.delete_mesh_readings.assert_not_called()
+
+    def test_one_failed_recheck_does_not_stop_the_others(self):
+        first = self.done_deletion(self.create_mesh(self.operator))
+        second = self.done_deletion(self.create_mesh(self.operator))
+        self.fake_store.delete_mesh_readings.side_effect = [RuntimeError("influx down"), None]
+
+        rechecked = data_lifecycle.recheck_done_deletions(max(first.completed_at, second.completed_at))
+
+        self.assertEqual(rechecked, 1)
+        self.assertEqual(self.fake_store.delete_mesh_readings.call_count, 2)
+        self.assertEqual(set(DataDeletion.objects.values_list("status", flat=True)), {"done"})
+
+
 @override_settings(DATA_RETENTION_DAYS=365, TERMS_RENEWAL_NOTICE_DAYS=30, DATA_DELETION_GRACE_DAYS=30)
 class LapseTests(LifecycleTestCase):
     def setUp(self):
@@ -534,6 +586,7 @@ class LoopTests(SimpleTestCase):
         with (
             patch(f"{command}.run_pass", return_value={}) as run_pass,
             patch(f"{command}.purge_due_deletions", return_value=0) as purge,
+            patch(f"{command}.recheck_done_deletions", return_value=0) as recheck,
             patch(f"{command}.time.sleep", side_effect=sleep),
             self.assertRaises(_Stop),
         ):
@@ -541,12 +594,15 @@ class LoopTests(SimpleTestCase):
 
         run_pass.assert_called_once()
         self.assertEqual(purge.call_count, 2)
+        # Once when the worker starts, then not again within the day.
+        recheck.assert_called_once()
         self.assertTrue(all(seconds <= 60 for seconds in sleeps))
 
     def test_a_failed_pass_drops_the_broken_connection(self):
         command = "registry.management.commands.run_data_lifecycle"
         with (
             patch(f"{command}.run_pass", side_effect=RuntimeError("connection already closed")),
+            patch(f"{command}.recheck_done_deletions", return_value=0),
             patch(f"{command}.close_old_connections") as close,
             patch(f"{command}.time.sleep", side_effect=_Stop),
             self.assertRaises(_Stop),

@@ -35,6 +35,10 @@ class DataDeletions:
         If that fails, the deletion stays pending, with the error in
         `last_error`, and is tried again a minute later.
 
+        Readings still on their way to storage when the deletion runs can arrive
+        after it. Every done deletion is repeated once a day for a week, so these
+        are removed within a day.
+
         The archive is deleted by hour, so for a mesh moved off its source, the
         readings of the hour the move happened in go too, including any stored
         after it.
@@ -1260,6 +1264,10 @@ class AsyncDataDeletions:
         archive within about a minute; follow its `status` in the deletion list.
         If that fails, the deletion stays pending, with the error in
         `last_error`, and is tried again a minute later.
+
+        Readings still on their way to storage when the deletion runs can arrive
+        after it. Every done deletion is repeated once a day for a week, so these
+        are removed within a day.
 
         The archive is deleted by hour, so for a mesh moved off its source, the
         readings of the hour the move happened in go too, including any stored
