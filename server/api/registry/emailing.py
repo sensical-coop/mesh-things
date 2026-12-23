@@ -1,4 +1,7 @@
 import os
+from email.mime.image import MIMEImage
+from functools import cache
+from pathlib import Path
 from urllib.parse import urlencode
 
 import redis
@@ -17,6 +20,26 @@ log = structlog.get_logger()
 
 ALARM_EMAIL_COOLDOWN_MIN_SECONDS = 0
 ALARM_EMAIL_COOLDOWN_MAX_SECONDS = 30 * 24 * 3600  # 30 days
+
+LOGO_PATH = Path(__file__).parent / "email_assets" / "mesh-things-logo.png"
+LOGO_CID = "mesh-things-logo"
+
+
+@cache
+def _logo_png() -> bytes:
+    return LOGO_PATH.read_bytes()
+
+
+def attach_html(message: EmailMultiAlternatives, html: str) -> None:
+    """Add `html` as the message's HTML part, with the logo its header shows as `cid:mesh-things-logo`."""
+    message.attach_alternative(html, "text/html")
+    # Sent inline rather than linked: Gmail and Outlook do not show SVG, and many clients
+    # hold back remote images until the reader allows them.
+    message.mixed_subtype = "related"
+    logo = MIMEImage(_logo_png(), "png")
+    logo.add_header("Content-ID", f"<{LOGO_CID}>")
+    logo.add_header("Content-Disposition", "inline", filename="mesh-things-logo.png")
+    message.attach(logo)
 
 
 
@@ -94,7 +117,7 @@ def send_templated_email(
     except TemplateDoesNotExist:
         html = None
     if html:
-        message.attach_alternative(html, "text/html")
+        attach_html(message, html)
     try:
         message.send(fail_silently=False)
     except Exception as e:

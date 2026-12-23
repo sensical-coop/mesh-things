@@ -6,6 +6,7 @@ from django.core.mail import EmailMultiAlternatives
 from django.template.defaultfilters import filesizeformat
 from django.template.loader import render_to_string
 
+from registry.emailing import attach_html
 from registry.models import Owner
 
 from . import exports
@@ -61,7 +62,7 @@ def notify(job: dict) -> None:
             settings.DEFAULT_FROM_EMAIL,
             [owner.email],
         )
-        message.attach_alternative(render_to_string(f"readings/emails/{template}.html", context), "text/html")
+        attach_html(message, render_to_string(f"readings/emails/{template}.html", context))
         message.send()
     except Exception as e:
         log.warning("export_email_failed", job_id=job["id"], error=str(e))

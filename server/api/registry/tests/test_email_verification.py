@@ -38,6 +38,19 @@ class SignupVerificationTests(RegistryTestCase):
         self.assertIn(f'href="{link}"', html)
         self.assertIn("Hi Seán O'Brien,", message.body)
 
+    def test_the_html_email_carries_the_logo_inline_for_its_header(self):
+        self.client.post("/owners", {**SIGNUP_TERMS, "name": "Dana", "email": "verify-logo@example.com", "password": "Correct-Horse-Battery-42"}, format="json")
+
+        [message] = mail.outbox
+        [(html, _)] = message.alternatives
+        self.assertIn('src="cid:mesh-things-logo"', html)
+        sent = message.message()
+        self.assertEqual(sent.get_content_type(), "multipart/related")
+        [logo] = [part for part in sent.walk() if part.get_content_type() == "image/png"]
+        self.assertEqual(logo["Content-ID"], "<mesh-things-logo>")
+        self.assertTrue(logo["Content-Disposition"].startswith("inline"))
+        self.assertTrue(logo.get_payload(decode=True).startswith(b"\x89PNG"))
+
     def test_signup_email_send_failure_does_not_roll_back_account_creation(self):
         with patch("registry.views.send_verification_email", side_effect=RuntimeError("smtp down")):
             resp = self.client.post("/owners", {**SIGNUP_TERMS, "name": "Bob", "email": "verify-b@example.com", "password": "Correct-Horse-Battery-42"}, format="json")
