@@ -2,6 +2,7 @@
 from datetime import timedelta
 from unittest.mock import patch
 
+import redis
 from django.core import mail
 from django.core.cache import cache
 from django.test import override_settings
@@ -323,6 +324,18 @@ class HeardOverTheLimitTests(PlanTestCase):
         self.assertEqual(PlanLimitHit.objects.get().count, 2)
 
     @LIMITED
+    def test_an_offer_from_a_refused_create_also_holds_back_that_days_device_notice(self):
+        resp = self.client.post(
+            "/devices", {"node_id": 20, "mesh_id": self.mesh["id"], "is_gateway": False}, format="json",
+            **self.auth_headers(self.owner),
+        )
+        self.assertEqual(resp.status_code, 403)
+
+        self.hear(10)
+
+        self.assertEqual([m.subject for m in mail.outbox], ["You reached your device limit - Mesh Things"])
+
+    @LIMITED
     def test_a_node_registered_allowed_meanwhile_is_left_allowed(self):
         # Another writer took the last place between the lookup and the registration.
         Device.objects.create(mesh_id=self.mesh["id"], device_id=10, is_allowed=True)
@@ -386,6 +399,30 @@ class LimitHitTests(PlanTestCase):
 
         self.assertEqual(len(self.offers()), 1)
         self.assertIsNotNone(PlanLimitHit.objects.get().offer_sent_at)
+
+    @LIMITED
+    def test_an_offer_the_mail_server_took_stands_when_its_health_record_fails(self):
+        self.new_mesh(channel_id="A")
+        with patch.object(emailing.email_health, "record_sent", side_effect=redis.RedisError("redis down")):
+            self.assertEqual(self.new_mesh(channel_id="B").status_code, 403)
+
+        self.new_mesh(channel_id="C")
+
+        self.assertEqual(len(self.offers()), 1)
+        self.assertIsNotNone(PlanLimitHit.objects.get().offer_sent_at)
+
+    @LIMITED
+    def test_a_slower_hit_does_not_move_last_at_back(self):
+        self.new_mesh(channel_id="A")
+        self.new_mesh(channel_id="B")
+        latest = PlanLimitHit.objects.get().last_at
+        owner = self.owner_row()
+
+        with patch("registry.plans.timezone.now", return_value=latest - timedelta(minutes=5)):
+            plans.record_limit_hit(owner, "meshes")
+
+        hit = PlanLimitHit.objects.get()
+        self.assertEqual((hit.count, hit.last_at), (2, latest))
 
     @LIMITED
     def test_nothing_is_recorded_for_superusers(self):

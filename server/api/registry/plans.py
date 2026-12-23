@@ -17,6 +17,7 @@ import structlog
 from django.conf import settings
 from django.core.cache import cache
 from django.db.models import F, Q
+from django.db.models.functions import Greatest
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import APIException
@@ -144,7 +145,8 @@ def record_limit_hit(owner: Owner, kind: str, plan: Plan | None = None, granted:
             owner=owner, plan=plan, kind=kind, defaults={"first_at": now, "last_at": now}
         )
         if not created:
-            PlanLimitHit.objects.filter(pk=hit.pk).update(count=F("count") + 1, last_at=now)
+            # Greatest, so a slower hit saved after a newer one does not move last_at back.
+            PlanLimitHit.objects.filter(pk=hit.pk).update(count=F("count") + 1, last_at=Greatest(F("last_at"), now))
         # Claimed before sending, so two hits at once send one offer.
         if not PlanLimitHit.objects.filter(pk=hit.pk, offer_sent_at__isnull=True).update(offer_sent_at=now):
             return False
@@ -155,9 +157,18 @@ def record_limit_hit(owner: Owner, kind: str, plan: Plan | None = None, granted:
         limit = limits_for(owner, plan, granted)[kind]
         send_plan_limit_offer_email(owner, plan, kind, limit, LIMIT_NAMES[kind])
     except Exception as e:
-        PlanLimitHit.objects.filter(pk=hit.pk).update(offer_sent_at=None)
         log.warning("plan_limit_offer_failed", owner_id=str(owner.id), kind=kind, error=str(e))
+        try:
+            PlanLimitHit.objects.filter(pk=hit.pk).update(offer_sent_at=None)
+        except Exception as reset_error:
+            log.warning("plan_limit_offer_claim_not_reset", owner_id=str(owner.id), kind=kind, error=str(reset_error))
         return False
+    if kind == "active_devices":
+        # The offer tells of the limit too, so no device notice follows it that day.
+        try:
+            cache.set(DEVICE_NOTICE_KEY.format(owner_id=owner.id), "1", timeout=DEVICE_NOTICE_SECONDS)
+        except Exception as e:
+            log.warning("plan_device_notice_cooldown_not_set", owner_id=str(owner.id), error=str(e))
     return True
 
 
@@ -172,7 +183,6 @@ def note_device_limit(owner: Owner, mesh: Mesh, device_id: int) -> bool:
     from .emailing import send_plan_device_limit_email
 
     if record_limit_hit(owner, "active_devices"):
-        cache.set(DEVICE_NOTICE_KEY.format(owner_id=owner.id), "1", timeout=DEVICE_NOTICE_SECONDS)
         return True
     if not cache.add(DEVICE_NOTICE_KEY.format(owner_id=owner.id), "1", timeout=DEVICE_NOTICE_SECONDS):
         return False
