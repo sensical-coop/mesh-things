@@ -30,16 +30,26 @@ def _logo_png() -> bytes:
     return LOGO_PATH.read_bytes()
 
 
-def attach_html(message: EmailMultiAlternatives, html: str) -> None:
-    """Add `html` as the message's HTML part, with the logo its header shows as `cid:mesh-things-logo`."""
-    message.attach_alternative(html, "text/html")
-    # Sent inline rather than linked: Gmail and Outlook do not show SVG, and many clients
-    # hold back remote images until the reader allows them.
-    message.mixed_subtype = "related"
-    logo = MIMEImage(_logo_png(), "png")
-    logo.add_header("Content-ID", f"<{LOGO_CID}>")
-    logo.add_header("Content-Disposition", "inline", filename="mesh-things-logo.png")
-    message.attach(logo)
+class HtmlEmail(EmailMultiAlternatives):
+    """An email with a plain-text body and, once `attach_html` adds it, an HTML part showing the logo."""
+
+    def attach_html(self, html: str) -> None:
+        """Add `html` as the HTML alternative, with the logo its header shows as `cid:mesh-things-logo`."""
+        self.attach_alternative(html, "text/html")
+        # Sent inline rather than linked: Gmail and Outlook do not show SVG, and many clients
+        # hold back remote images until the reader allows them.
+        self.mixed_subtype = "related"
+        logo = MIMEImage(_logo_png(), "png")
+        logo.add_header("Content-ID", f"<{LOGO_CID}>")
+        logo.add_header("Content-Disposition", "inline", filename="mesh-things-logo.png")
+        self.attach(logo)
+
+    def message(self):
+        message = super().message()
+        # RFC 2387: a multipart/related names the type of its root part, here the text and HTML alternatives.
+        if message.get_content_type() == "multipart/related":
+            message.set_param("type", "multipart/alternative")
+        return message
 
 
 
@@ -105,7 +115,7 @@ def send_templated_email(
         if capped is not None:
             raise EmailPaused(capped, f"for {to_email}, who reached the hourly cap")
     context = {"subject": subject, **context}
-    message = EmailMultiAlternatives(
+    message = HtmlEmail(
         subject,
         render_to_string(f"registry/emails/{template_name}.txt", context),
         settings.DEFAULT_FROM_EMAIL,
@@ -117,7 +127,7 @@ def send_templated_email(
     except TemplateDoesNotExist:
         html = None
     if html:
-        attach_html(message, html)
+        message.attach_html(html)
     try:
         message.send(fail_silently=False)
     except Exception as e:

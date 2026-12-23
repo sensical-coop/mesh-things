@@ -45,7 +45,13 @@ class SignupVerificationTests(RegistryTestCase):
         [(html, _)] = message.alternatives
         self.assertIn('src="cid:mesh-things-logo"', html)
         sent = message.message()
+        # RFC 2387: the related part names its root, the plain-text and HTML alternatives.
         self.assertEqual(sent.get_content_type(), "multipart/related")
+        self.assertEqual(sent.get_param("type"), "multipart/alternative")
+        root, logo_part = sent.get_payload()
+        self.assertEqual(root.get_content_type(), "multipart/alternative")
+        self.assertEqual([p.get_content_type() for p in root.get_payload()], ["text/plain", "text/html"])
+        self.assertEqual(logo_part.get_content_type(), "image/png")
         [logo] = [part for part in sent.walk() if part.get_content_type() == "image/png"]
         self.assertEqual(logo["Content-ID"], "<mesh-things-logo>")
         self.assertTrue(logo["Content-Disposition"].startswith("inline"))

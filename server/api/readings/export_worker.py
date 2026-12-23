@@ -2,11 +2,10 @@
 import structlog
 from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
-from django.core.mail import EmailMultiAlternatives
 from django.template.defaultfilters import filesizeformat
 from django.template.loader import render_to_string
 
-from registry.emailing import attach_html
+from registry.emailing import HtmlEmail
 from registry.models import Owner
 
 from . import exports
@@ -56,13 +55,13 @@ def notify(job: dict) -> None:
     }
     template = "export_ready" if ready else "export_failed"
     try:
-        message = EmailMultiAlternatives(
+        message = HtmlEmail(
             subject,
             render_to_string(f"readings/emails/{template}.txt", context),
             settings.DEFAULT_FROM_EMAIL,
             [owner.email],
         )
-        attach_html(message, render_to_string(f"readings/emails/{template}.html", context))
+        message.attach_html(render_to_string(f"readings/emails/{template}.html", context))
         message.send()
     except Exception as e:
         log.warning("export_email_failed", job_id=job["id"], error=str(e))
