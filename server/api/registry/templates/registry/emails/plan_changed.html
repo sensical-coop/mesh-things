@@ -1,0 +1,10 @@
+{% extends "emails/base.html" %}
+{% block content %}
+{% if revoked %}{% include "emails/_chip.html" with label="Plan" tone="neutral" %}{% include "emails/_title.html" with title="Your account is back on the Free plan" %}{% else %}{% include "emails/_chip.html" with label="Plan" tone="accent" %}{% include "emails/_title.html" with title="You are now on the "|add:plan|add:" plan" %}{% endif %}
+<p style="margin:12px 0 0 0;font-size:15px;line-height:22px;color:#1b1c1f;">Hi {{ name }}, {% if revoked %}a member of the Mesh Things team has returned your account to the Free plan. Nothing you already have is removed, but new meshes, devices, sources and sinks beyond the Free limits are refused.{% else %}a member of the Mesh Things team has put your account on the {{ plan }} plan. Your new limits apply from now on.{% endif %}</p>
+{% include "emails/_details.html" %}
+{% if deletion_date %}<p style="margin:0 0 12px 0;font-size:15px;line-height:22px;color:#1b1c1f;">This plan keeps readings for {{ retention_days }} days, so the readings older than that are deleted from your meshes on {{ deletion_date }}, unless your account moves to a plan that keeps them before then. You can export them until that date.</p>{% endif %}
+{% if note %}<p style="margin:8px 0 0 0;font-size:13px;line-height:20px;color:#6d6d6d;">Note from the team</p>{% include "emails/_quote.html" with text=note %}{% endif %}
+{% include "emails/_button.html" with href=plan_link label="See your plan" %}
+{% endblock %}
+{% block footer %}You are receiving this because of your Mesh Things account.{% endblock %}

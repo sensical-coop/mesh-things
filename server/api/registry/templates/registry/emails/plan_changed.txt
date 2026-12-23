@@ -1,0 +1,19 @@
+{% autoescape off %}Hi {{ name }},
+
+{% if revoked %}A member of the Mesh Things team has returned your account to the Free plan.
+Nothing you already have is removed, but new meshes, devices, sources and sinks beyond
+the Free limits are refused.{% else %}A member of the Mesh Things team has put your account on the {{ plan }} plan.
+Your new limits apply from now on.{% endif %}
+
+{% for row in details %}{{ row.label }}: {{ row.value }}
+{% endfor %}{% if deletion_date %}
+This plan keeps readings for {{ retention_days }} days, so the readings older than that
+are deleted from your meshes on {{ deletion_date }}, unless your account moves to a plan
+that keeps them before then. You can export them until that date.
+{% endif %}{% if note %}
+Note from the team:
+
+{{ note }}
+{% endif %}
+Your plan: {{ plan_link }}
+{% endautoescape %}

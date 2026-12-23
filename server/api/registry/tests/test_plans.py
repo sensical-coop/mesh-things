@@ -126,6 +126,46 @@ class PlanGrantTests(PlanTestCase):
     def grant(self, body, by=None):
         return self.client.put(f"/owners/{self.owner['id']}/plan", body, format="json", **self.auth_headers(by or self.admin))
 
+    def revoke(self):
+        return self.client.delete(f"/owners/{self.owner['id']}/plan", **self.auth_headers(self.admin))
+
+    def test_a_grant_emails_the_owner_the_plan_its_limits_and_the_note(self):
+        self.grant({"plan": "custom", "max_active_devices": 1700, "note": "Community partner"})
+
+        [email] = mail.outbox
+        self.assertEqual(email.to, ["plan-owner@example.com"])
+        self.assertEqual(email.subject, "You are now on the Custom plan - Mesh Things")
+        self.assertIn("Active devices: 1700", email.body)
+        self.assertIn("Meshes: Unlimited", email.body)
+        self.assertIn("Community partner", email.body)
+        self.assertIn("/plan", email.body)
+
+    @LIMITED
+    def test_a_revocation_emails_the_free_limits_and_when_older_readings_go(self):
+        self.new_mesh(channel_id="A")
+        self.grant({"plan": "medium"})
+        mail.outbox.clear()
+
+        self.revoke()
+
+        [email] = mail.outbox
+        deletion = DataDeletion.objects.get()
+        self.assertEqual(email.subject, "Your account is back on the Free plan - Mesh Things")
+        self.assertIn("Meshes: 1", email.body)
+        self.assertIn("Readings kept: 180 days", email.body)
+        self.assertIn(f"deleted from your meshes on {deletion.delete_after.date().isoformat()}", email.body)
+
+    def test_revoking_an_account_already_on_free_sends_nothing(self):
+        self.assertEqual(self.revoke().status_code, 204)
+
+        self.assertEqual(mail.outbox, [])
+
+    def test_a_grant_stands_when_its_email_fails(self):
+        with patch("registry.views.send_plan_changed_email", side_effect=RuntimeError("smtp down")):
+            self.assertEqual(self.grant({"plan": "medium"}).status_code, 200)
+
+        self.assertEqual(AccountPlan.objects.get(owner_id=self.owner["id"]).plan_id, "medium")
+
     @LIMITED
     def test_a_granted_plan_raises_the_limits(self):
         self.assertEqual(self.grant({"plan": "medium", "note": "Community network"}).status_code, 200)

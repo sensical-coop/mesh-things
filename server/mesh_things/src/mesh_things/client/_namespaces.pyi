@@ -646,7 +646,9 @@ class Owners:
         stays, and only new meshes, devices, sources and sinks are refused. While
         plans are enforced, readings older than Free keeps are scheduled for
         deletion after the grace period, as any deletion is, and the deletion is
-        cancelled if the account is granted a plan that keeps them first.
+        cancelled if the account is granted a plan that keeps them first. The
+        owner is emailed the Free limits and the date of that deletion; an
+        account already on Free is left as it is and not emailed.
         """
 
     def plan_get(self, owner_id: str) -> Any:
@@ -655,8 +657,9 @@ class Owners:
     def plan_update(self, owner_id: str, *, body: dict[str, Any]) -> Any:
         """Put an owner on a plan, with limits of their own where agreed. Superusers only.
 
-        Replaces any earlier grant, including its limits. The owner is not
-        emailed. Nothing the account already holds is removed if the new limits
+        Replaces any earlier grant, including its limits. The owner is emailed
+        the plan, its limits and the note, and the date of any deletion the move
+        schedules. Nothing the account already holds is removed if the new limits
         are lower; only new meshes, devices, sources and sinks are refused. A
         plan that keeps readings for less time schedules the older ones for
         deletion after the grace period, while plans are enforced; one that
@@ -1988,7 +1991,9 @@ class AsyncOwners:
         stays, and only new meshes, devices, sources and sinks are refused. While
         plans are enforced, readings older than Free keeps are scheduled for
         deletion after the grace period, as any deletion is, and the deletion is
-        cancelled if the account is granted a plan that keeps them first.
+        cancelled if the account is granted a plan that keeps them first. The
+        owner is emailed the Free limits and the date of that deletion; an
+        account already on Free is left as it is and not emailed.
         """
 
     async def plan_get(self, owner_id: str) -> Any:
@@ -1997,8 +2002,9 @@ class AsyncOwners:
     async def plan_update(self, owner_id: str, *, body: dict[str, Any]) -> Any:
         """Put an owner on a plan, with limits of their own where agreed. Superusers only.
 
-        Replaces any earlier grant, including its limits. The owner is not
-        emailed. Nothing the account already holds is removed if the new limits
+        Replaces any earlier grant, including its limits. The owner is emailed
+        the plan, its limits and the note, and the date of any deletion the move
+        schedules. Nothing the account already holds is removed if the new limits
         are lower; only new meshes, devices, sources and sinks are refused. A
         plan that keeps readings for less time schedules the older ones for
         deletion after the grace period, while plans are enforced; one that

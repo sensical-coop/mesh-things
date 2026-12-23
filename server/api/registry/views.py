@@ -25,6 +25,7 @@ from .auth import generate_api_key, hash_api_key
 from .emailing import (
     send_operator_request_decided_email,
     send_operator_request_email,
+    send_plan_changed_email,
     send_plan_request_decided_email,
     send_plan_request_email,
     send_password_reset_email,
@@ -32,6 +33,7 @@ from .emailing import (
 )
 from .data_lifecycle import (
     cancel_mesh_deletions,
+    pending_plan_deletion,
     record_acceptance,
     reschedule_plan_retention,
     reschedule_plan_retention_for,
@@ -715,8 +717,9 @@ class OwnerPlanGrantView(APIView):
     def put(self, request, owner_id):
         """Put an owner on a plan, with limits of their own where agreed. Superusers only.
 
-        Replaces any earlier grant, including its limits. The owner is not
-        emailed. Nothing the account already holds is removed if the new limits
+        Replaces any earlier grant, including its limits. The owner is emailed
+        the plan, its limits and the note, and the date of any deletion the move
+        schedules. Nothing the account already holds is removed if the new limits
         are lower; only new meshes, devices, sources and sinks are refused. A
         plan that keeps readings for less time schedules the older ones for
         deletion after the grace period, while plans are enforced; one that
@@ -758,6 +761,7 @@ class OwnerPlanGrantView(APIView):
             )
             reschedule_plan_retention(owner, old_retention, plan.retention_days)
         log.info("Plan granted", owner_id=str(owner.id), plan=data["plan"].code, by=str(request.user.id))
+        _email_plan_change(owner, revoked=False, note=data["note"])
         return Response(OwnerPlanSerializer(_owner_plan(owner)).data)
 
     @extend_schema(responses={204: None})
@@ -768,16 +772,33 @@ class OwnerPlanGrantView(APIView):
         stays, and only new meshes, devices, sources and sinks are refused. While
         plans are enforced, readings older than Free keeps are scheduled for
         deletion after the grace period, as any deletion is, and the deletion is
-        cancelled if the account is granted a plan that keeps them first.
+        cancelled if the account is granted a plan that keeps them first. The
+        owner is emailed the Free limits and the date of that deletion; an
+        account already on Free is left as it is and not emailed.
         """
         owner = self._owner(request, owner_id)
         with transaction.atomic():
             Owner.objects.select_for_update().filter(pk=owner.pk).first()
             old_retention = plans.plan_of(owner)[0].retention_days
-            AccountPlan.objects.filter(owner=owner).delete()
+            revoked, _ = AccountPlan.objects.filter(owner=owner).delete()
             reschedule_plan_retention(owner, old_retention, plans.plan_of(owner)[0].retention_days)
         log.info("Plan revoked", owner_id=str(owner.id), by=str(request.user.id))
+        # An account that was already on Free has nothing to be told.
+        if revoked:
+            _email_plan_change(owner, revoked=True, note="")
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _email_plan_change(owner, revoked: bool, note: str) -> None:
+    """Email the owner their plan as it now stands, after a superuser granted or revoked it."""
+    plan, granted = plans.plan_of(owner)
+    try:
+        send_plan_changed_email(
+            owner, plan, plans.limits_for(owner, plan, granted), note, revoked, pending_plan_deletion(owner)
+        )
+    except Exception as e:
+        # The change stands; the owner sees it on their plan page.
+        log.warning("plan_changed_email_failed", owner_id=str(owner.id), error=str(e))
 
 
 class OwnerPlanRequestView(APIView):

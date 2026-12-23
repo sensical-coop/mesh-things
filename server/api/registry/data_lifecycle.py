@@ -528,6 +528,18 @@ def reschedule_plan_retention(owner: Owner, old_days: int | None, new_days: int 
     return len(mesh_ids)
 
 
+def pending_plan_deletion(owner: Owner) -> DataDeletion | None:
+    """The first pending deletion a move to a plan that keeps less scheduled for the owner's meshes."""
+    mesh_ids = Mesh.objects.filter(owner=owner).values("id")
+    return (
+        DataDeletion.objects.filter(
+            mesh_id__in=mesh_ids, reason=DataDeletionReason.PLAN_RETENTION, status=DataDeletionStatus.PENDING
+        )
+        .order_by("delete_after")
+        .first()
+    )
+
+
 def reschedule_plan_retention_for(plan: Plan, old_days: int | None) -> int:
     """`reschedule_plan_retention` for every account on `plan`, after its `retention_days` changed."""
     return sum(reschedule_plan_retention(owner, old_days, plan.retention_days) for owner in plans.owners_on(plan))

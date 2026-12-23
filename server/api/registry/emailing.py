@@ -195,6 +195,40 @@ def send_plan_request_decided_email(plan_request) -> None:
     )
 
 
+def send_plan_changed_email(owner, plan, limits: dict, note: str, revoked: bool, deletion=None) -> None:
+    """Tell an owner a superuser put their account on `plan`, or returned it to Free when `revoked`.
+
+    Args:
+        limits: The account's limits on the plan, None for unlimited.
+        deletion: The pending deletion of the readings the plan no longer keeps, if the move
+            scheduled one.
+    """
+    names = {"meshes": "Meshes", "active_devices": "Active devices", "sources": "Sources", "sinks": "Sinks"}
+    details = [{"label": label, "value": "Unlimited" if limits[kind] is None else limits[kind]} for kind, label in names.items()]
+    details.append({
+        "label": "Readings kept",
+        "value": f"{plan.retention_days} days" if plan.retention_days else "For as long as your terms are valid",
+    })
+    send_templated_email(
+        to_email=owner.email,
+        subject=(
+            "Your account is back on the Free plan - Mesh Things" if revoked
+            else f"You are now on the {plan.name} plan - Mesh Things"
+        ),
+        template_name="plan_changed",
+        context={
+            "name": owner.name,
+            "plan": plan.name,
+            "revoked": revoked,
+            "details": details,
+            "note": note,
+            "retention_days": plan.retention_days,
+            "deletion_date": deletion.delete_after.date().isoformat() if deletion else None,
+            "plan_link": console_url("plan"),
+        },
+    )
+
+
 def send_plan_device_limit_email(owner, mesh, device_id: int, limit: int) -> None:
     """Tell an owner a node was registered rejected because their plan has no room for it."""
     send_templated_email(
