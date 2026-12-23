@@ -7,17 +7,23 @@ superuser does for another account. Off, nothing is limited.
 
 An active device is an allowed one heard, or registered, within `ACTIVE_DEVICE_DAYS`, so a
 node that stops transmitting frees its place without anyone deleting it.
+
+Each time an account is held to a limit, a `PlanLimitHit` records it, and the first time on
+a plan the owner is emailed an offer of a higher one.
 """
 from datetime import timedelta
 
+import structlog
 from django.conf import settings
 from django.core.cache import cache
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import APIException
 
-from .models import AccountPlan, Device, Mesh, Owner, Plan, Sink, Source
+from .models import AccountPlan, Device, Mesh, Owner, Plan, PlanLimitHit, Sink, Source
+
+log = structlog.get_logger()
 
 FREE = "free"
 LIMITS = ("meshes", "active_devices", "sources", "sinks")
@@ -113,18 +119,61 @@ def check(owner: Owner, kind: str, actor: Owner | None = None, adding: int = 1) 
     if actor is not None and actor.is_superuser:
         return
     if not has_room(owner, kind, adding):
-        plan, _ = plan_of(owner)
-        raise PlanLimitReached(kind, limits_for(owner)[kind], plan)
+        plan, granted = plan_of(owner)
+        record_limit_hit(owner, kind, plan, granted)
+        raise PlanLimitReached(kind, limits_for(owner, plan, granted)[kind], plan)
+
+
+def record_limit_hit(owner: Owner, kind: str, plan: Plan | None = None, granted: AccountPlan | None = None) -> bool:
+    """Record that the owner was held to the `kind` limit of their plan, and offer a higher plan the first time.
+
+    The offer goes out once per owner, plan and limit. Neither a failed record nor a failed
+    email is raised, so the caller goes on refusing as it would have; a failed offer is tried
+    again on the next hit.
+
+    Returns:
+        Whether the offer email was sent now.
+    """
+    from .emailing import send_plan_limit_offer_email
+
+    try:
+        if plan is None:
+            plan, granted = plan_of(owner)
+        now = timezone.now()
+        hit, created = PlanLimitHit.objects.get_or_create(
+            owner=owner, plan=plan, kind=kind, defaults={"first_at": now, "last_at": now}
+        )
+        if not created:
+            PlanLimitHit.objects.filter(pk=hit.pk).update(count=F("count") + 1, last_at=now)
+        # Claimed before sending, so two hits at once send one offer.
+        if not PlanLimitHit.objects.filter(pk=hit.pk, offer_sent_at__isnull=True).update(offer_sent_at=now):
+            return False
+    except Exception as e:
+        log.warning("plan_limit_hit_not_recorded", owner_id=str(owner.id), kind=kind, error=str(e))
+        return False
+    try:
+        limit = limits_for(owner, plan, granted)[kind]
+        send_plan_limit_offer_email(owner, plan, kind, limit, LIMIT_NAMES[kind])
+    except Exception as e:
+        PlanLimitHit.objects.filter(pk=hit.pk).update(offer_sent_at=None)
+        log.warning("plan_limit_offer_failed", owner_id=str(owner.id), kind=kind, error=str(e))
+        return False
+    return True
 
 
 def note_device_limit(owner: Owner, mesh: Mesh, device_id: int) -> bool:
-    """Email the owner that a node was registered rejected for lack of room, at most once a day.
+    """Record a node registered rejected for lack of room, and email the owner about it at most once a day.
+
+    The first time, the offer of a higher plan is that email.
 
     Returns:
-        Whether the email was sent.
+        Whether an email was sent.
     """
     from .emailing import send_plan_device_limit_email
 
+    if record_limit_hit(owner, "active_devices"):
+        cache.set(DEVICE_NOTICE_KEY.format(owner_id=owner.id), "1", timeout=DEVICE_NOTICE_SECONDS)
+        return True
     if not cache.add(DEVICE_NOTICE_KEY.format(owner_id=owner.id), "1", timeout=DEVICE_NOTICE_SECONDS):
         return False
     try:

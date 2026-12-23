@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """See the plans, your own plan and usage, and ask for a higher plan.
 
-With a superuser's key, also list and decide plan requests, and grant or revoke an
-owner's plan, with limits of their own where agreed. Prices are agreed and billed with
+With a superuser's key, also list and decide plan requests, grant or revoke an owner's
+plan, with limits of their own where agreed, and list the accounts held to a limit. Prices are agreed and billed with
 the cooperative directly; the API only records the plan.
 """
 import argparse
@@ -22,6 +22,8 @@ def show_plan(plan: dict) -> None:
     for kind in ("meshes", "active_devices", "sources", "sinks"):
         limit = "unlimited" if limits[kind] is None else limits[kind]
         print(f"  {kind.replace('_', ' '):15} {usage[kind]} of {limit}")
+    for hit in plan["limit_hits"]:
+        print(f"Reached the {hit['kind'].replace('_', ' ')} limit {hit['count']} time(s), last on {hit['last_at']}")
 
 
 def main():
@@ -31,6 +33,7 @@ def main():
     parser.add_argument("--request", metavar="PLAN", help="ask for this plan (with --reason)")
     parser.add_argument("--reason", help="what the plan is for, shown to superusers")
     parser.add_argument("--requests", action="store_true", help="superusers: list pending plan requests")
+    parser.add_argument("--limit-hits", action="store_true", help="superusers: list accounts held to their plan's limits")
     parser.add_argument("--approve", metavar="REQUEST_ID", help="superusers: approve a request")
     parser.add_argument("--reject", metavar="REQUEST_ID", help="superusers: reject a request")
     parser.add_argument("--note", default="", help="note for a decision or a grant, shown to the owner")
@@ -57,6 +60,10 @@ def main():
     elif args.requests:
         for req in api.plan_requests.list():
             print(f"{req['id']}  {req['owner_email']} wants {req['plan']}: {req['reason']}")
+    elif args.limit_hits:
+        for hit in api.plan_limit_hits.list():
+            offered = "offered" if hit["offer_sent_at"] else "not offered yet"
+            print(f"{hit['owner_email']} on {hit['plan']}: {hit['kind']} x{hit['count']}, last {hit['last_at']} ({offered})")
     elif args.approve or args.reject:
         decided = api.plan_requests.update(
             args.approve or args.reject, body={"decision": "approve" if args.approve else "reject", "note": args.note}

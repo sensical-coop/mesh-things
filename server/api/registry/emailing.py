@@ -208,6 +208,33 @@ def send_plan_device_limit_email(owner, mesh, device_id: int, limit: int) -> Non
     )
 
 
+PLAN_LIMIT_OFFERS = {
+    "meshes": ("You reached your mesh limit", "A new mesh could not be created on your account."),
+    "active_devices": ("You reached your device limit", "A new device could not be added to your account."),
+    "sources": ("You reached your source limit", "A new source could not be created on your account."),
+    "sinks": ("You reached your sink limit", "A new sink could not be created on your account."),
+}
+
+
+def send_plan_limit_offer_email(owner, plan, kind: str, limit: int, limit_name: str) -> None:
+    """Offer an owner a higher plan, the first time they reach a limit of their plan."""
+    title, what_happened = PLAN_LIMIT_OFFERS[kind]
+    send_templated_email(
+        to_email=owner.email,
+        subject=f"{title} - Mesh Things",
+        template_name="plan_limit_offer",
+        context={
+            "name": owner.name,
+            "title": title,
+            "what_happened": what_happened,
+            "plan": plan.name,
+            "limit": limit,
+            "limit_name": limit_name,
+            "request_link": console_url("plan", "request"),
+        },
+    )
+
+
 def send_operator_request_decided_email(operator_request) -> None:
     owner = operator_request.owner
     send_templated_email(

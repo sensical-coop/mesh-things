@@ -3,12 +3,13 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from django.core import mail
+from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
 
 from registry import emailing, plans
 from registry.management.commands.consume_device_sightings import Command as Sightings
-from registry.models import AccountPlan, Device, Plan, PlanRequest
+from registry.models import AccountPlan, Device, Plan, PlanLimitHit, PlanRequest
 
 from .helpers import RegistryTestCase
 
@@ -299,8 +300,9 @@ class HeardOverTheLimitTests(PlanTestCase):
 
         self.assertFalse(device.is_allowed)
         self.fake_publisher.publish_node_reject.assert_called_once()
+        # The first time, the offer of a higher plan is the email.
         self.assertEqual([m.to for m in mail.outbox], [["plan-owner@example.com"]])
-        self.assertIn("not added", mail.outbox[0].subject)
+        self.assertIn("device limit", mail.outbox[0].subject)
 
     @LIMITED
     def test_the_owner_is_emailed_once_a_day(self):
@@ -308,6 +310,17 @@ class HeardOverTheLimitTests(PlanTestCase):
         self.hear(11)
 
         self.assertEqual(len(mail.outbox), 1)
+
+    @LIMITED
+    def test_after_the_offer_a_later_day_brings_the_device_notice(self):
+        self.hear(10)
+        cache.delete(plans.DEVICE_NOTICE_KEY.format(owner_id=self.owner["id"]))
+
+        self.hear(11)
+
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertIn("not added", mail.outbox[1].subject)
+        self.assertEqual(PlanLimitHit.objects.get().count, 2)
 
     @LIMITED
     def test_a_node_registered_allowed_meanwhile_is_left_allowed(self):
@@ -322,3 +335,99 @@ class HeardOverTheLimitTests(PlanTestCase):
     def test_without_limits_every_node_is_allowed(self):
         self.assertTrue(self.hear(10).is_allowed)
         self.fake_publisher.publish_node_reject.assert_not_called()
+
+
+class LimitHitTests(PlanTestCase):
+    """Each limit an account is held to is recorded, and the first time brings an offer of a higher plan."""
+
+    def offers(self):
+        return [m for m in mail.outbox if m.subject.startswith("You reached your")]
+
+    def grant(self, owner, code):
+        self.client.put(f"/owners/{owner['id']}/plan", {"plan": code}, format="json", **self.auth_headers(self.admin))
+
+    @LIMITED
+    def test_a_refused_create_is_recorded_and_offers_a_higher_plan_once(self):
+        self.new_mesh(channel_id="A")
+
+        self.assertEqual(self.new_mesh(channel_id="B").status_code, 403)
+        self.assertEqual(self.new_mesh(channel_id="C").status_code, 403)
+
+        hit = PlanLimitHit.objects.get()
+        self.assertEqual((hit.kind, hit.plan_id, hit.count), ("meshes", "free", 2))
+        self.assertIsNotNone(hit.offer_sent_at)
+        [offer] = self.offers()
+        self.assertEqual(offer.to, ["plan-owner@example.com"])
+        self.assertEqual(offer.subject, "You reached your mesh limit - Mesh Things")
+        self.assertIn("allows 1 meshes", offer.body)
+        self.assertIn("/plan/request", offer.body)
+
+    @LIMITED
+    def test_the_same_limit_on_a_new_plan_brings_a_new_offer(self):
+        self.new_mesh(channel_id="A")
+        self.new_mesh(channel_id="B")
+        self.grant(self.owner, "medium")
+        self.new_mesh(channel_id="C")
+        self.new_mesh(channel_id="D")
+
+        self.assertEqual(self.new_mesh(channel_id="E").status_code, 403)
+
+        self.assertEqual(sorted(PlanLimitHit.objects.values_list("plan_id", flat=True)), ["free", "medium"])
+        self.assertEqual(len(self.offers()), 2)
+
+    @LIMITED
+    def test_a_failed_offer_is_sent_on_the_next_hit(self):
+        self.new_mesh(channel_id="A")
+        with patch.object(emailing, "send_plan_limit_offer_email", side_effect=RuntimeError("smtp down")):
+            self.assertEqual(self.new_mesh(channel_id="B").status_code, 403)
+        self.assertIsNone(PlanLimitHit.objects.get().offer_sent_at)
+
+        self.new_mesh(channel_id="C")
+
+        self.assertEqual(len(self.offers()), 1)
+        self.assertIsNotNone(PlanLimitHit.objects.get().offer_sent_at)
+
+    @LIMITED
+    def test_nothing_is_recorded_for_superusers(self):
+        self.new_mesh(owner=self.admin, channel_id="A")
+        self.new_mesh(owner=self.admin, channel_id="B")
+
+        self.assertFalse(PlanLimitHit.objects.exists())
+
+    def test_nothing_is_recorded_while_limits_are_off(self):
+        self.new_mesh(channel_id="A")
+        self.new_mesh(channel_id="B")
+
+        self.assertFalse(PlanLimitHit.objects.exists())
+
+    @LIMITED
+    def test_the_owners_plan_lists_the_limits_of_the_current_plan_reached(self):
+        self.new_mesh(channel_id="A")
+        self.new_mesh(channel_id="B")
+
+        body = self.client.get("/owners/me/plan", **self.auth_headers(self.owner)).json()
+        [hit] = body["limit_hits"]
+        self.assertEqual((hit["kind"], hit["count"]), ("meshes", 1))
+        self.assertIsNotNone(hit["offer_sent_at"])
+
+        self.grant(self.owner, "medium")
+        body = self.client.get("/owners/me/plan", **self.auth_headers(self.owner)).json()
+        self.assertEqual(body["limit_hits"], [])
+
+    @LIMITED
+    def test_superusers_list_the_accounts_at_their_current_plans_limits(self):
+        other = self.create_owner(name="Other", email="plan-other@example.com")
+        for owner in (self.owner, other):
+            self.new_mesh(owner=owner, channel_id="A")
+            self.new_mesh(owner=owner, channel_id="B")
+        self.grant(other, "medium")
+
+        current = self.client.get("/plan-limit-hits", **self.auth_headers(self.admin)).json()
+        every = self.client.get("/plan-limit-hits?current=false", **self.auth_headers(self.admin)).json()
+
+        self.assertEqual(
+            [(h["owner_email"], h["plan"], h["kind"]) for h in current], [("plan-owner@example.com", "free", "meshes")]
+        )
+        self.assertEqual(len(every), 2)
+        self.assertEqual(self.client.get("/plan-limit-hits?kind=devices", **self.auth_headers(self.admin)).status_code, 400)
+        self.assertEqual(self.client.get("/plan-limit-hits", **self.auth_headers(self.owner)).status_code, 403)

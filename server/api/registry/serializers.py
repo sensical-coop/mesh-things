@@ -38,6 +38,8 @@ from .models import (
     Mesh,
     OperatorRequest,
     Plan,
+    PlanLimitHit,
+    PlanLimitKind,
     PlanRequest,
     Owner,
     OwnerRole,
@@ -314,6 +316,32 @@ class PlanUsageSerializer(serializers.Serializer):
     sinks = serializers.IntegerField()
 
 
+class PlanLimitHitSerializer(serializers.ModelSerializer):
+    """A limit of the plan the account was held to."""
+
+    kind = serializers.ChoiceField(choices=PlanLimitKind.choices, help_text="The limit reached.")
+    count = serializers.IntegerField(help_text="How many times something was refused, or a device rejected, for it.")
+    offer_sent_at = serializers.DateTimeField(
+        allow_null=True, help_text="When the owner was emailed an offer of a higher plan for it. Sent once."
+    )
+
+    class Meta:
+        model = PlanLimitHit
+        fields = ["kind", "first_at", "last_at", "count", "offer_sent_at"]
+
+
+class PlanLimitHitListSerializer(PlanLimitHitSerializer):
+    """A limit an account was held to, with the account and its plan at the time."""
+
+    plan = serializers.SlugRelatedField(slug_field="code", read_only=True)
+    owner_id = serializers.UUIDField()
+    owner_name = serializers.CharField(source="owner.name")
+    owner_email = serializers.EmailField(source="owner.email")
+
+    class Meta(PlanLimitHitSerializer.Meta):
+        fields = ["owner_id", "owner_name", "owner_email", "plan", *PlanLimitHitSerializer.Meta.fields]
+
+
 class OwnerPlanSerializer(serializers.Serializer):
     """An account's plan, its effective limits and what it uses."""
 
@@ -327,6 +355,9 @@ class OwnerPlanSerializer(serializers.Serializer):
     granted = serializers.BooleanField(help_text="Whether a superuser granted the plan. Without a grant it is Free.")
     granted_at = serializers.DateTimeField(allow_null=True)
     note = serializers.CharField(allow_blank=True, help_text="The superuser's note on the grant.")
+    limit_hits = PlanLimitHitSerializer(
+        many=True, help_text="The limits of the current plan the account was held to, most recent first."
+    )
 
 
 class PlanGrantSerializer(serializers.Serializer):

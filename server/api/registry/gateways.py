@@ -79,6 +79,7 @@ def discover_gateway(event: dict) -> Device | None:
     device = rows.first()
     if device is None and not plans.has_room(mesh.owner, "active_devices"):
         log.info("Gateway not discovered, plan limit reached", mesh_id=str(mesh.id), gateway_id=event["gateway_id"])
+        plans.record_limit_hit(mesh.owner, "active_devices")
         return None
     if device is None:
         device = Device(mesh=mesh, device_id=gateway_num, is_gateway=True, discovered_at=timezone.now())

@@ -1,0 +1,11 @@
+{% extends "emails/base.html" %}
+{% block content %}
+{% include "emails/_chip.html" with label="Plan limit" tone="neutral" %}
+{% include "emails/_title.html" with title=title %}
+<p style="margin:12px 0 0 0;font-size:15px;line-height:22px;color:#1b1c1f;">Hi {{ name }},</p>
+<p style="margin:12px 0 0 0;font-size:15px;line-height:22px;color:#1b1c1f;">{{ what_happened }} Your {{ plan }} plan allows {{ limit }} {{ limit_name }}, and they are all in use.</p>
+<p style="margin:12px 0 0 0;font-size:15px;line-height:22px;color:#1b1c1f;">If you need more, you can ask for a higher plan. A member of the Mesh Things team reviews each request and gets back to you by email.</p>
+{% include "emails/_button.html" with href=request_link label="Ask for a higher plan" %}
+<p style="margin:16px 0 0 0;font-size:13px;line-height:20px;color:#6d6d6d;">You will not get this email again for this limit on your current plan.</p>
+{% endblock %}
+{% block footer %}You are receiving this because of your Mesh Things account.{% endblock %}

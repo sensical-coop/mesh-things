@@ -258,6 +258,34 @@ class PlanRequest(models.Model):
         ]
 
 
+class PlanLimitKind(models.TextChoices):
+    MESHES = "meshes", "Meshes"
+    ACTIVE_DEVICES = "active_devices", "Active devices"
+    SOURCES = "sources", "Sources"
+    SINKS = "sinks", "Sinks"
+
+
+class PlanLimitHit(models.Model):
+    """An owner held to a limit of their plan: refused a create, or a device heard with no room for it."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(Owner, on_delete=models.CASCADE, related_name="plan_limit_hits")
+    plan = models.ForeignKey(Plan, on_delete=models.CASCADE, related_name="limit_hits")
+    kind = models.CharField(max_length=16, choices=PlanLimitKind.choices)
+    first_at = models.DateTimeField()
+    last_at = models.DateTimeField()
+    count = models.PositiveIntegerField(default=1)
+    # The one email offering a higher plan, sent on the first hit of this limit on this plan.
+    offer_sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "plan_limit_hits"
+        ordering = ["-last_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "plan", "kind"], name="uq_plan_limit_hit_per_owner_plan_kind")
+        ]
+
+
 class OperatorRequest(models.Model):
     """An owner's request for the operator role, decided by a superuser."""
 

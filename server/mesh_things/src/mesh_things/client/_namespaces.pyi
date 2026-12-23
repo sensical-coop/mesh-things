@@ -566,7 +566,9 @@ class Owners:
 
         An account without a plan granted by a superuser is on Free. When
         `limits_enabled` is false the instance limits nobody, and superusers are
-        never limited.
+        never limited. `limit_hits` lists the limits of the current plan the
+        account reached: the first time for each, its owner is emailed an offer
+        of a higher plan.
         """
 
     def me_plan_request_create(self, *, body: dict[str, Any]) -> Any:
@@ -697,6 +699,22 @@ class Owners:
 
     def verify_email_get(self, *, token: str) -> Any:
         """Confirm an owner's email address using the token from the verification link."""
+
+class PlanLimitHits:
+    def list(self, *, current: str | None = None, kind: str | None = None, plan: str | None = None) -> Any:
+        """List the accounts held to a limit of their plan, most recent first. Superusers only.
+
+        An account is listed once per plan and limit, with how often and when it
+        was refused something, or had a heard device rejected, for lack of room,
+        and when it was emailed an offer of a higher plan. The list stays empty
+        while the instance does not limit accounts.
+
+        Args:
+            plan: Code of a plan. Defaults to every plan.
+            kind: `meshes`, `active_devices`, `sources` or `sinks`. Defaults to every limit.
+            current: `true`, the default, lists only limits of the plan each account is
+                on now; `false` also lists those of plans it has since left.
+        """
 
 class PlanRequests:
     def get(self, request_id: str) -> Any:
@@ -1880,7 +1898,9 @@ class AsyncOwners:
 
         An account without a plan granted by a superuser is on Free. When
         `limits_enabled` is false the instance limits nobody, and superusers are
-        never limited.
+        never limited. `limit_hits` lists the limits of the current plan the
+        account reached: the first time for each, its owner is emailed an offer
+        of a higher plan.
         """
 
     async def me_plan_request_create(self, *, body: dict[str, Any]) -> Any:
@@ -2011,6 +2031,22 @@ class AsyncOwners:
 
     async def verify_email_get(self, *, token: str) -> Any:
         """Confirm an owner's email address using the token from the verification link."""
+
+class AsyncPlanLimitHits:
+    async def list(self, *, current: str | None = None, kind: str | None = None, plan: str | None = None) -> Any:
+        """List the accounts held to a limit of their plan, most recent first. Superusers only.
+
+        An account is listed once per plan and limit, with how often and when it
+        was refused something, or had a heard device rejected, for lack of room,
+        and when it was emailed an offer of a higher plan. The list stays empty
+        while the instance does not limit accounts.
+
+        Args:
+            plan: Code of a plan. Defaults to every plan.
+            kind: `meshes`, `active_devices`, `sources` or `sinks`. Defaults to every limit.
+            current: `true`, the default, lists only limits of the plan each account is
+                on now; `false` also lists those of plans it has since left.
+        """
 
 class AsyncPlanRequests:
     async def get(self, request_id: str) -> Any:
@@ -2641,6 +2677,7 @@ class SyncNamespaces:
     metrics: Metrics
     operator_requests: OperatorRequests
     owners: Owners
+    plan_limit_hits: PlanLimitHits
     plan_requests: PlanRequests
     plans: Plans
     postprocessing_backfills: PostprocessingBackfills
@@ -2664,6 +2701,7 @@ class AsyncNamespaces:
     metrics: AsyncMetrics
     operator_requests: AsyncOperatorRequests
     owners: AsyncOwners
+    plan_limit_hits: AsyncPlanLimitHits
     plan_requests: AsyncPlanRequests
     plans: AsyncPlans
     postprocessing_backfills: AsyncPostprocessingBackfills

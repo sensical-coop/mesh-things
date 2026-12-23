@@ -10,7 +10,7 @@ from django.contrib.auth import login as auth_login, logout as auth_logout, upda
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Q, RestrictedError
+from django.db.models import F, Q, RestrictedError
 from django.middleware.csrf import get_token as get_csrf_token
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, OpenApiTypes, extend_schema
@@ -70,6 +70,8 @@ from .models import (
     OperatorRequest,
     OperatorRequestStatus,
     Plan,
+    PlanLimitHit,
+    PlanLimitKind,
     PlanRequest,
     Owner,
     OwnerRole,
@@ -114,6 +116,7 @@ from .serializers import (
     OperatorRequestDecisionSerializer,
     OwnerPlanSerializer,
     PlanGrantSerializer,
+    PlanLimitHitListSerializer,
     PlanRequestAdminSerializer,
     PlanRequestCreateSerializer,
     PlanRequestSerializer,
@@ -662,6 +665,7 @@ def _owner_plan(owner) -> dict:
         "granted": granted is not None,
         "granted_at": granted.granted_at if granted else None,
         "note": granted.note if granted else "",
+        "limit_hits": PlanLimitHit.objects.filter(owner=owner, plan=plan),
     }
 
 
@@ -674,7 +678,9 @@ class OwnerPlanView(APIView):
 
         An account without a plan granted by a superuser is on Free. When
         `limits_enabled` is false the instance limits nobody, and superusers are
-        never limited.
+        never limited. `limit_hits` lists the limits of the current plan the
+        account reached: the first time for each, its owner is emailed an offer
+        of a higher plan.
         """
         return Response(OwnerPlanSerializer(_owner_plan(request.user)).data)
 
@@ -808,6 +814,49 @@ class PlanRequestListView(APIView):
                 raise ValidationError({"status": "Must be pending, approved, rejected or all."})
             qs = qs.filter(status=wanted)
         return Response(PlanRequestAdminSerializer(qs, many=True).data)
+
+
+class PlanLimitHitListView(APIView):
+    permission_classes = [IsVerifiedOwner]
+
+    @extend_schema(
+        parameters=[
+            _query("plan", "Code of a plan. Defaults to every plan."),
+            _query("kind", "`meshes`, `active_devices`, `sources` or `sinks`. Defaults to every limit."),
+            _query("current", "`true` (the default) or `false`."),
+        ],
+        responses=PlanLimitHitListSerializer(many=True),
+    )
+    def get(self, request):
+        """List the accounts held to a limit of their plan, most recent first. Superusers only.
+
+        An account is listed once per plan and limit, with how often and when it
+        was refused something, or had a heard device rejected, for lack of room,
+        and when it was emailed an offer of a higher plan. The list stays empty
+        while the instance does not limit accounts.
+
+        Args:
+            plan: Code of a plan. Defaults to every plan.
+            kind: `meshes`, `active_devices`, `sources` or `sinks`. Defaults to every limit.
+            current: `true`, the default, lists only limits of the plan each account is
+                on now; `false` also lists those of plans it has since left.
+        """
+        _require_superuser(request)
+        qs = PlanLimitHit.objects.select_related("owner", "plan")
+        if plan := request.query_params.get("plan"):
+            qs = qs.filter(plan__code=plan)
+        if kind := request.query_params.get("kind"):
+            if kind not in PlanLimitKind.values:
+                raise ValidationError({"kind": "Must be meshes, active_devices, sources or sinks."})
+            qs = qs.filter(kind=kind)
+        current = request.query_params.get("current", "true")
+        if current not in ("true", "false"):
+            raise ValidationError({"current": "Must be true or false."})
+        if current == "true":
+            qs = qs.filter(
+                Q(owner__account_plan__plan=F("plan")) | Q(owner__account_plan__isnull=True, plan__code=plans.FREE)
+            )
+        return Response(PlanLimitHitListSerializer(qs, many=True).data)
 
 
 class PlanRequestDetailView(APIView):

@@ -2778,7 +2778,7 @@
     "/owners/me/plan": {
       "get": {
         "operationId": "owners_me_plan_retrieve",
-        "description": "Return the caller's plan, its limits, and how much of each the account uses.\n\nAn account without a plan granted by a superuser is on Free. When\n`limits_enabled` is false the instance limits nobody, and superusers are\nnever limited.",
+        "description": "Return the caller's plan, its limits, and how much of each the account uses.\n\nAn account without a plan granted by a superuser is on Free. When\n`limits_enabled` is false the instance limits nobody, and superusers are\nnever limited. `limit_hits` lists the limits of the current plan the\naccount reached: the first time for each, its owner is emailed an offer\nof a higher plan.",
         "tags": [
           "owners"
         ],
@@ -3120,6 +3120,64 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Detail"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/plan-limit-hits": {
+      "get": {
+        "operationId": "plan_limit_hits_list",
+        "description": "List the accounts held to a limit of their plan, most recent first. Superusers only.\n\nAn account is listed once per plan and limit, with how often and when it\nwas refused something, or had a heard device rejected, for lack of room,\nand when it was emailed an offer of a higher plan. The list stays empty\nwhile the instance does not limit accounts.\n\nArgs:\n    plan: Code of a plan. Defaults to every plan.\n    kind: `meshes`, `active_devices`, `sources` or `sinks`. Defaults to every limit.\n    current: `true`, the default, lists only limits of the plan each account is\n        on now; `false` also lists those of plans it has since left.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "current",
+            "schema": {
+              "type": "string"
+            },
+            "description": "`true` (the default) or `false`."
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "type": "string"
+            },
+            "description": "`meshes`, `active_devices`, `sources` or `sinks`. Defaults to every limit."
+          },
+          {
+            "in": "query",
+            "name": "plan",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Code of a plan. Defaults to every plan."
+          }
+        ],
+        "tags": [
+          "plan-limit-hits"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PlanLimitHitList"
+                  }
                 }
               }
             },
@@ -7488,6 +7546,16 @@
           "username"
         ]
       },
+      "KindEnum": {
+        "enum": [
+          "meshes",
+          "active_devices",
+          "sources",
+          "sinks"
+        ],
+        "type": "string",
+        "description": "* `meshes` - Meshes\n* `active_devices` - Active devices\n* `sources` - Sources\n* `sinks` - Sinks"
+      },
       "LatestReading": {
         "type": "object",
         "properties": {
@@ -8995,11 +9063,19 @@
           "note": {
             "type": "string",
             "description": "The superuser's note on the grant."
+          },
+          "limit_hits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanLimitHit"
+            },
+            "description": "The limits of the current plan the account was held to, most recent first."
           }
         },
         "required": [
           "granted",
           "granted_at",
+          "limit_hits",
           "limits",
           "limits_enabled",
           "note",
@@ -9460,6 +9536,103 @@
           }
         },
         "required": [
+          "plan"
+        ]
+      },
+      "PlanLimitHit": {
+        "type": "object",
+        "description": "A limit of the plan the account was held to.",
+        "properties": {
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KindEnum"
+              }
+            ],
+            "description": "The limit reached.\n\n* `meshes` - Meshes\n* `active_devices` - Active devices\n* `sources` - Sources\n* `sinks` - Sinks"
+          },
+          "first_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many times something was refused, or a device rejected, for it."
+          },
+          "offer_sent_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When the owner was emailed an offer of a higher plan for it. Sent once."
+          }
+        },
+        "required": [
+          "count",
+          "first_at",
+          "kind",
+          "last_at",
+          "offer_sent_at"
+        ]
+      },
+      "PlanLimitHitList": {
+        "type": "object",
+        "description": "A limit an account was held to, with the account and its plan at the time.",
+        "properties": {
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "owner_name": {
+            "type": "string"
+          },
+          "owner_email": {
+            "type": "string",
+            "format": "email"
+          },
+          "plan": {
+            "type": "string",
+            "readOnly": true
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KindEnum"
+              }
+            ],
+            "description": "The limit reached.\n\n* `meshes` - Meshes\n* `active_devices` - Active devices\n* `sources` - Sources\n* `sinks` - Sinks"
+          },
+          "first_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many times something was refused, or a device rejected, for it."
+          },
+          "offer_sent_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When the owner was emailed an offer of a higher plan for it. Sent once."
+          }
+        },
+        "required": [
+          "count",
+          "first_at",
+          "kind",
+          "last_at",
+          "offer_sent_at",
+          "owner_email",
+          "owner_id",
+          "owner_name",
           "plan"
         ]
       },
