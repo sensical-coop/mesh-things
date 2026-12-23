@@ -55,7 +55,7 @@ class Command(BaseCommand):
         try:
             get_publisher().publish_node_reject(device)
         except Exception as e:
-            # The decoder learns of it on the next lifecycle pass.
+            # Repaired by the lifecycle pass that reconciles the decoder's rejections with the registry.
             log.warning("plan_limit_reject_publish_failed", device_id=device_id, error=str(e))
         try:
             plans.note_device_limit(mesh.owner, mesh, device_id)

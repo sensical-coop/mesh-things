@@ -9442,6 +9442,7 @@
           },
           "retention_days": {
             "type": "integer",
+            "maximum": 36500,
             "minimum": 1,
             "nullable": true,
             "description": "Readings older than this many days are deleted, daily, from the meshes of accounts on the plan, in the time-series store and the archive. Null keeps them for as long as the terms do."
@@ -9497,6 +9498,7 @@
           },
           "retention_days": {
             "type": "integer",
+            "maximum": 36500,
             "minimum": 1,
             "nullable": true,
             "description": "Readings older than this many days are deleted, daily, from the meshes of accounts on the plan, in the time-series store and the archive. Null keeps them for as long as the terms do."

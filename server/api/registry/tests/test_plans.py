@@ -377,7 +377,9 @@ class PlanRetentionTests(PlanTestCase):
 
         self.assertEqual(data_lifecycle.enforce_plan_retention(now), 1)
 
-        self.assertEqual(self.trimmed(), {self.free_mesh["id"]: now - timedelta(days=180)})
+        cutoff = (now - timedelta(days=180)).replace(minute=0, second=0, microsecond=0)
+        # Whole hours, so the archive keeps every reading still inside the six months.
+        self.assertEqual(self.trimmed(), {self.free_mesh["id"]: cutoff})
 
     def revoke(self, owner):
         self.client.delete(f"/owners/{owner['id']}/plan", **self.auth_headers(self.admin))
@@ -394,7 +396,7 @@ class PlanRetentionTests(PlanTestCase):
         grace = timedelta(days=settings.DATA_DELETION_GRACE_DAYS)
         self.assertEqual((deletion.reason, deletion.status), ("plan_retention", "pending"))
         self.assertGreaterEqual(deletion.delete_after, before + grace)
-        self.assertEqual(deletion.data_until.replace(microsecond=0), (deletion.delete_after - timedelta(days=180)).replace(microsecond=0))
+        self.assertEqual(deletion.data_until, data_lifecycle.retention_cutoff(deletion.delete_after, 180))
         # In its grace period the daily pass leaves the mesh alone.
         data_lifecycle.enforce_plan_retention(timezone.now())
         self.assertEqual(set(self.trimmed()), {self.free_mesh["id"]})
@@ -447,6 +449,19 @@ class PlanRetentionTests(PlanTestCase):
         self.assertEqual(data_lifecycle.enforce_plan_retention(now), 0)
 
         self.assertEqual(self.fake_store.delete_mesh_readings.call_count, 2)
+
+    @LIMITED
+    def test_a_pass_that_breaks_off_is_tried_again_on_the_next_run(self):
+        with patch.object(plans, "owners_on", side_effect=RuntimeError("database gone")):
+            with self.assertRaises(RuntimeError):
+                data_lifecycle.enforce_plan_retention(timezone.now())
+
+        self.assertEqual(data_lifecycle.enforce_plan_retention(timezone.now()), 1)
+
+    def test_a_retention_too_long_to_compute_is_refused(self):
+        resp = self.client.patch("/plans/free", {"retention_days": 1_000_000}, format="json", **self.auth_headers(self.admin))
+
+        self.assertEqual(resp.status_code, 400)
 
     def test_nothing_is_trimmed_while_plans_are_not_enforced(self):
         self.assertEqual(data_lifecycle.enforce_plan_retention(timezone.now()), 0)

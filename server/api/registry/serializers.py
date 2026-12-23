@@ -293,7 +293,7 @@ class PlanSerializer(serializers.ModelSerializer):
     max_sources = serializers.IntegerField(allow_null=True, min_value=0, required=False, help_text=_LIMIT_HELP)
     max_sinks = serializers.IntegerField(allow_null=True, min_value=0, required=False, help_text=_LIMIT_HELP)
     retention_days = serializers.IntegerField(
-        allow_null=True, min_value=1, required=False,
+        allow_null=True, min_value=1, max_value=36500, required=False,
         help_text=(
             "Readings older than this many days are deleted, daily, from the meshes of accounts on the "
             "plan, in the time-series store and the archive. Null keeps them for as long as the terms do."

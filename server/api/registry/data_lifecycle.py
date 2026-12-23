@@ -449,25 +449,36 @@ def enforce_plan_retention(now: datetime) -> int:
     except Exception as e:
         log.warning("plan_retention_skipped", error=str(e))
         return 0
-    store = get_data_store()
     trimmed = failed = 0
-    in_grace = DataDeletion.objects.filter(
-        reason=DataDeletionReason.PLAN_RETENTION, status=DataDeletionStatus.PENDING
-    ).values("mesh_id")
-    for plan in Plan.objects.filter(retention_days__isnull=False):
-        until = now - timedelta(days=plan.retention_days)
-        meshes = Mesh.objects.filter(owner__in=plans.owners_on(plan)).exclude(id__in=in_grace)
-        for mesh_id in meshes.values_list("id", flat=True):
-            try:
-                store.delete_mesh_readings(str(mesh_id), until)
-            except Exception as e:
-                failed += 1
-                log.warning("plan_retention_failed", mesh_id=str(mesh_id), plan=plan.code, error=str(e))
-                continue
-            trimmed += 1
+    try:
+        store = get_data_store()
+        in_grace = DataDeletion.objects.filter(
+            reason=DataDeletionReason.PLAN_RETENTION, status=DataDeletionStatus.PENDING
+        ).values("mesh_id")
+        for plan in Plan.objects.filter(retention_days__isnull=False):
+            until = retention_cutoff(now, plan.retention_days)
+            meshes = Mesh.objects.filter(owner__in=plans.owners_on(plan)).exclude(id__in=in_grace)
+            for mesh_id in meshes.values_list("id", flat=True):
+                try:
+                    store.delete_mesh_readings(str(mesh_id), until)
+                except Exception as e:
+                    failed += 1
+                    log.warning("plan_retention_failed", mesh_id=str(mesh_id), plan=plan.code, error=str(e))
+                    continue
+                trimmed += 1
+    except Exception:
+        # Not done, so the next pass tries again instead of waiting a day.
+        cache.delete(PLAN_RETENTION_KEY)
+        raise
     if failed:
         cache.delete(PLAN_RETENTION_KEY)
     return trimmed
+
+
+def retention_cutoff(at: datetime, days: int) -> datetime:
+    """The start of the hour `days` before `at`: the archive is deleted by whole hours, so this
+    keeps every reading still inside the period in both stores."""
+    return (at - timedelta(days=days)).replace(minute=0, second=0, microsecond=0)
 
 
 def reschedule_plan_retention(owner: Owner, old_days: int | None, new_days: int | None) -> int:
@@ -488,7 +499,7 @@ def reschedule_plan_retention(owner: Owner, old_days: int | None, new_days: int 
     if not plans.keeps_less(new_days, old_days):
         return 0
     # The readings the new period would no longer keep on the day the deletion runs.
-    data_until = timezone.now() + timedelta(days=settings.DATA_DELETION_GRACE_DAYS) - timedelta(days=new_days)
+    data_until = retention_cutoff(timezone.now() + timedelta(days=settings.DATA_DELETION_GRACE_DAYS), new_days)
     for mesh_id in mesh_ids:
         schedule_mesh_deletion(mesh_id, DataDeletionReason.PLAN_RETENTION, data_until=data_until)
     return len(mesh_ids)
