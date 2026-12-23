@@ -13,13 +13,16 @@ resume after a failure.
 Each pass also discards sink consumers' broker sessions that have been offline too long or
 queued too much, which the broker's own limits would let grow for weeks, tells operators
 about sources that stay disconnected and sinks nobody is connected to, and reminds owners of
-meshes on a deprecated protocol version.
+meshes on a deprecated protocol version. Once a day, while plans are enforced, it deletes
+readings older than their plan keeps (six months on Free) from its accounts' meshes.
 """
 from datetime import datetime, timedelta
 
 import structlog
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from mesh_things import protocols
@@ -44,12 +47,13 @@ from .models import (
     DataDeletionStatus,
     Mesh,
     Owner,
+    Plan,
     Sink,
     Source,
     TermsAcceptance,
     TermsKind,
 )
-from . import topology
+from . import plans, topology
 from .status_alerts import (
     check_protocol_mismatches,
     check_silent_sources,
@@ -60,6 +64,10 @@ from .status_alerts import (
 from .terms import terms, terms_enforced, text_hash
 
 log = structlog.get_logger()
+
+PLAN_RETENTION_KEY = "lifecycle:plan-retention-pass"
+# A little under a day, so an hourly pass does not slip a day each time.
+PLAN_RETENTION_EVERY_SECONDS = 23 * 3600
 
 
 def acceptance_expiry(kind: str, accepted_at: datetime) -> datetime | None:
@@ -423,6 +431,46 @@ def resume_paused() -> int:
     return resumed
 
 
+def enforce_plan_retention(now: datetime) -> int:
+    """Once a day, delete readings older than their plan keeps from the meshes of accounts on it.
+
+    Only while plans are enforced, and only for plans with a `retention_days`: Free, as
+    seeded. Readings go from the time-series store and the archive alike; superusers' meshes
+    are never trimmed. A failure is logged and the pass is tried again on the next run.
+
+    Returns:
+        How many meshes were trimmed.
+    """
+    if not plans.limits_enabled():
+        return 0
+    try:
+        if not cache.add(PLAN_RETENTION_KEY, "1", timeout=PLAN_RETENTION_EVERY_SECONDS):
+            return 0
+    except Exception as e:
+        log.warning("plan_retention_skipped", error=str(e))
+        return 0
+    store = get_data_store()
+    trimmed = failed = 0
+    for plan in Plan.objects.filter(retention_days__isnull=False):
+        until = now - timedelta(days=plan.retention_days)
+        meshes = Mesh.objects.filter(owner__is_superuser=False)
+        if plan.code == plans.FREE:
+            meshes = meshes.filter(Q(owner__account_plan__isnull=True) | Q(owner__account_plan__plan=plan))
+        else:
+            meshes = meshes.filter(owner__account_plan__plan=plan)
+        for mesh_id in meshes.values_list("id", flat=True):
+            try:
+                store.delete_mesh_readings(str(mesh_id), until)
+            except Exception as e:
+                failed += 1
+                log.warning("plan_retention_failed", mesh_id=str(mesh_id), plan=plan.code, error=str(e))
+                continue
+            trimmed += 1
+    if failed:
+        cache.delete(PLAN_RETENTION_KEY)
+    return trimmed
+
+
 def run_pass(now: datetime | None = None) -> dict:
     now = now or timezone.now()
     return {
@@ -433,6 +481,7 @@ def run_pass(now: datetime | None = None) -> dict:
         "paused_sinks": pause_lapsed_sinks(now),
         "resumed": resume_paused(),
         "deletions_done": purge_due_deletions(now),
+        "plan_retention_trimmed": enforce_plan_retention(now),
         "sink_sessions_discarded": discard_stale_sink_sessions(now),
         "source_alerts": check_sources(now),
         "source_rate_alerts": check_source_rates(now),

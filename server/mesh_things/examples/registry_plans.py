@@ -50,8 +50,9 @@ def main():
         for plan in api.plans.list():
             limits = [plan[f"max_{k}"] for k in ("meshes", "active_devices", "sources", "sinks")]
             shown = ["unlimited" if v is None else v for v in limits]
+            kept = f"{plan['retention_days']} days" if plan["retention_days"] else "as long as the terms"
             print(f"{plan['code']:8} {plan['name']:8} meshes {shown[0]}, devices {shown[1]}, "
-                  f"sources {shown[2]}, sinks {shown[3]}")
+                  f"sources {shown[2]}, sinks {shown[3]}, readings kept {kept}")
     elif args.request:
         if not args.reason:
             sys.exit("Pass --reason with --request")

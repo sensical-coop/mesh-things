@@ -8,9 +8,10 @@ from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
 
-from registry import emailing, plans
+from registry import data_lifecycle, emailing, plans
 from registry.management.commands.consume_device_sightings import Command as Sightings
 from registry.models import AccountPlan, Device, Plan, PlanLimitHit, PlanRequest
+from registry.terms import terms
 
 from .helpers import RegistryTestCase
 
@@ -348,6 +349,69 @@ class HeardOverTheLimitTests(PlanTestCase):
     def test_without_limits_every_node_is_allowed(self):
         self.assertTrue(self.hear(10).is_allowed)
         self.fake_publisher.publish_node_reject.assert_not_called()
+
+
+class PlanRetentionTests(PlanTestCase):
+    """Free keeps six months of readings, deleted daily; the other plans keep them as long as the terms do."""
+
+    def setUp(self):
+        super().setUp()
+        self.free_mesh = self.new_mesh(channel_id="A").json()
+        self.paying = self.create_owner(name="Paying", email="plan-paying@example.com")
+        self.client.put(f"/owners/{self.paying['id']}/plan", {"plan": "medium"}, format="json", **self.auth_headers(self.admin))
+        self.paying_mesh = self.new_mesh(owner=self.paying, channel_id="A").json()
+        self.admin_mesh = self.new_mesh(owner=self.admin, channel_id="A").json()
+        self.fake_store.delete_mesh_readings.reset_mock()
+
+    def trimmed(self):
+        return {c.args[0]: c.args[1] for c in self.fake_store.delete_mesh_readings.call_args_list}
+
+    def test_free_is_seeded_with_six_months_and_the_others_with_none(self):
+        retention = dict(Plan.objects.values_list("code", "retention_days"))
+        self.assertEqual(retention, {"free": 180, "medium": None, "large": None, "custom": None})
+
+    @LIMITED
+    def test_only_free_meshes_lose_readings_older_than_six_months(self):
+        now = timezone.now()
+
+        self.assertEqual(data_lifecycle.enforce_plan_retention(now), 1)
+
+        self.assertEqual(self.trimmed(), {self.free_mesh["id"]: now - timedelta(days=180)})
+
+    @LIMITED
+    def test_an_account_revoked_to_free_is_trimmed_too(self):
+        self.client.delete(f"/owners/{self.paying['id']}/plan", **self.auth_headers(self.admin))
+
+        data_lifecycle.enforce_plan_retention(timezone.now())
+
+        self.assertEqual(set(self.trimmed()), {self.free_mesh["id"], self.paying_mesh["id"]})
+
+    @LIMITED
+    def test_it_runs_once_a_day_and_again_after_a_failure(self):
+        self.fake_store.delete_mesh_readings.side_effect = [RuntimeError("influx down"), None, None]
+        now = timezone.now()
+
+        self.assertEqual(data_lifecycle.enforce_plan_retention(now), 0)
+        self.assertEqual(data_lifecycle.enforce_plan_retention(now), 1)
+        self.assertEqual(data_lifecycle.enforce_plan_retention(now), 0)
+
+        self.assertEqual(self.fake_store.delete_mesh_readings.call_count, 2)
+
+    def test_nothing_is_trimmed_while_plans_are_not_enforced(self):
+        self.assertEqual(data_lifecycle.enforce_plan_retention(timezone.now()), 0)
+
+        self.fake_store.delete_mesh_readings.assert_not_called()
+
+    @LIMITED
+    def test_the_mesh_and_source_terms_say_how_long_free_keeps_readings(self):
+        for kind in ("mesh", "source"):
+            footnote = terms(kind, "en")["footnote"]
+            self.assertIn("On the Free plan, readings older than 180 days are deleted every day", footnote)
+            self.assertIn("Con el plan Free, las lecturas de más de 180 días", terms(kind, "es")["footnote"])
+        self.assertNotIn("Free plan", terms("sink", "en")["footnote"])
+
+    def test_the_terms_leave_plans_out_while_they_are_not_enforced(self):
+        self.assertNotIn("Free plan", terms("mesh", "en")["footnote"])
 
 
 class LimitHitTests(PlanTestCase):

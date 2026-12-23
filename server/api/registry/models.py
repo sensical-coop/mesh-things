@@ -198,6 +198,9 @@ class Plan(models.Model):
     max_active_devices = models.PositiveIntegerField(null=True, blank=True)
     max_sources = models.PositiveIntegerField(null=True, blank=True)
     max_sinks = models.PositiveIntegerField(null=True, blank=True)
+    # Readings older than this are deleted from its accounts' meshes; null keeps them for as
+    # long as the terms do.
+    retention_days = models.PositiveIntegerField(null=True, blank=True)
     # Shown in the public plan list, and open to requests; a plan kept for grants only is not.
     is_public = models.BooleanField(default=True)
     sort_order = models.PositiveSmallIntegerField(default=0)

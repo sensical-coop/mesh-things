@@ -9440,6 +9440,12 @@
             "nullable": true,
             "description": "Null is unlimited."
           },
+          "retention_days": {
+            "type": "integer",
+            "minimum": 1,
+            "nullable": true,
+            "description": "Readings older than this many days are deleted, daily, from the meshes of accounts on the plan, in the time-series store and the archive. Null keeps them for as long as the terms do."
+          },
           "is_public": {
             "type": "boolean"
           },
@@ -9488,6 +9494,12 @@
             "minimum": 0,
             "nullable": true,
             "description": "Null is unlimited."
+          },
+          "retention_days": {
+            "type": "integer",
+            "minimum": 1,
+            "nullable": true,
+            "description": "Readings older than this many days are deleted, daily, from the meshes of accounts on the plan, in the time-series store and the archive. Null keeps them for as long as the terms do."
           },
           "is_public": {
             "type": "boolean"
