@@ -492,7 +492,9 @@ def reschedule_plan_retention(owner: Owner, old_days: int | None, new_days: int 
     Returns:
         How many deletions were scheduled.
     """
-    if owner.is_superuser or not plans.limits_enabled():
+    # The same retention again (a repeated revocation, a grant of the same plan) keeps any
+    # pending deletion and its grace period as they are.
+    if owner.is_superuser or not plans.limits_enabled() or new_days == old_days:
         return 0
     mesh_ids = list(Mesh.objects.filter(owner=owner).values_list("id", flat=True))
     cancel_mesh_deletions(mesh_ids, DataDeletionReason.PLAN_RETENTION, None)

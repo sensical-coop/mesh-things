@@ -651,13 +651,14 @@ class PlanDetailView(APIView):
             sort_order: Position in the list, lowest first.
         """
         _require_superuser(request)
-        plan = Plan.objects.filter(pk=plan_code).first()
-        if plan is None:
-            raise NotFound("No such plan")
-        serializer = PlanSerializer(plan, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        old_retention = plan.retention_days
         with transaction.atomic():
+            # Locked, so a concurrent edit cannot write back a retention read before this one.
+            plan = Plan.objects.select_for_update().filter(pk=plan_code).first()
+            if plan is None:
+                raise NotFound("No such plan")
+            serializer = PlanSerializer(plan, data=request.data, partial=True)
+            serializer.is_valid(raise_exception=True)
+            old_retention = plan.retention_days
             serializer.save()
             if plan.retention_days != old_retention:
                 reschedule_plan_retention_for(plan, old_retention)
@@ -736,20 +737,22 @@ class OwnerPlanGrantView(APIView):
         serializer = PlanGrantSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        old_retention = plans.plan_of(owner)[0].retention_days
-        AccountPlan.objects.update_or_create(
-            owner=owner,
-            defaults={
-                "plan": data["plan"],
-                "max_meshes": data["max_meshes"],
-                "max_active_devices": data["max_active_devices"],
-                "max_sources": data["max_sources"],
-                "max_sinks": data["max_sinks"],
-                "note": data["note"],
-                "granted_by": request.user,
-            },
-        )
-        reschedule_plan_retention(owner, old_retention, data["plan"].retention_days)
+        # One transaction, so a plan change never stands without the deletions it schedules.
+        with transaction.atomic():
+            old_retention = plans.plan_of(owner)[0].retention_days
+            AccountPlan.objects.update_or_create(
+                owner=owner,
+                defaults={
+                    "plan": data["plan"],
+                    "max_meshes": data["max_meshes"],
+                    "max_active_devices": data["max_active_devices"],
+                    "max_sources": data["max_sources"],
+                    "max_sinks": data["max_sinks"],
+                    "note": data["note"],
+                    "granted_by": request.user,
+                },
+            )
+            reschedule_plan_retention(owner, old_retention, data["plan"].retention_days)
         log.info("Plan granted", owner_id=str(owner.id), plan=data["plan"].code, by=str(request.user.id))
         return Response(OwnerPlanSerializer(_owner_plan(owner)).data)
 
@@ -764,9 +767,10 @@ class OwnerPlanGrantView(APIView):
         cancelled if the account is granted a plan that keeps them first.
         """
         owner = self._owner(request, owner_id)
-        old_retention = plans.plan_of(owner)[0].retention_days
-        AccountPlan.objects.filter(owner=owner).delete()
-        reschedule_plan_retention(owner, old_retention, plans.plan_of(owner)[0].retention_days)
+        with transaction.atomic():
+            old_retention = plans.plan_of(owner)[0].retention_days
+            AccountPlan.objects.filter(owner=owner).delete()
+            reschedule_plan_retention(owner, old_retention, plans.plan_of(owner)[0].retention_days)
         log.info("Plan revoked", owner_id=str(owner.id), by=str(request.user.id))
         return Response(status=status.HTTP_204_NO_CONTENT)
 

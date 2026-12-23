@@ -415,6 +415,24 @@ class PlanRetentionTests(PlanTestCase):
         self.assertEqual(set(self.trimmed()), {self.free_mesh["id"], self.paying_mesh["id"]})
 
     @LIMITED
+    def test_revoking_again_keeps_the_pending_deletion_and_its_grace_period(self):
+        self.revoke(self.paying)
+        first = DataDeletion.objects.get(mesh_id=self.paying_mesh["id"])
+
+        self.revoke(self.paying)
+        self.grant(self.paying, "free")
+
+        self.assertEqual(list(DataDeletion.objects.values_list("id", "status")), [(first.id, "pending")])
+
+    @LIMITED
+    def test_a_plan_change_whose_deletions_cannot_be_scheduled_is_rolled_back(self):
+        with patch("registry.views.reschedule_plan_retention", side_effect=RuntimeError("database gone")):
+            with self.assertRaises(RuntimeError):
+                self.revoke(self.paying)
+
+        self.assertEqual(AccountPlan.objects.get(owner_id=self.paying["id"]).plan_id, "medium")
+
+    @LIMITED
     def test_moving_back_up_in_the_grace_period_cancels_the_deletion(self):
         self.revoke(self.paying)
         self.grant(self.paying, "large")
