@@ -739,11 +739,15 @@ class OwnerPlanGrantView(APIView):
         data = serializer.validated_data
         # One transaction, so a plan change never stands without the deletions it schedules.
         with transaction.atomic():
+            # Locked first, as the retention pass and other grants lock it, so each reads the
+            # retention the last of them left; the plan is reloaded under the lock plan edits take.
+            Owner.objects.select_for_update().filter(pk=owner.pk).first()
+            plan = Plan.objects.select_for_update().get(pk=data["plan"].pk)
             old_retention = plans.plan_of(owner)[0].retention_days
             AccountPlan.objects.update_or_create(
                 owner=owner,
                 defaults={
-                    "plan": data["plan"],
+                    "plan": plan,
                     "max_meshes": data["max_meshes"],
                     "max_active_devices": data["max_active_devices"],
                     "max_sources": data["max_sources"],
@@ -752,7 +756,7 @@ class OwnerPlanGrantView(APIView):
                     "granted_by": request.user,
                 },
             )
-            reschedule_plan_retention(owner, old_retention, data["plan"].retention_days)
+            reschedule_plan_retention(owner, old_retention, plan.retention_days)
         log.info("Plan granted", owner_id=str(owner.id), plan=data["plan"].code, by=str(request.user.id))
         return Response(OwnerPlanSerializer(_owner_plan(owner)).data)
 
@@ -768,6 +772,7 @@ class OwnerPlanGrantView(APIView):
         """
         owner = self._owner(request, owner_id)
         with transaction.atomic():
+            Owner.objects.select_for_update().filter(pk=owner.pk).first()
             old_retention = plans.plan_of(owner)[0].retention_days
             AccountPlan.objects.filter(owner=owner).delete()
             reschedule_plan_retention(owner, old_retention, plans.plan_of(owner)[0].retention_days)
@@ -926,6 +931,8 @@ class PlanRequestDetailView(APIView):
             plan_request.decided_at = timezone.now()
             plan_request.save(update_fields=["status", "decision_note", "decided_by", "decided_at"])
             if approve:
+                Owner.objects.select_for_update().filter(pk=plan_request.owner_id).first()
+                plan_request.plan = Plan.objects.select_for_update().get(pk=plan_request.plan_id)
                 old_retention = plans.plan_of(plan_request.owner)[0].retention_days
                 AccountPlan.objects.update_or_create(
                     owner=plan_request.owner,

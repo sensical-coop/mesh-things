@@ -469,6 +469,17 @@ class PlanRetentionTests(PlanTestCase):
         self.assertEqual(self.fake_store.delete_mesh_readings.call_count, 2)
 
     @LIMITED
+    def test_a_mesh_whose_owner_left_the_plan_since_it_was_picked_is_not_trimmed(self):
+        from registry.models import Owner
+
+        # As if a grant committed between picking the meshes and deleting their readings.
+        with patch.object(plans, "owners_on", return_value=Owner.objects.filter(is_superuser=False)):
+            trimmed = data_lifecycle.enforce_plan_retention(timezone.now())
+
+        self.assertEqual(trimmed, 1)
+        self.assertEqual(set(self.trimmed()), {self.free_mesh["id"]})
+
+    @LIMITED
     def test_a_pass_that_breaks_off_is_tried_again_on_the_next_run(self):
         with patch.object(plans, "owners_on", side_effect=RuntimeError("database gone")):
             with self.assertRaises(RuntimeError):
