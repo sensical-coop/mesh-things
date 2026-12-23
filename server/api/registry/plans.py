@@ -99,6 +99,19 @@ def usage_for(owner: Owner) -> dict[str, int]:
     return {kind: usage(owner, kind) for kind in LIMITS}
 
 
+def owners_on(plan: Plan):
+    """The accounts a plan applies to: those granted it, and for Free those granted nothing. Never superusers."""
+    owners = Owner.objects.filter(is_superuser=False)
+    if plan.code == FREE:
+        return owners.filter(Q(account_plan__isnull=True) | Q(account_plan__plan=plan))
+    return owners.filter(account_plan__plan=plan)
+
+
+def keeps_less(new_days: int | None, old_days: int | None) -> bool:
+    """Whether a retention of `new_days` keeps less than one of `old_days`; None keeps as long as the terms."""
+    return new_days is not None and (old_days is None or new_days < old_days)
+
+
 def is_limited(owner: Owner) -> bool:
     return limits_enabled() and not owner.is_superuser
 

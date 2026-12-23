@@ -33,6 +33,8 @@ from .emailing import (
 from .data_lifecycle import (
     cancel_mesh_deletions,
     record_acceptance,
+    reschedule_plan_retention,
+    reschedule_plan_retention_for,
     restart_source,
     resume_mesh,
     resume_sink,
@@ -632,7 +634,9 @@ class PlanDetailView(APIView):
         The new limits apply to every account on the plan straight away, except
         where an account's grant sets its own. Nothing an account already holds
         is removed when a limit goes down; only new meshes, devices, sources and
-        sinks are refused.
+        sinks are refused. A shorter `retention_days` schedules the readings it
+        no longer keeps for deletion after the grace period, for every account
+        on the plan.
 
         Args:
             name: Name shown to owners.
@@ -641,6 +645,8 @@ class PlanDetailView(APIView):
             max_active_devices: Active devices per account. Null is unlimited.
             max_sources: Sources per account. Null is unlimited.
             max_sinks: Sinks per account. Null is unlimited.
+            retention_days: Days of readings kept, deleted daily past that while
+                plans are enforced. Null keeps them for as long as the terms do.
             is_public: Whether owners see the plan and can ask for it.
             sort_order: Position in the list, lowest first.
         """
@@ -650,7 +656,11 @@ class PlanDetailView(APIView):
             raise NotFound("No such plan")
         serializer = PlanSerializer(plan, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        old_retention = plan.retention_days
+        with transaction.atomic():
+            serializer.save()
+            if plan.retention_days != old_retention:
+                reschedule_plan_retention_for(plan, old_retention)
         return Response(serializer.data)
 
 
@@ -706,7 +716,10 @@ class OwnerPlanGrantView(APIView):
 
         Replaces any earlier grant, including its limits. The owner is not
         emailed. Nothing the account already holds is removed if the new limits
-        are lower; only new meshes, devices, sources and sinks are refused.
+        are lower; only new meshes, devices, sources and sinks are refused. A
+        plan that keeps readings for less time schedules the older ones for
+        deletion after the grace period, while plans are enforced; one that
+        keeps them longer cancels any such deletion still pending.
 
         Args:
             plan: Code of the plan. Required.
@@ -723,6 +736,7 @@ class OwnerPlanGrantView(APIView):
         serializer = PlanGrantSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        old_retention = plans.plan_of(owner)[0].retention_days
         AccountPlan.objects.update_or_create(
             owner=owner,
             defaults={
@@ -735,6 +749,7 @@ class OwnerPlanGrantView(APIView):
                 "granted_by": request.user,
             },
         )
+        reschedule_plan_retention(owner, old_retention, data["plan"].retention_days)
         log.info("Plan granted", owner_id=str(owner.id), plan=data["plan"].code, by=str(request.user.id))
         return Response(OwnerPlanSerializer(_owner_plan(owner)).data)
 
@@ -743,10 +758,15 @@ class OwnerPlanGrantView(APIView):
         """Revoke an owner's plan, which returns the account to Free. Superusers only.
 
         Nothing the account holds is removed; anything beyond the Free limits
-        stays, and only new meshes, devices, sources and sinks are refused.
+        stays, and only new meshes, devices, sources and sinks are refused. While
+        plans are enforced, readings older than Free keeps are scheduled for
+        deletion after the grace period, as any deletion is, and the deletion is
+        cancelled if the account is granted a plan that keeps them first.
         """
         owner = self._owner(request, owner_id)
+        old_retention = plans.plan_of(owner)[0].retention_days
         AccountPlan.objects.filter(owner=owner).delete()
+        reschedule_plan_retention(owner, old_retention, plans.plan_of(owner)[0].retention_days)
         log.info("Plan revoked", owner_id=str(owner.id), by=str(request.user.id))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -902,6 +922,7 @@ class PlanRequestDetailView(APIView):
             plan_request.decided_at = timezone.now()
             plan_request.save(update_fields=["status", "decision_note", "decided_by", "decided_at"])
             if approve:
+                old_retention = plans.plan_of(plan_request.owner)[0].retention_days
                 AccountPlan.objects.update_or_create(
                     owner=plan_request.owner,
                     defaults={
@@ -910,6 +931,7 @@ class PlanRequestDetailView(APIView):
                         "granted_by": request.user,
                     },
                 )
+                reschedule_plan_retention(plan_request.owner, old_retention, plan_request.plan.retention_days)
         try:
             send_plan_request_decided_email(plan_request)
         except Exception as e:

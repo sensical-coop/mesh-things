@@ -21,4 +21,17 @@ class Migration(migrations.Migration):
             field=models.PositiveIntegerField(blank=True, null=True),
         ),
         migrations.RunPython(seed_free_retention, migrations.RunPython.noop),
+        migrations.AlterField(
+            model_name="datadeletion",
+            name="reason",
+            field=models.CharField(
+                choices=[
+                    ("mesh_deleted", "Mesh deleted"),
+                    ("source_detached", "Mesh moved off its source"),
+                    ("terms_lapsed", "Source terms lapsed"),
+                    ("plan_retention", "Moved to a plan that keeps less"),
+                ],
+                max_length=32,
+            ),
+        ),
     ]

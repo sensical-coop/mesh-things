@@ -643,7 +643,10 @@ class Owners:
         """Revoke an owner's plan, which returns the account to Free. Superusers only.
 
         Nothing the account holds is removed; anything beyond the Free limits
-        stays, and only new meshes, devices, sources and sinks are refused.
+        stays, and only new meshes, devices, sources and sinks are refused. While
+        plans are enforced, readings older than Free keeps are scheduled for
+        deletion after the grace period, as any deletion is, and the deletion is
+        cancelled if the account is granted a plan that keeps them first.
         """
 
     def plan_get(self, owner_id: str) -> Any:
@@ -654,7 +657,10 @@ class Owners:
 
         Replaces any earlier grant, including its limits. The owner is not
         emailed. Nothing the account already holds is removed if the new limits
-        are lower; only new meshes, devices, sources and sinks are refused.
+        are lower; only new meshes, devices, sources and sinks are refused. A
+        plan that keeps readings for less time schedules the older ones for
+        deletion after the grace period, while plans are enforced; one that
+        keeps them longer cancels any such deletion still pending.
 
         Args:
             plan: Code of the plan. Required.
@@ -754,7 +760,9 @@ class Plans:
         The new limits apply to every account on the plan straight away, except
         where an account's grant sets its own. Nothing an account already holds
         is removed when a limit goes down; only new meshes, devices, sources and
-        sinks are refused.
+        sinks are refused. A shorter `retention_days` schedules the readings it
+        no longer keeps for deletion after the grace period, for every account
+        on the plan.
 
         Args:
             name: Name shown to owners.
@@ -763,6 +771,8 @@ class Plans:
             max_active_devices: Active devices per account. Null is unlimited.
             max_sources: Sources per account. Null is unlimited.
             max_sinks: Sinks per account. Null is unlimited.
+            retention_days: Days of readings kept, deleted daily past that while
+                plans are enforced. Null keeps them for as long as the terms do.
             is_public: Whether owners see the plan and can ask for it.
             sort_order: Position in the list, lowest first.
         """
@@ -1975,7 +1985,10 @@ class AsyncOwners:
         """Revoke an owner's plan, which returns the account to Free. Superusers only.
 
         Nothing the account holds is removed; anything beyond the Free limits
-        stays, and only new meshes, devices, sources and sinks are refused.
+        stays, and only new meshes, devices, sources and sinks are refused. While
+        plans are enforced, readings older than Free keeps are scheduled for
+        deletion after the grace period, as any deletion is, and the deletion is
+        cancelled if the account is granted a plan that keeps them first.
         """
 
     async def plan_get(self, owner_id: str) -> Any:
@@ -1986,7 +1999,10 @@ class AsyncOwners:
 
         Replaces any earlier grant, including its limits. The owner is not
         emailed. Nothing the account already holds is removed if the new limits
-        are lower; only new meshes, devices, sources and sinks are refused.
+        are lower; only new meshes, devices, sources and sinks are refused. A
+        plan that keeps readings for less time schedules the older ones for
+        deletion after the grace period, while plans are enforced; one that
+        keeps them longer cancels any such deletion still pending.
 
         Args:
             plan: Code of the plan. Required.
@@ -2086,7 +2102,9 @@ class AsyncPlans:
         The new limits apply to every account on the plan straight away, except
         where an account's grant sets its own. Nothing an account already holds
         is removed when a limit goes down; only new meshes, devices, sources and
-        sinks are refused.
+        sinks are refused. A shorter `retention_days` schedules the readings it
+        no longer keeps for deletion after the grace period, for every account
+        on the plan.
 
         Args:
             name: Name shown to owners.
@@ -2095,6 +2113,8 @@ class AsyncPlans:
             max_active_devices: Active devices per account. Null is unlimited.
             max_sources: Sources per account. Null is unlimited.
             max_sinks: Sinks per account. Null is unlimited.
+            retention_days: Days of readings kept, deleted daily past that while
+                plans are enforced. Null keeps them for as long as the terms do.
             is_public: Whether owners see the plan and can ask for it.
             sort_order: Position in the list, lowest first.
         """

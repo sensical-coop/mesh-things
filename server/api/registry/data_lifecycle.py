@@ -22,7 +22,6 @@ import structlog
 from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 
 from mesh_things import protocols
@@ -436,7 +435,8 @@ def enforce_plan_retention(now: datetime) -> int:
 
     Only while plans are enforced, and only for plans with a `retention_days`: Free, as
     seeded. Readings go from the time-series store and the archive alike; superusers' meshes
-    are never trimmed. A failure is logged and the pass is tried again on the next run.
+    are never trimmed, nor are meshes whose move to the plan is still in its grace period.
+    A failure is logged and the pass is tried again on the next run.
 
     Returns:
         How many meshes were trimmed.
@@ -451,13 +451,12 @@ def enforce_plan_retention(now: datetime) -> int:
         return 0
     store = get_data_store()
     trimmed = failed = 0
+    in_grace = DataDeletion.objects.filter(
+        reason=DataDeletionReason.PLAN_RETENTION, status=DataDeletionStatus.PENDING
+    ).values("mesh_id")
     for plan in Plan.objects.filter(retention_days__isnull=False):
         until = now - timedelta(days=plan.retention_days)
-        meshes = Mesh.objects.filter(owner__is_superuser=False)
-        if plan.code == plans.FREE:
-            meshes = meshes.filter(Q(owner__account_plan__isnull=True) | Q(owner__account_plan__plan=plan))
-        else:
-            meshes = meshes.filter(owner__account_plan__plan=plan)
+        meshes = Mesh.objects.filter(owner__in=plans.owners_on(plan)).exclude(id__in=in_grace)
         for mesh_id in meshes.values_list("id", flat=True):
             try:
                 store.delete_mesh_readings(str(mesh_id), until)
@@ -469,6 +468,35 @@ def enforce_plan_retention(now: datetime) -> int:
     if failed:
         cache.delete(PLAN_RETENTION_KEY)
     return trimmed
+
+
+def reschedule_plan_retention(owner: Owner, old_days: int | None, new_days: int | None) -> int:
+    """After an account's retention goes from `old_days` to `new_days`, schedule or cancel what it deletes.
+
+    A plan that keeps less schedules a deletion per mesh, like any other: the readings older
+    than the new period go after the grace period, and the daily pass leaves those meshes
+    alone until then. Moving back to a plan that keeps as much or more cancels any still
+    pending. Nothing happens while plans are not enforced, nor for superusers.
+
+    Returns:
+        How many deletions were scheduled.
+    """
+    if owner.is_superuser or not plans.limits_enabled():
+        return 0
+    mesh_ids = list(Mesh.objects.filter(owner=owner).values_list("id", flat=True))
+    cancel_mesh_deletions(mesh_ids, DataDeletionReason.PLAN_RETENTION, None)
+    if not plans.keeps_less(new_days, old_days):
+        return 0
+    # The readings the new period would no longer keep on the day the deletion runs.
+    data_until = timezone.now() + timedelta(days=settings.DATA_DELETION_GRACE_DAYS) - timedelta(days=new_days)
+    for mesh_id in mesh_ids:
+        schedule_mesh_deletion(mesh_id, DataDeletionReason.PLAN_RETENTION, data_until=data_until)
+    return len(mesh_ids)
+
+
+def reschedule_plan_retention_for(plan: Plan, old_days: int | None) -> int:
+    """`reschedule_plan_retention` for every account on `plan`, after its `retention_days` changed."""
+    return sum(reschedule_plan_retention(owner, old_days, plan.retention_days) for owner in plans.owners_on(plan))
 
 
 def run_pass(now: datetime | None = None) -> dict:

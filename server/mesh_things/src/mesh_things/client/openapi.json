@@ -2308,7 +2308,7 @@
       },
       "put": {
         "operationId": "owners_plan_update",
-        "description": "Put an owner on a plan, with limits of their own where agreed. Superusers only.\n\nReplaces any earlier grant, including its limits. The owner is not\nemailed. Nothing the account already holds is removed if the new limits\nare lower; only new meshes, devices, sources and sinks are refused.\n\nArgs:\n    plan: Code of the plan. Required.\n    max_meshes: Meshes for this account, in place of the plan's. Null\n        keeps the plan's.\n    max_active_devices: Active devices for this account. Null keeps the\n        plan's.\n    max_sources: Sources for this account. Null keeps the plan's.\n    max_sinks: Sinks for this account. Null keeps the plan's.\n    note: Why the plan was granted, for example the agreement it comes\n        from. Shown to the owner.",
+        "description": "Put an owner on a plan, with limits of their own where agreed. Superusers only.\n\nReplaces any earlier grant, including its limits. The owner is not\nemailed. Nothing the account already holds is removed if the new limits\nare lower; only new meshes, devices, sources and sinks are refused. A\nplan that keeps readings for less time schedules the older ones for\ndeletion after the grace period, while plans are enforced; one that\nkeeps them longer cancels any such deletion still pending.\n\nArgs:\n    plan: Code of the plan. Required.\n    max_meshes: Meshes for this account, in place of the plan's. Null\n        keeps the plan's.\n    max_active_devices: Active devices for this account. Null keeps the\n        plan's.\n    max_sources: Sources for this account. Null keeps the plan's.\n    max_sinks: Sinks for this account. Null keeps the plan's.\n    note: Why the plan was granted, for example the agreement it comes\n        from. Shown to the owner.",
         "parameters": [
           {
             "in": "path",
@@ -2366,7 +2366,7 @@
       },
       "delete": {
         "operationId": "owners_plan_destroy",
-        "description": "Revoke an owner's plan, which returns the account to Free. Superusers only.\n\nNothing the account holds is removed; anything beyond the Free limits\nstays, and only new meshes, devices, sources and sinks are refused.",
+        "description": "Revoke an owner's plan, which returns the account to Free. Superusers only.\n\nNothing the account holds is removed; anything beyond the Free limits\nstays, and only new meshes, devices, sources and sinks are refused. While\nplans are enforced, readings older than Free keeps are scheduled for\ndeletion after the grace period, as any deletion is, and the deletion is\ncancelled if the account is granted a plan that keeps them first.",
         "parameters": [
           {
             "in": "path",
@@ -3362,7 +3362,7 @@
     "/plans/{plan_code}": {
       "patch": {
         "operationId": "plans_partial_update",
-        "description": "Change a plan's name, description or limits. Superusers only.\n\nThe new limits apply to every account on the plan straight away, except\nwhere an account's grant sets its own. Nothing an account already holds\nis removed when a limit goes down; only new meshes, devices, sources and\nsinks are refused.\n\nArgs:\n    name: Name shown to owners.\n    description: Short description shown to owners.\n    max_meshes: Meshes per account. Null is unlimited.\n    max_active_devices: Active devices per account. Null is unlimited.\n    max_sources: Sources per account. Null is unlimited.\n    max_sinks: Sinks per account. Null is unlimited.\n    is_public: Whether owners see the plan and can ask for it.\n    sort_order: Position in the list, lowest first.",
+        "description": "Change a plan's name, description or limits. Superusers only.\n\nThe new limits apply to every account on the plan straight away, except\nwhere an account's grant sets its own. Nothing an account already holds\nis removed when a limit goes down; only new meshes, devices, sources and\nsinks are refused. A shorter `retention_days` schedules the readings it\nno longer keeps for deletion after the grace period, for every account\non the plan.\n\nArgs:\n    name: Name shown to owners.\n    description: Short description shown to owners.\n    max_meshes: Meshes per account. Null is unlimited.\n    max_active_devices: Active devices per account. Null is unlimited.\n    max_sources: Sources per account. Null is unlimited.\n    max_sinks: Sinks per account. Null is unlimited.\n    retention_days: Days of readings kept, deleted daily past that while\n        plans are enforced. Null keeps them for as long as the terms do.\n    is_public: Whether owners see the plan and can ask for it.\n    sort_order: Position in the list, lowest first.",
         "parameters": [
           {
             "in": "path",
@@ -10186,10 +10186,11 @@
         "enum": [
           "mesh_deleted",
           "source_detached",
-          "terms_lapsed"
+          "terms_lapsed",
+          "plan_retention"
         ],
         "type": "string",
-        "description": "* `mesh_deleted` - Mesh deleted\n* `source_detached` - Mesh moved off its source\n* `terms_lapsed` - Source terms lapsed"
+        "description": "* `mesh_deleted` - Mesh deleted\n* `source_detached` - Mesh moved off its source\n* `terms_lapsed` - Source terms lapsed\n* `plan_retention` - Moved to a plan that keeps less"
       },
       "ResendVerification": {
         "type": "object",

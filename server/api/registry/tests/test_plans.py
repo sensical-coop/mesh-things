@@ -3,6 +3,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import redis
+from django.conf import settings
 from django.core import mail
 from django.core.cache import cache
 from django.test import override_settings
@@ -10,7 +11,7 @@ from django.utils import timezone
 
 from registry import data_lifecycle, emailing, plans
 from registry.management.commands.consume_device_sightings import Command as Sightings
-from registry.models import AccountPlan, Device, Plan, PlanLimitHit, PlanRequest
+from registry.models import AccountPlan, DataDeletion, Device, Plan, PlanLimitHit, PlanRequest
 from registry.terms import terms
 
 from .helpers import RegistryTestCase
@@ -378,13 +379,63 @@ class PlanRetentionTests(PlanTestCase):
 
         self.assertEqual(self.trimmed(), {self.free_mesh["id"]: now - timedelta(days=180)})
 
+    def revoke(self, owner):
+        self.client.delete(f"/owners/{owner['id']}/plan", **self.auth_headers(self.admin))
+
+    def grant(self, owner, code):
+        self.client.put(f"/owners/{owner['id']}/plan", {"plan": code}, format="json", **self.auth_headers(self.admin))
+
     @LIMITED
-    def test_an_account_revoked_to_free_is_trimmed_too(self):
-        self.client.delete(f"/owners/{self.paying['id']}/plan", **self.auth_headers(self.admin))
+    def test_moving_to_free_schedules_the_older_readings_for_deletion_after_the_grace_period(self):
+        before = timezone.now()
+        self.revoke(self.paying)
 
+        deletion = DataDeletion.objects.get(mesh_id=self.paying_mesh["id"])
+        grace = timedelta(days=settings.DATA_DELETION_GRACE_DAYS)
+        self.assertEqual((deletion.reason, deletion.status), ("plan_retention", "pending"))
+        self.assertGreaterEqual(deletion.delete_after, before + grace)
+        self.assertEqual(deletion.data_until.replace(microsecond=0), (deletion.delete_after - timedelta(days=180)).replace(microsecond=0))
+        # In its grace period the daily pass leaves the mesh alone.
         data_lifecycle.enforce_plan_retention(timezone.now())
+        self.assertEqual(set(self.trimmed()), {self.free_mesh["id"]})
 
+    @LIMITED
+    def test_the_scheduled_deletion_removes_what_free_does_not_keep_then_the_daily_pass_takes_over(self):
+        self.revoke(self.paying)
+        deletion = DataDeletion.objects.get(mesh_id=self.paying_mesh["id"])
+
+        data_lifecycle.purge_due_deletions(deletion.delete_after)
+
+        self.assertEqual(self.trimmed(), {self.paying_mesh["id"]: deletion.data_until})
+        cache.delete(data_lifecycle.PLAN_RETENTION_KEY)
+        self.fake_store.delete_mesh_readings.reset_mock()
+        data_lifecycle.enforce_plan_retention(deletion.delete_after)
         self.assertEqual(set(self.trimmed()), {self.free_mesh["id"], self.paying_mesh["id"]})
+
+    @LIMITED
+    def test_moving_back_up_in_the_grace_period_cancels_the_deletion(self):
+        self.revoke(self.paying)
+        self.grant(self.paying, "large")
+
+        self.assertEqual(DataDeletion.objects.get(mesh_id=self.paying_mesh["id"]).status, "cancelled")
+
+    @LIMITED
+    def test_shortening_a_plans_retention_schedules_its_accounts_deletions(self):
+        resp = self.client.patch("/plans/medium", {"retention_days": 365}, format="json", **self.auth_headers(self.admin))
+        self.assertEqual(resp.status_code, 200)
+
+        deletion = DataDeletion.objects.get(mesh_id=self.paying_mesh["id"])
+        self.assertEqual(deletion.reason, "plan_retention")
+        self.assertFalse(DataDeletion.objects.filter(mesh_id=self.free_mesh["id"]).exists())
+
+        self.client.patch("/plans/medium", {"retention_days": None}, format="json", **self.auth_headers(self.admin))
+        deletion.refresh_from_db()
+        self.assertEqual(deletion.status, "cancelled")
+
+    def test_nothing_is_scheduled_while_plans_are_not_enforced(self):
+        self.revoke(self.paying)
+
+        self.assertFalse(DataDeletion.objects.exists())
 
     @LIMITED
     def test_it_runs_once_a_day_and_again_after_a_failure(self):

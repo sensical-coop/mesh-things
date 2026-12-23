@@ -406,6 +406,7 @@ class DataDeletionReason(models.TextChoices):
     MESH_DELETED = "mesh_deleted", "Mesh deleted"
     SOURCE_DETACHED = "source_detached", "Mesh moved off its source"
     TERMS_LAPSED = "terms_lapsed", "Source terms lapsed"
+    PLAN_RETENTION = "plan_retention", "Moved to a plan that keeps less"
 
 
 class DataDeletionStatus(models.TextChoices):
