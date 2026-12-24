@@ -9,7 +9,7 @@ from mesh_things.catalog import telemetry_variants
 from mesh_things.channels import QUALITY_KIND
 from mesh_things.units import QUALITY_CHANNELS, quantity_kind_for
 
-from registry.measurement_catalog_seed import defaults_for
+from registry.measurement_catalog_seed import VARIANT_SEED, defaults_for, variant_name
 from registry.models import MeasurementType, TelemetryVariant, TelemetryVariantMeasurement
 
 # The data-quality metrics quality_worker writes to InfluxDB's `quality` measurement.
@@ -38,14 +38,23 @@ class Command(BaseCommand):
         variants = list(telemetry_variants())
         created, backfilled = Counter(), Counter()
 
-        for payload_kind, name, field_names in variants:
+        for payload_kind, message_name, field_names in variants:
+            description, interval = VARIANT_SEED.get(payload_kind, (None, None))
+            curated_variant = {
+                "name": variant_name(message_name),
+                "description": description,
+                "default_reading_interval_seconds": interval,
+            }
             telemetry_variant, was_created = TelemetryVariant.objects.get_or_create(
-                payload_kind=payload_kind, defaults={"name": name}
+                payload_kind=payload_kind, defaults=curated_variant
             )
             created["variants"] += was_created
             # Sensor discovery creates variants bare, so an existing row may have no name.
             if not was_created:
-                backfilled["variants"] += _fill_blanks(telemetry_variant, name=name)
+                # Earlier seeds named a variant after its protobuf message ("EnvironmentMetrics").
+                if telemetry_variant.name == message_name:
+                    telemetry_variant.name = None
+                backfilled["variants"] += _fill_blanks(telemetry_variant, **curated_variant)
 
             for field_name in field_names:
                 curated = defaults_for(payload_kind, field_name)
