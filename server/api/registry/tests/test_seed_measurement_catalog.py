@@ -79,6 +79,20 @@ class SeedMeasurementCatalogTests(TestCase):
         self.assertEqual(row.quantity_kind, "physical_property")
         self.assertEqual(row.description, "Temperature measured")
 
+    def test_seeds_readable_display_names(self):
+        call_command("seed_measurement_catalog", stdout=StringIO())
+
+        names = dict(
+            MeasurementType.objects.filter(payload_kind="telemetry:air_quality_metrics").values_list(
+                "field_name", "display_name"
+            )
+        )
+        self.assertEqual(names["pm25_standard"], "PM2.5 standard")
+        self.assertEqual(names["particles_03um"], "Particles 0.3 µm")
+        self.assertEqual(names["pm_voc_idx"], "PM VOC index")
+        uptime = MeasurementType.objects.get(payload_kind="telemetry:device_metrics", field_name="uptime_seconds")
+        self.assertEqual(uptime.display_name, "Uptime")
+
     def test_every_catalogued_protobuf_field_has_curated_data(self):
         call_command("seed_measurement_catalog", stdout=StringIO())
 
@@ -126,8 +140,18 @@ class SeedMeasurementCatalogTests(TestCase):
 
         call_command("seed_measurement_catalog", stdout=StringIO())
 
+        variant = TelemetryVariant.objects.get(payload_kind="telemetry:environment_metrics")
+        self.assertEqual(variant.name, "Environment Metrics")
+        self.assertEqual(variant.default_reading_interval_seconds, 1800)
+        self.assertIn("telemetry.environment_measurement_enabled", variant.description)
+
+    def test_renames_a_variant_an_earlier_seed_named_after_its_message(self):
+        TelemetryVariant.objects.create(payload_kind="telemetry:air_quality_metrics", name="AirQualityMetrics")
+
+        call_command("seed_measurement_catalog", stdout=StringIO())
+
         self.assertEqual(
-            TelemetryVariant.objects.get(payload_kind="telemetry:environment_metrics").name, "EnvironmentMetrics"
+            TelemetryVariant.objects.get(payload_kind="telemetry:air_quality_metrics").name, "Air Quality Metrics"
         )
 
     def test_never_overwrites_a_curated_variant_name(self):
