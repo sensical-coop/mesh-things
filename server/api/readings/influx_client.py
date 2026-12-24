@@ -50,7 +50,7 @@ def _flux_time(moment: datetime) -> str:
 def _parse_alarm_cursor(before: str) -> tuple[datetime, int]:
     """A `before` value: a timestamp, kept to the microsecond, or `<timestamp>~<n>` from a previous page."""
     text, sep, skipped = before.strip().partition("~")
-    if sep and not (skipped.isdigit() and int(skipped) <= 100_000):
+    if sep and not skipped.isdigit():
         raise ValueError(f"Invalid before: {before!r}")
     try:
         moment = datetime.fromisoformat(text.replace("Z", "+00:00"))

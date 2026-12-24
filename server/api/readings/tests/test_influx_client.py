@@ -518,6 +518,11 @@ class AlarmListFluxTests(SimpleTestCase):
         self.assertEqual([row["node_id"] for row in rows], [2])
         self.assertEqual(cursor, "2026-12-24T10:00:00.000000Z~2")
 
+    def test_a_cursor_takes_any_count_it_may_have_given(self):
+        self.flux(before="2026-12-24T10:00:00.000000Z~250000", limit=1)
+
+        self.assertIn("limit(n: 250001)", self.client._query_api.query.call_args.args[0])
+
     def test_a_page_that_is_not_full_has_no_cursor(self):
         self.client._query_api.query.return_value = [_FakeTable([self.alarm(10, 3)])]
 
