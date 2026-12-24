@@ -2,11 +2,15 @@
 import json
 from unittest.mock import MagicMock, patch
 
+from common.dedup import PacketDedup
 from pipeline.decode_consumer import DecodeConsumer
+
+from .test_dedup import FakeRedis
 
 
 class _Record:
     def __init__(self, offset, value=b"raw"):
+        self.topic, self.partition = "mesh.telemetry.raw.v1", 0
         self.offset = offset
         self.value = value
         self.timestamp = 1_700_000_000_000
@@ -22,6 +26,7 @@ def _make_consumer():
     consumer.raw_consumer = MagicMock()
     consumer.gateway_state = {}
     consumer.rejected_nodes = set()
+    consumer.dedup = PacketDedup(FakeRedis(), ttl_seconds=60)
     return consumer
 
 def _events(node_id: int) -> dict:

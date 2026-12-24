@@ -245,8 +245,8 @@ class EmqxClient:
         resp.raise_for_status()
         return resp.json().get("rules", [])
 
-    def _ensure_rule(self, read, write, rule: dict, actions: tuple[str, ...], first: bool = False) -> None:
-        """Add `rule` to a shared rule list unless one there already covers it.
+    def _ensure_rule(self, read, write, rule: dict, actions: tuple[str, ...], first: bool = False) -> bool:
+        """Add `rule` to a shared rule list unless one there already covers it; return whether it was missing.
 
         EMQX applies the first matching rule in a list. With `first`, the rule only
         counts when no allow comes before it, and is otherwise moved to the front.
@@ -255,12 +255,12 @@ class EmqxClient:
         concurrent writer (another registry process, or another stack on the same
         broker) can drop the rule just added. It is read back and written again until it
         stays. A writer that posts a stale list after that read can still drop it; the
-        next sink creation or `sync_sinks` puts it back.
+        next data lifecycle pass puts it back.
         """
         for attempt in range(RULE_WRITE_ATTEMPTS + 1):
             rules = read()
             if _in_effect(rules, rule, actions, first):
-                return
+                return attempt > 0
             if attempt == RULE_WRITE_ATTEMPTS:
                 break
             if first:
@@ -273,29 +273,33 @@ class EmqxClient:
         resp = self._request("POST", AUTHZ_ALL, json={"rules": rules})
         resp.raise_for_status()
 
-    def apply_sink_namespace(self) -> None:
+    def apply_sink_namespace(self) -> bool:
         """Let the dispatcher publish sink topics and stop every other client using them.
 
         The dispatcher's user and the rules for everyone may be shared with other namespaces
         on the broker, such as a dev stack's, so this one's rules are added rather than
         replacing theirs.
+
+        Returns:
+            Whether a rule was missing and had to be written again.
         """
         root = f"{sinks.topic_root()}/#"
         username = sinks.dispatcher_username()
         user_path = f"{AUTHZ_USERS}/{quote(username, safe='')}"
-        self._ensure_rule(
+        dispatcher_missing = self._ensure_rule(
             lambda: self._get_rules(user_path),
             lambda rules: self._put_user_rules(username, rules),
             {"topic": root, "permission": "allow", "action": "publish"},
             ("publish", "all"),
         )
-        self._ensure_rule(
+        deny_missing = self._ensure_rule(
             lambda: self._get_rules(AUTHZ_ALL),
             self._write_all_rules,
             {"topic": root, "permission": "deny", "action": "all"},
             ("all",),
             first=True,
         )
+        return dispatcher_missing or deny_missing
 
     def authorization_problem(self) -> str | None:
         """Return why the registry's rules would not apply, or None when the built-in database is checked first."""

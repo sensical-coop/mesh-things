@@ -1,3 +1,4 @@
+import asyncio
 import io
 from unittest.mock import MagicMock
 
@@ -241,3 +242,39 @@ def test_derived_rows_of_two_postprocessings_at_the_same_time_are_both_kept():
 
 def test_decoded_rows_have_no_postprocessing_id():
     assert _flatten(_record(1, MESH_A))["postprocessing_id"] is None
+
+
+class _StopLoop(Exception):
+    pass
+
+
+def _run_poll_loop(writer, *polls):
+    """Run write_kafka_s3 over the given poll results, then stop it."""
+    writer.kafka_consumer = MagicMock()
+    writer.kafka_consumer.poll.side_effect = [*polls, _StopLoop()]
+    with pytest.raises(_StopLoop):
+        asyncio.run(writer.write_kafka_s3())
+
+
+def _poll(*events):
+    return {"tp": [SimpleNamespace(value=json.dumps(e).encode()) for e in events]}
+
+
+def test_a_poll_with_nothing_to_archive_is_committed():
+    # Later copies of a packet, or devices that did not opt in: progress all the same.
+    writer = _make_s3_writer()
+    writer.archived = {f"{MESH_A}:1"}
+
+    _run_poll_loop(writer, _poll({**_record(1, MESH_A), "duplicate": True}, _record(2, MESH_A)))
+
+    writer.kafka_consumer.commit.assert_called_once()
+    assert writer.s3_client.put_count == 0
+
+
+def test_rows_waiting_for_a_flush_are_not_committed():
+    writer = _make_s3_writer()
+    writer.archived = {f"{MESH_A}:1"}
+
+    _run_poll_loop(writer, _poll(_record(1, MESH_A)), _poll({**_record(1, MESH_A), "duplicate": True}))
+
+    writer.kafka_consumer.commit.assert_not_called()

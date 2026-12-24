@@ -301,6 +301,8 @@ class ExportEmailTests(ExportTestCase):
         self.assertEqual(mimetype, "text/html")
         self.assertIn('href="https://s3.example.org/x.zip?X-Amz-Date=1&amp;X-Amz-Signature=2"', html)
         self.assertIn("2.0 KB", html)
+        self.assertIn('src="cid:mesh-things-logo"', html)
+        self.assertEqual(message.message().get_content_type(), "multipart/related")
 
     def test_the_owner_is_emailed_why_it_failed(self):
         job = exports.fail(exports.get(self.request_export()["id"]), "No readings in that range")
@@ -315,7 +317,7 @@ class ExportEmailTests(ExportTestCase):
     def test_a_mail_failure_does_not_fail_the_export(self):
         job = exports.fail(exports.get(self.request_export()["id"]), "boom")
 
-        with patch.object(export_worker.EmailMultiAlternatives, "send", side_effect=OSError("smtp down")):
+        with patch.object(export_worker.HtmlEmail, "send", side_effect=OSError("smtp down")):
             export_worker.notify(job)
 
 

@@ -46,6 +46,13 @@ class RecordTracerouteTests(TopologyTestCase):
         self.assertEqual(set(links), {(A, R1, "traceroute"), (R1, B, "traceroute")})
         self.assertEqual(links[(A, R1, "traceroute")].last_snr, 6.0)
 
+    def test_a_later_copy_marked_as_a_duplicate_still_names_its_gateway(self):
+        # The decoder marks copies after the first; topology needs every gateway that heard one.
+        topology.record_decoded(_reply(self.mesh_id, gateway_id=100), now=NOW)
+        topology.record_decoded({**_reply(self.mesh_id, gateway_id=200), "duplicate": True}, now=NOW + timedelta(seconds=5))
+
+        self.assertEqual(Traceroute.objects.get().gateway_ids, [100, 200])
+
     def test_a_second_gateway_adds_itself_and_only_the_new_hops(self):
         topology.record_decoded(_reply(self.mesh_id, gateway_id=100), now=NOW)
         topology.record_decoded(

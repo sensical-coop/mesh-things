@@ -22,6 +22,7 @@ from aiohttp import web
 from kafka import KafkaConsumer, KafkaProducer
 
 from common import postprocessing
+from common.dedup import is_duplicate
 from common.postprocessing import stream
 from pipeline.config_state import replay_consumer, replay_to_end
 from tools.healthcheck import KafkaConsumerHealth
@@ -107,6 +108,8 @@ class PostprocessingConsumer:
         The device's join state is read from `staged` once the batch has changed it, and the new
         state is left there for `process_batch` to save after the derived events are published.
         """
+        if is_duplicate(event):
+            return []
         key = stream.device_key(event.get("mesh_id"), event.get("node_id"))
         raw = self.configs.get(key)
         if not raw:

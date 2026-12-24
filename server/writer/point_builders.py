@@ -18,6 +18,8 @@ from mesh_things.channels import (
 )
 from mesh_things.timestamps import MIN_FEASIBLE_TIME, resolve_timestamp
 
+from common.dedup import is_duplicate
+
 log = structlog.get_logger()
 
 # payload_kind values that are intentionally not persisted (logged at debug though).
@@ -182,6 +184,8 @@ def get_points(event: dict) -> list[Point]:
     if "detector" in event:  # alarm event, not a decoded telemetry message
         return build_alarm_points(event)
 
+    if is_duplicate(event):
+        return []
     payload_kind = event.get("payload_kind", "") or ""
     if payload_kind in SKIP_PAYLOAD_KINDS:
         log.debug("Skipping payload kind", payload_kind=payload_kind)

@@ -10,15 +10,19 @@ terms never lapse. With terms not enforced (a self-hosted instance) none of this
 and anything a lapse paused is resumed. Each step is idempotent, so `run_pass` can
 resume after a failure.
 
-Each pass also discards sink consumers' broker sessions that have been offline too long or
-queued too much, which the broker's own limits would let grow for weeks, tells operators
-about sources that stay disconnected and sinks nobody is connected to, and reminds owners of
-meshes on a deprecated protocol version. Once a day, while plans are enforced, it deletes
-readings older than their plan keeps (six months on Free) from its accounts' meshes.
+Each pass also restores the sinks' broker rules if another writer on the shared broker dropped
+them, discards sink consumers' broker sessions that have been offline too long or queued too
+much, which the broker's own limits would let grow for weeks, tells operators about sources
+that stay disconnected and sinks nobody is connected to, reminds owners of meshes on a
+deprecated protocol version, and repairs the decoder's gateway keys and rejected nodes where
+a failed publish left them out of step (`decoder_state`). Once a day, while plans are
+enforced, it deletes readings older than their plan keeps (six months on Free) from its
+accounts' meshes.
 """
 from datetime import datetime, timedelta
 
 import structlog
+from django.db.models import F
 from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
@@ -52,7 +56,7 @@ from .models import (
     TermsAcceptance,
     TermsKind,
 )
-from . import plans, topology
+from . import decoder_state, plans, topology
 from .status_alerts import (
     check_protocol_mismatches,
     check_silent_sources,
@@ -63,6 +67,9 @@ from .status_alerts import (
 from .terms import terms, terms_enforced, text_hash
 
 log = structlog.get_logger()
+
+# Longer than a writer's flush interval or any lag it catches up on.
+RECHECK_DONE_DELETIONS_DAYS = 7
 
 PLAN_RETENTION_KEY = "lifecycle:plan-retention-pass"
 # A little under a day, so an hourly pass does not slip a day each time.
@@ -350,6 +357,25 @@ def _stale_session_reason(session: dict, now: datetime) -> str | None:
     return None
 
 
+def restore_sink_rules() -> int:
+    """Write the sinks' broker rules back when another writer on the shared broker dropped them.
+
+    Returns:
+        1 when a rule was missing and restored, else 0.
+    """
+    if not env_str("REGISTRY__EMQX_API_URL") or not Sink.objects.exists():
+        return 0
+    try:
+        restored = get_emqx_client().apply_sink_namespace()
+    except Exception as e:
+        log.warning("sink_rules_check_failed", error=str(e))
+        return 0
+    if restored:
+        # While it was missing, any client the broker's other rules let in could read or publish sink topics.
+        log.warning("sink_rules_restored")
+    return int(restored)
+
+
 def discard_stale_sink_sessions(now: datetime) -> int:
     """Drop sink consumers' sessions offline past SINKS_MAX_OFFLINE_HOURS or queueing past SINKS_MAX_QUEUED.
 
@@ -380,31 +406,61 @@ def discard_stale_sink_sessions(now: datetime) -> int:
 
 def purge_due_deletions(now: datetime) -> int:
     """Delete the readings of every deletion past its grace period. Failures are retried next pass."""
+    due = DataDeletion.objects.filter(status=DataDeletionStatus.PENDING, delete_after__lte=now)
+    return sum(run_deletion(deletion, now) for deletion in due)
+
+
+def run_deletion(deletion: DataDeletion, now: datetime) -> bool:
+    """Delete one deletion's readings and record the outcome; a failure leaves it pending, with its error.
+
+    Only the lifecycle worker runs deletions, so two never run at once. A renewal can still
+    cancel one in between, so its status is read again first, and the outcome is only
+    written while it is still pending.
+    """
+    deletion.refresh_from_db()
+    if deletion.status != DataDeletionStatus.PENDING:
+        return False
+    still_pending = DataDeletion.objects.filter(pk=deletion.pk, status=DataDeletionStatus.PENDING)
+    if deletion.reason == DataDeletionReason.PLAN_RETENTION and not _plan_retention_still_due(deletion):
+        still_pending.update(status=DataDeletionStatus.CANCELLED, completed_at=timezone.now())
+        log.info("Plan retention deletion cancelled, the plan now keeps the readings", deletion_id=str(deletion.id))
+        return False
+    try:
+        get_data_store().delete_mesh_readings(str(deletion.mesh_id), deletion.data_until or now)
+    except Exception as e:
+        still_pending.update(attempts=F("attempts") + 1, last_error=str(e)[:2000])
+        log.warning("data_deletion_failed", deletion_id=str(deletion.id), error=str(e))
+        return False
+    done = still_pending.update(
+        status=DataDeletionStatus.DONE, attempts=F("attempts") + 1, last_error="", completed_at=timezone.now()
+    )
+    log.info("Data deletion done", deletion_id=str(deletion.id), mesh_id=str(deletion.mesh_id), reason=deletion.reason)
+    return bool(done)
+
+
+def recheck_done_deletions(now: datetime) -> int:
+    """Repeat each deletion done in the last week, so readings that reached the stores after it ran go too.
+
+    Writers can still hold a mesh's readings when its deletion runs: the archive writer buffers
+    them until its next flush, and either writer can lag behind Kafka. A deletion is repeated up
+    to its own cutoff, or up to `now` for a mesh that no longer exists. It stays done either way;
+    a failure is logged and tried again the next day.
+    """
+    since = now - timedelta(days=RECHECK_DONE_DELETIONS_DAYS)
     store = get_data_store()
-    done = 0
-    for deletion in DataDeletion.objects.filter(status=DataDeletionStatus.PENDING, delete_after__lte=now):
-        if deletion.reason == DataDeletionReason.PLAN_RETENTION and not _plan_retention_still_due(deletion):
-            DataDeletion.objects.filter(pk=deletion.pk, status=DataDeletionStatus.PENDING).update(
-                status=DataDeletionStatus.CANCELLED, completed_at=timezone.now()
-            )
-            log.info("Plan retention deletion cancelled, the plan now keeps the readings", deletion_id=str(deletion.id))
-            continue
+    rechecked = 0
+    for deletion in DataDeletion.objects.filter(status=DataDeletionStatus.DONE, completed_at__gte=since):
+        if Mesh.objects.filter(pk=deletion.mesh_id).exists():
+            until = deletion.data_until or deletion.completed_at
+        else:
+            until = now
         try:
-            store.delete_mesh_readings(str(deletion.mesh_id), deletion.data_until or now)
+            store.delete_mesh_readings(str(deletion.mesh_id), until)
         except Exception as e:
-            deletion.attempts += 1
-            deletion.last_error = str(e)[:2000]
-            deletion.save(update_fields=["attempts", "last_error"])
-            log.warning("data_deletion_failed", deletion_id=str(deletion.id), error=str(e))
+            log.warning("data_deletion_recheck_failed", deletion_id=str(deletion.id), error=str(e))
             continue
-        deletion.status = DataDeletionStatus.DONE
-        deletion.attempts += 1
-        deletion.last_error = ""
-        deletion.completed_at = timezone.now()
-        deletion.save(update_fields=["status", "attempts", "last_error", "completed_at"])
-        log.info("Data deletion done", deletion_id=str(deletion.id), mesh_id=str(deletion.mesh_id), reason=deletion.reason)
-        done += 1
-    return done
+        rechecked += 1
+    return rechecked
 
 
 def _plan_retention_still_due(deletion: DataDeletion) -> bool:
@@ -579,6 +635,7 @@ def run_pass(now: datetime | None = None) -> dict:
         "deletions_done": purge_due_deletions(now),
         "plan_retention_trimmed": enforce_plan_retention(now),
         "sink_sessions_discarded": discard_stale_sink_sessions(now),
+        "sink_rules_restored": restore_sink_rules(),
         "source_alerts": check_sources(now),
         "source_rate_alerts": check_source_rates(now),
         "source_silent_alerts": check_silent_sources(now),
@@ -586,4 +643,5 @@ def run_pass(now: datetime | None = None) -> dict:
         "protocol_mismatch_alerts": check_protocol_mismatches(now),
         "disk_alerts": int(check_disk()),
         "topology_pruned": topology.prune(now),
+        "decoder_state_repairs": decoder_state.reconcile_quietly(),
     }
