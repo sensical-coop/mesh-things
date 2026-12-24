@@ -4,7 +4,15 @@ services:
     container_name: caddy
     image: caddy:2-alpine
     restart: unless-stopped
-    env_file: "../.env"
+    # Only what it reads, never the whole .env: a deploy that changes an image name there
+    # would otherwise recreate it, and nothing else in .env, secrets included, reaches it.
+    # Unset ones keep the Caddyfile's defaults. Site files in caddy/sites read none.
+    environment:
+      - CADDY_SITE_ADDRESS
+      - CADDY_KAFKAUI_ADDRESS
+      - CADDY_INFLUX_ADDRESS
+      - CADDY_MINIO_ADDRESS
+      - CADDY_S3_ADDRESS
     # Caddy is the one public entry point
     ports:
       - "80:80"
