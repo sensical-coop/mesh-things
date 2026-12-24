@@ -7,7 +7,7 @@ from django.core.management import call_command
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
-from registry import broker_hosts, data_store, emqx_client, kafka_publisher
+from registry import broker_hosts, data_store, decoder_state, emqx_client, kafka_publisher
 from registry.models import Owner, OwnerRole, TermsKind
 from registry.terms import VERSIONS
 
@@ -39,6 +39,9 @@ class RegistryTestCase(APITestCase):
         # Broker names in tests never hit DNS; tests that need an answer patch it.
         self._resolve = patch.object(broker_hosts, "resolve", return_value=[])
         self._resolve.start()
+        # Reading the decoder's state needs Kafka; tests of the repair itself fake the topics.
+        self._read_compacted = patch.object(decoder_state, "read_compacted", return_value={})
+        self._read_compacted.start()
         self.fake_store = MagicMock()
         self._original_store = data_store._store
         data_store._store = self.fake_store
@@ -49,6 +52,7 @@ class RegistryTestCase(APITestCase):
         self._emqx_configured.stop()
         data_store._store = self._original_store
         self._resolve.stop()
+        self._read_compacted.stop()
         cache.clear()
         super().tearDown()
 

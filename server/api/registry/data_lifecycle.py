@@ -13,8 +13,9 @@ resume after a failure.
 Each pass also restores the sinks' broker rules if another writer on the shared broker dropped
 them, discards sink consumers' broker sessions that have been offline too long or queued too
 much, which the broker's own limits would let grow for weeks, tells operators about sources
-that stay disconnected and sinks nobody is connected to, and reminds owners of meshes on a
-deprecated protocol version.
+that stay disconnected and sinks nobody is connected to, reminds owners of meshes on a
+deprecated protocol version, and repairs the decoder's gateway keys and rejected nodes where
+a failed publish left them out of step (`decoder_state`).
 """
 from datetime import datetime, timedelta
 
@@ -50,7 +51,7 @@ from .models import (
     TermsAcceptance,
     TermsKind,
 )
-from . import topology
+from . import decoder_state, topology
 from .status_alerts import (
     check_protocol_mismatches,
     check_silent_sources,
@@ -462,4 +463,5 @@ def run_pass(now: datetime | None = None) -> dict:
         "protocol_mismatch_alerts": check_protocol_mismatches(now),
         "disk_alerts": int(check_disk()),
         "topology_pruned": topology.prune(now),
+        "decoder_state_repairs": decoder_state.reconcile_quietly(),
     }
