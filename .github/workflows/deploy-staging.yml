@@ -1,0 +1,92 @@
+name: Deploy staging
+
+# Every push to develop builds, scans and publishes the api and pipeline images, the ones
+# staging's lite profile runs, then deploys them over SSH. Production stays a manual deploy.
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+env:
+  API_IMAGE: ghcr.io/sensical-coop/mesh-things-api
+  PIPELINE_IMAGE: ghcr.io/sensical-coop/mesh-things-pipeline
+  TRIVY_VERSION: 0.77.0
+  TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+
+jobs:
+  api:
+    name: API to staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: staging
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          for image in api pipeline; do
+            case $image in
+              api) name=$API_IMAGE; dockerfile=server/api/Dockerfile ;;
+              pipeline) name=$PIPELINE_IMAGE; dockerfile=server/Dockerfile ;;
+            esac
+            docker build -f "$dockerfile" \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              -t "$name:$GITHUB_SHA" server
+          done
+
+      - name: Install Trivy
+        run: |
+          curl -fsSL -o trivy.tgz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  trivy.tgz" | sha256sum -c -
+          tar -xzf trivy.tgz trivy
+          sudo install trivy /usr/local/bin/trivy
+
+      - name: Scan the images
+        # Reports only while the ignore list settles; HIGH and CRITICAL findings with a fix will then block.
+        run: |
+          for name in "$API_IMAGE" "$PIPELINE_IMAGE"; do
+            trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 "$name:$GITHUB_SHA"
+          done
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for name in "$API_IMAGE" "$PIPELINE_IMAGE"; do
+            docker push "$name:$GITHUB_SHA"
+            # A manual run from another branch publishes its commit, but never as develop.
+            if [ "$GITHUB_REF" = refs/heads/develop ]; then
+              docker tag "$name:$GITHUB_SHA" "$name:develop"
+              docker push "$name:develop"
+            fi
+          done
+          docker logout ghcr.io
+
+      - name: Deploy
+        # The key can only run the deploy script on the server, which takes the commit to deploy,
+        # checks the API answers, and goes back to the previous images if it does not.
+        env:
+          SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.STAGING_HOST }}
+          DEPLOY_USER: ${{ secrets.STAGING_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/staging
+          chmod 600 ~/.ssh/staging
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/staging -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" "$GITHUB_SHA"

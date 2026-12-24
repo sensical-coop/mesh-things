@@ -18,6 +18,7 @@ from kafka import KafkaConsumer
 from mesh_things import streams as stream_names
 
 from common import sinks
+from common.dedup import is_duplicate
 from pipeline.config_state import replay_consumer, replay_to_end
 from tools.env import get_bool_env
 from tools.healthcheck import KafkaConsumerHealth
@@ -90,6 +91,8 @@ async def dispatch_batch(consumer, routing: SinkRouting, stream_of: dict[str, st
             except Exception as e:
                 # Not retryable - a malformed record won't parse differently next time.
                 log.exception("Unreadable record skipped", exc_info=e)
+                continue
+            if is_duplicate(event):
                 continue
             try:
                 for topic in routing.topics(stream, event):

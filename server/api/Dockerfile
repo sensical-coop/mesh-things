@@ -28,4 +28,4 @@ USER api
 # "readings" connects read-only and must not migrate nor seed; it overrides this CMD.
 # Workers are recycled because their memory grows about 18MiB an hour (issue #56);
 # the access log is there to find which requests cause it.
-CMD ["sh", "-c", "python manage.py migrate --noinput && python manage.py provision_read_role && python manage.py seed_measurement_catalog && python manage.py seed_from_env && gunicorn api_project.wsgi:application --bind 0.0.0.0:8090 --workers 2 --max-requests 1000 --max-requests-jitter 100 --access-logfile -"]
+CMD ["sh", "-c", "python manage.py migrate --noinput && python manage.py provision_read_role && python manage.py seed_measurement_catalog && python manage.py seed_from_env && python manage.py publish_quality_config --best-effort && gunicorn api_project.wsgi:application --bind 0.0.0.0:8090 --workers 2 --max-requests 1000 --max-requests-jitter 100 --access-logfile -"]

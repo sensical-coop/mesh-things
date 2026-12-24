@@ -68,6 +68,9 @@ CONDITION_TTL_SECONDS = 2 * 24 * 3600
 # that its summaries' Message-IDs derive from, and whether the window's first email failed.
 # Deleted with the window, never expired on its own.
 RETRY_KEY_PREFIX = "registry:alarm-retry:"
+# The registration (Device id) a window's held alarms belong to, so a device deleted and
+# registered again under the same node number is never sent its predecessor's alarms.
+REGISTRATION_KEY_PREFIX = "registry:alarm-registration:"
 RETRY_MIN_SECONDS = 60
 RETRY_MAX_SECONDS = 3600
 ALARM_REMINDER_SECONDS = int(float(os.environ.get("REGISTRY__ALARM_REMINDER_HOURS", "24")) * 3600)
@@ -157,7 +160,7 @@ class Command(BaseCommand):
             # While the window's summary is failing, even an absence waits for it.
             retrying = closes_at is not None and r.hexists(RETRY_KEY_PREFIX + window, "attempts")
             if closes_at is not None and (repeat or detector != ABSENCE or retrying):
-                Command._hold(window, event)
+                Command._hold(window, event, str(device.pk))
                 log.debug("Alarm held for the summary", window=window, detector=detector)
                 return
             if closes_at is None and not repeat:
@@ -172,7 +175,7 @@ class Command(BaseCommand):
                 except Exception as e:
                     if cooldown_seconds <= 0:
                         raise
-                    Command._defer(window, event, now, e, schedule=True)
+                    Command._defer(window, event, str(device.pk), now, e, schedule=True)
                     log.warning("Alarm reminder not sent, held for the summary", window=window, detector=detector, error=str(e))
                     return
                 Command._remember(window, event, now)
@@ -188,11 +191,11 @@ class Command(BaseCommand):
                 if detector == ABSENCE:
                     redis_client().delete(ABSENCE_EMAILED_KEY_PREFIX + window)
                 raise
-            Command._defer(window, event, now, e, schedule=opened)
+            Command._defer(window, event, str(device.pk), now, e, schedule=opened)
             log.warning("Alarm email not sent, held for the summary", window=window, detector=detector, error=str(e))
 
     @staticmethod
-    def _defer(window: str, event: dict, now: float, error: Exception, schedule: bool) -> None:
+    def _defer(window: str, event: dict, registration: str, now: float, error: Exception, schedule: bool) -> None:
         """Hold an alarm whose email was not sent, for the window's summary.
 
         With `schedule`, the window is moved to its next try first, so a failure while
@@ -206,7 +209,7 @@ class Command(BaseCommand):
                 r.zadd(WINDOWS_KEY, {window: error.until})
             else:
                 Command._retry_later(window, now, first_unsent=True)
-        Command._hold(window, event)
+        Command._hold(window, event, registration)
 
     @staticmethod
     def _condition_key(window: str, detector: str | None, channel: str | None) -> str:
@@ -246,10 +249,17 @@ class Command(BaseCommand):
         return False
 
     @staticmethod
-    def _hold(window: str, event: dict) -> None:
+    def _hold(window: str, event: dict, registration: str) -> None:
         key = HELD_KEY_PREFIX + window
         field = f"{event.get('detector')}|{event.get('channel') or ''}"
         r = redis_client()
+        held_for = r.get(REGISTRATION_KEY_PREFIX + window)
+        if held_for is not None and held_for != registration:
+            # The device was deleted and registered again; the alarms held so far were its predecessor's.
+            r.delete(key)
+            # A new summary, so a new Message-ID, even if the same alarms arrive again; retries keep theirs.
+            r.hdel(RETRY_KEY_PREFIX + window, "instance")
+        r.set(REGISTRATION_KEY_PREFIX + window, registration)
         entry = json.loads(r.hget(key, field) or "null") or {
             "count": 0,
             "first_triggered_at": event.get("triggered_at"),
@@ -307,7 +317,7 @@ class Command(BaseCommand):
         if held:
             Command._send_summary_email(window, held, now)
         pipe = r.pipeline()
-        pipe.delete(key, RETRY_KEY_PREFIX + window)
+        pipe.delete(key, RETRY_KEY_PREFIX + window, REGISTRATION_KEY_PREFIX + window)
         pipe.zrem(WINDOWS_KEY, window)
         pipe.execute()
 
@@ -369,6 +379,10 @@ class Command(BaseCommand):
         )
         if device is None:
             log.info("Summary for a deleted device, dropping", window=window)
+            return
+        held_for = redis_client().get(REGISTRATION_KEY_PREFIX + window)
+        if held_for is not None and held_for != str(device.pk):
+            log.info("Summary for a device registered again since, dropping", window=window)
             return
         owner = device.mesh.owner
         if not owner.email or not owner.is_active:

@@ -1,9 +1,7 @@
 x-api-image: &api-image
-  image: mesh-things/api:latest
-  # To pull prebuilt images instead of building on the server: uncomment below,
-  # comment `build:`, and re-enable the publish jobs in deploy.yml. Set TAG to a
-  # commit sha
-  # image: ghcr.io/sensical-coop/mesh-things/api:${TAG:-latest}
+  # Built on the host by default. Staging sets API_IMAGE to the image its deploy workflow
+  # published (scripts/deploy-staging-api.sh), and runs it with `up --no-build`.
+  image: ${API_IMAGE:-mesh-things/api:latest}
   build:
     context: ../server
     dockerfile: api/Dockerfile
