@@ -20,6 +20,7 @@ a failed publish left them out of step (`decoder_state`).
 from datetime import datetime, timedelta
 
 import structlog
+from django.db.models import F
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
@@ -62,6 +63,9 @@ from .status_alerts import (
 from .terms import terms, terms_enforced, text_hash
 
 log = structlog.get_logger()
+
+# Longer than a writer's flush interval or any lag it catches up on.
+RECHECK_DONE_DELETIONS_DAYS = 7
 
 
 def acceptance_expiry(kind: str, accepted_at: datetime) -> datetime | None:
@@ -394,25 +398,57 @@ def discard_stale_sink_sessions(now: datetime) -> int:
 
 def purge_due_deletions(now: datetime) -> int:
     """Delete the readings of every deletion past its grace period. Failures are retried next pass."""
+    due = DataDeletion.objects.filter(status=DataDeletionStatus.PENDING, delete_after__lte=now)
+    return sum(run_deletion(deletion, now) for deletion in due)
+
+
+def run_deletion(deletion: DataDeletion, now: datetime) -> bool:
+    """Delete one deletion's readings and record the outcome; a failure leaves it pending, with its error.
+
+    Only the lifecycle worker runs deletions, so two never run at once. A renewal can still
+    cancel one in between, so its status is read again first, and the outcome is only
+    written while it is still pending.
+    """
+    deletion.refresh_from_db()
+    if deletion.status != DataDeletionStatus.PENDING:
+        return False
+    still_pending = DataDeletion.objects.filter(pk=deletion.pk, status=DataDeletionStatus.PENDING)
+    try:
+        get_data_store().delete_mesh_readings(str(deletion.mesh_id), deletion.data_until or now)
+    except Exception as e:
+        still_pending.update(attempts=F("attempts") + 1, last_error=str(e)[:2000])
+        log.warning("data_deletion_failed", deletion_id=str(deletion.id), error=str(e))
+        return False
+    done = still_pending.update(
+        status=DataDeletionStatus.DONE, attempts=F("attempts") + 1, last_error="", completed_at=timezone.now()
+    )
+    log.info("Data deletion done", deletion_id=str(deletion.id), mesh_id=str(deletion.mesh_id), reason=deletion.reason)
+    return bool(done)
+
+
+def recheck_done_deletions(now: datetime) -> int:
+    """Repeat each deletion done in the last week, so readings that reached the stores after it ran go too.
+
+    Writers can still hold a mesh's readings when its deletion runs: the archive writer buffers
+    them until its next flush, and either writer can lag behind Kafka. A deletion is repeated up
+    to its own cutoff, or up to `now` for a mesh that no longer exists. It stays done either way;
+    a failure is logged and tried again the next day.
+    """
+    since = now - timedelta(days=RECHECK_DONE_DELETIONS_DAYS)
     store = get_data_store()
-    done = 0
-    for deletion in DataDeletion.objects.filter(status=DataDeletionStatus.PENDING, delete_after__lte=now):
+    rechecked = 0
+    for deletion in DataDeletion.objects.filter(status=DataDeletionStatus.DONE, completed_at__gte=since):
+        if Mesh.objects.filter(pk=deletion.mesh_id).exists():
+            until = deletion.data_until or deletion.completed_at
+        else:
+            until = now
         try:
-            store.delete_mesh_readings(str(deletion.mesh_id), deletion.data_until or now)
+            store.delete_mesh_readings(str(deletion.mesh_id), until)
         except Exception as e:
-            deletion.attempts += 1
-            deletion.last_error = str(e)[:2000]
-            deletion.save(update_fields=["attempts", "last_error"])
-            log.warning("data_deletion_failed", deletion_id=str(deletion.id), error=str(e))
+            log.warning("data_deletion_recheck_failed", deletion_id=str(deletion.id), error=str(e))
             continue
-        deletion.status = DataDeletionStatus.DONE
-        deletion.attempts += 1
-        deletion.last_error = ""
-        deletion.completed_at = timezone.now()
-        deletion.save(update_fields=["status", "attempts", "last_error", "completed_at"])
-        log.info("Data deletion done", deletion_id=str(deletion.id), mesh_id=str(deletion.mesh_id), reason=deletion.reason)
-        done += 1
-    return done
+        rechecked += 1
+    return rechecked
 
 
 def resume_paused() -> int:

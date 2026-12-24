@@ -122,6 +122,58 @@ class PurgeTests(LifecycleTestCase):
         self.assertEqual((deletion.status, deletion.attempts, deletion.last_error), ("done", 2, ""))
 
 
+class RecheckTests(LifecycleTestCase):
+    def done_deletion(self, mesh):
+        self.client.delete(f"/meshes/{mesh['id']}", **self.auth_headers(self.operator))
+        deletion = DataDeletion.objects.get(mesh_id=mesh["id"])
+        data_lifecycle.purge_due_deletions(deletion.delete_after)
+        self.fake_store.delete_mesh_readings.reset_mock()
+        deletion.refresh_from_db()
+        return deletion
+
+    def test_a_deleted_meshs_readings_are_deleted_again_up_to_now(self):
+        mesh = self.create_mesh(self.operator)
+        deletion = self.done_deletion(mesh)
+        now = deletion.completed_at + timedelta(hours=1)
+
+        self.assertEqual(data_lifecycle.recheck_done_deletions(now), 1)
+
+        self.fake_store.delete_mesh_readings.assert_called_once_with(mesh["id"], now)
+        deletion.refresh_from_db()
+        self.assertEqual(deletion.status, "done")
+
+    def test_a_mesh_still_registered_is_deleted_again_only_up_to_the_original_cutoff(self):
+        _, mesh = self.sourced_mesh()
+        self.client.put(f"/meshes/{mesh['id']}", {"source_id": None}, format="json", **self.auth_headers(self.operator))
+        deletion = DataDeletion.objects.get()
+        data_lifecycle.purge_due_deletions(deletion.delete_after)
+        self.fake_store.delete_mesh_readings.reset_mock()
+        deletion.refresh_from_db()
+
+        data_lifecycle.recheck_done_deletions(deletion.completed_at + timedelta(hours=1))
+
+        self.fake_store.delete_mesh_readings.assert_called_once_with(mesh["id"], deletion.data_until)
+
+    def test_deletions_done_over_a_week_ago_are_left_alone(self):
+        deletion = self.done_deletion(self.create_mesh(self.operator))
+
+        later = deletion.completed_at + timedelta(days=data_lifecycle.RECHECK_DONE_DELETIONS_DAYS, minutes=1)
+        self.assertEqual(data_lifecycle.recheck_done_deletions(later), 0)
+
+        self.fake_store.delete_mesh_readings.assert_not_called()
+
+    def test_one_failed_recheck_does_not_stop_the_others(self):
+        first = self.done_deletion(self.create_mesh(self.operator))
+        second = self.done_deletion(self.create_mesh(self.operator))
+        self.fake_store.delete_mesh_readings.side_effect = [RuntimeError("influx down"), None]
+
+        rechecked = data_lifecycle.recheck_done_deletions(max(first.completed_at, second.completed_at))
+
+        self.assertEqual(rechecked, 1)
+        self.assertEqual(self.fake_store.delete_mesh_readings.call_count, 2)
+        self.assertEqual(set(DataDeletion.objects.values_list("status", flat=True)), {"done"})
+
+
 @override_settings(DATA_RETENTION_DAYS=365, TERMS_RENEWAL_NOTICE_DAYS=30, DATA_DELETION_GRACE_DAYS=30)
 class LapseTests(LifecycleTestCase):
     def setUp(self):
@@ -330,6 +382,72 @@ class DataDeletionListTests(LifecycleTestCase):
         self.assertEqual(self.client.get("/data-deletions?status=nope", **self.auth_headers(admin)).status_code, 400)
 
 
+class DataDeletionRunTests(LifecycleTestCase):
+    """A superuser can have a mesh's readings deleted without waiting for the grace period."""
+
+    def setUp(self):
+        super().setUp()
+        mesh = self.create_mesh(self.operator)
+        self.mesh_id = mesh["id"]
+        self.client.delete(f"/meshes/{mesh['id']}", **self.auth_headers(self.operator))
+        self.deletion = DataDeletion.objects.get(mesh_id=mesh["id"])
+        self.admin = self.create_owner(name="Admin", email="run-admin@example.com")
+        self.promote_to_superuser(self.admin)
+
+    def run_now(self, owner=None, deletion_id=None):
+        return self.client.post(
+            f"/data-deletions/{deletion_id or self.deletion.id}/run", **self.auth_headers(owner or self.admin)
+        )
+
+    def test_running_makes_it_due_and_the_worker_deletes_it(self):
+        resp = self.run_now()
+
+        self.assertEqual(resp.status_code, 202, resp.content)
+        self.assertEqual(resp.json()["status"], "pending")
+        self.fake_store.delete_mesh_readings.assert_not_called()
+        self.assertEqual(data_lifecycle.purge_due_deletions(timezone.now()), 1)
+        self.deletion.refresh_from_db()
+        self.assertEqual(self.deletion.status, "done")
+        self.assertEqual(self.fake_store.delete_mesh_readings.call_args.args[0], self.mesh_id)
+
+    def test_only_superusers_run_deletions(self):
+        self.assertEqual(self.run_now(owner=self.operator).status_code, 403)
+        self.deletion.refresh_from_db()
+        self.assertGreater(self.deletion.delete_after, timezone.now())
+
+    def test_a_deletion_that_is_not_pending_is_refused(self):
+        DataDeletion.objects.filter(pk=self.deletion.pk).update(status="cancelled")
+
+        self.assertEqual(self.run_now().status_code, 409)
+
+    def test_a_failure_stays_pending_and_due_for_the_next_minute(self):
+        self.run_now()
+        self.fake_store.delete_mesh_readings.side_effect = RuntimeError("influx down")
+
+        self.assertEqual(data_lifecycle.purge_due_deletions(timezone.now()), 0)
+
+        self.deletion.refresh_from_db()
+        self.assertEqual((self.deletion.status, self.deletion.attempts), ("pending", 1))
+        self.assertIn("influx down", self.deletion.last_error)
+        self.fake_store.delete_mesh_readings.side_effect = None
+        self.assertEqual(data_lifecycle.purge_due_deletions(timezone.now()), 1)
+
+    def test_a_cancellation_during_the_run_is_kept(self):
+        self.run_now()
+
+        def cancelled_meanwhile(*args):
+            DataDeletion.objects.filter(pk=self.deletion.pk).update(status="cancelled")
+
+        self.fake_store.delete_mesh_readings.side_effect = cancelled_meanwhile
+        data_lifecycle.purge_due_deletions(timezone.now())
+
+        self.deletion.refresh_from_db()
+        self.assertEqual(self.deletion.status, "cancelled")
+
+    def test_an_unknown_deletion_is_not_found(self):
+        self.assertEqual(self.run_now(deletion_id="00000000-0000-0000-0000-000000000000").status_code, 404)
+
+
 MESH = "5b1f3c1e-8a55-4a8e-9a0f-1d2b3c4d5e6f"
 
 
@@ -348,6 +466,7 @@ class DataStoreTests(SimpleTestCase):
         self.s3.get_paginator.return_value.paginate.return_value = [
             {"Contents": [{"Key": _key("2026-01-01", 9)}, {"Key": _key("2026-01-01", 10)}, {"Key": _key("2026-01-01", 11)}]}
         ]
+        self.s3.delete_objects.return_value = {}
         self.store._s3_client = lambda: self.s3
 
     def deleted_keys(self):
@@ -370,6 +489,15 @@ class DataStoreTests(SimpleTestCase):
         with self.assertRaises(ValueError):
             self.store.delete_mesh_readings('x" OR _measurement="y', datetime.now(dt_timezone.utc))
         self.delete_api.delete.assert_not_called()
+
+    def test_objects_the_archive_did_not_delete_fail_the_deletion(self):
+        # S3 answers 200 and lists the keys it kept, so they have to be read from the response.
+        self.s3.delete_objects.return_value = {"Errors": [{"Key": _key("2026-01-01", 9), "Code": "AccessDenied", "Message": "no"}]}
+
+        with self.assertRaises(RuntimeError) as raised:
+            self.store.delete_mesh_readings(MESH, datetime(2026, 1, 1, 10, 30, tzinfo=dt_timezone.utc))
+
+        self.assertIn("AccessDenied", str(raised.exception))
 
     def test_without_an_archive_only_influx_is_touched(self):
         self.store.archive_bucket = ""
@@ -485,10 +613,35 @@ class _Stop(Exception):
 
 
 class LoopTests(SimpleTestCase):
+    def test_due_deletions_run_every_minute_between_passes(self):
+        command = "registry.management.commands.run_data_lifecycle"
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 3:
+                raise _Stop
+
+        with (
+            patch(f"{command}.run_pass", return_value={}) as run_pass,
+            patch(f"{command}.purge_due_deletions", return_value=0) as purge,
+            patch(f"{command}.recheck_done_deletions", return_value=0) as recheck,
+            patch(f"{command}.time.sleep", side_effect=sleep),
+            self.assertRaises(_Stop),
+        ):
+            call_command("run_data_lifecycle")
+
+        run_pass.assert_called_once()
+        self.assertEqual(purge.call_count, 2)
+        # Once when the worker starts, then not again within the day.
+        recheck.assert_called_once()
+        self.assertTrue(all(seconds <= 60 for seconds in sleeps))
+
     def test_a_failed_pass_drops_the_broken_connection(self):
         command = "registry.management.commands.run_data_lifecycle"
         with (
             patch(f"{command}.run_pass", side_effect=RuntimeError("connection already closed")),
+            patch(f"{command}.recheck_done_deletions", return_value=0),
             patch(f"{command}.close_old_connections") as close,
             patch(f"{command}.time.sleep", side_effect=_Stop),
             self.assertRaises(_Stop),

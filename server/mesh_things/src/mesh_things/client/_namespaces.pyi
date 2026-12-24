@@ -24,6 +24,26 @@ class DataDeletions:
             mesh_id: Restrict to one mesh.
         """
 
+    def run(self, deletion_id: str) -> Any:
+        """Delete the readings of a scheduled deletion within a minute, without waiting for `delete_after`. Superusers only.
+
+        Use it when a mesh's data has to go before its grace period ends, for
+        example at its owner's request, after deleting the mesh. Only a pending
+        deletion can be run. Its `delete_after` becomes now, and the instance's
+        lifecycle worker deletes the readings from the time-series store and the
+        archive within about a minute; follow its `status` in the deletion list.
+        If that fails, the deletion stays pending, with the error in
+        `last_error`, and is tried again a minute later.
+
+        Readings still on their way to storage when the deletion runs can arrive
+        after it. Every done deletion is repeated once a day for a week, so these
+        are removed within a day.
+
+        The archive is deleted by hour, so for a mesh moved off its source, the
+        readings of the hour the move happened in go too, including any stored
+        after it.
+        """
+
 class Detectors:
     def list(self) -> Any:
         """List the alarm detectors and what each one needs to trigger.
@@ -1232,6 +1252,26 @@ class AsyncDataDeletions:
         Args:
             status: `pending`, the default, `cancelled`, `done`, or `all`.
             mesh_id: Restrict to one mesh.
+        """
+
+    async def run(self, deletion_id: str) -> Any:
+        """Delete the readings of a scheduled deletion within a minute, without waiting for `delete_after`. Superusers only.
+
+        Use it when a mesh's data has to go before its grace period ends, for
+        example at its owner's request, after deleting the mesh. Only a pending
+        deletion can be run. Its `delete_after` becomes now, and the instance's
+        lifecycle worker deletes the readings from the time-series store and the
+        archive within about a minute; follow its `status` in the deletion list.
+        If that fails, the deletion stays pending, with the error in
+        `last_error`, and is tried again a minute later.
+
+        Readings still on their way to storage when the deletion runs can arrive
+        after it. Every done deletion is repeated once a day for a week, so these
+        are removed within a day.
+
+        The archive is deleted by hour, so for a mesh moved off its source, the
+        readings of the hour the move happened in go too, including any stored
+        after it.
         """
 
 class AsyncDetectors:

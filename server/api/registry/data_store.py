@@ -94,7 +94,13 @@ class DataStore:
                     due.append({"Key": obj["Key"]})
         # delete_objects takes at most 1000 keys per call.
         for i in range(0, len(due), 1000):
-            s3.delete_objects(Bucket=self.archive_bucket, Delete={"Objects": due[i : i + 1000], "Quiet": True})
+            resp = s3.delete_objects(Bucket=self.archive_bucket, Delete={"Objects": due[i : i + 1000], "Quiet": True})
+            if resp.get("Errors"):
+                first = resp["Errors"][0]
+                raise RuntimeError(
+                    f"{len(resp['Errors'])} archive object(s) not deleted, "
+                    f"first {first.get('Key')}: {first.get('Code')} {first.get('Message')}"
+                )
 
 
 _store: DataStore | None = None
