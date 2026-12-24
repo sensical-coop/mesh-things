@@ -10,6 +10,7 @@ from aiohttp import web
 from botocore.exceptions import ClientError
 import structlog
 from kafka import KafkaConsumer
+from common.dedup import is_duplicate
 from pipeline.config_state import replay_consumer, replay_to_end
 from tools.healthcheck import HealthState, KafkaConsumerHealth
 
@@ -162,8 +163,8 @@ class S3Writer(object):
                         log.exception("Bad sink config message skipped", exc_info=e)
 
     def archives(self, event: dict) -> bool:
-        """Only devices that opted in are archived; readings without a mesh never are."""
-        return f"{event.get('mesh_id')}:{event.get('node_id')}" in self.archived
+        """Only devices that opted in are archived; readings without a mesh never are, nor later copies of a packet."""
+        return not is_duplicate(event) and f"{event.get('mesh_id')}:{event.get('node_id')}" in self.archived
 
     def _read_partition(self, key: str) -> list[dict]:
         """Rows already archived under this key, empty if there are none yet"""
@@ -215,6 +216,11 @@ class S3Writer(object):
                             buffer.append(event)
                     except Exception as e:
                         log.exception("Bad message skipped", exc_info=e)
+
+            if messages and not buffer:
+                # Nothing to archive is still progress: commit it, so a restart does not read it again.
+                self.kafka_consumer.commit()
+                continue
 
             now = asyncio.get_event_loop().time()
             should_flush = len(buffer) >= batch_size or (buffer and now - last_flush >= flush_interval)
