@@ -609,11 +609,10 @@ ALARM_PARAMS = [
     _query("detector", "Only alarms from this detector, for example `range` or `absence`."),
     _query("channel", "Only alarms on this channel, for example `environment_metrics.temperature`."),
     _query("repeats", "`true` (the default) or `false` to leave out the re-raises of a condition already alarmed."),
-    _query("before", "Only alarms raised before this time, from `next_before`, for the next page."),
+    _query("before", "Only alarms raised before this time, or the previous page's `next_before` for the next page."),
     OpenApiParameter(
         "limit", OpenApiTypes.INT, OpenApiParameter.QUERY,
-        description=f"Most alarms to return, up to {ALARM_PAGE_MAX}. A full page holds back alarms sharing its last time.",
-        default=ALARM_PAGE,
+        description=f"Number of alarms to return, up to {ALARM_PAGE_MAX}.", default=ALARM_PAGE,
     ),
 ]
 
@@ -632,20 +631,12 @@ def _alarm_page(request, mesh_id, node_id=None) -> Response:
     if not 1 <= limit <= ALARM_PAGE_MAX:
         raise ValidationError({"limit": f"Must be between 1 and {ALARM_PAGE_MAX}."})
     try:
-        rows = get_client().alarms(
+        rows, next_before = get_client().alarms(
             str(mesh_id), start, stop, node_id=node_id, detector=params.get("detector"),
             channel=params.get("channel"), repeats=repeats == "true", before=params.get("before"), limit=limit,
         )
     except ValueError as e:
         raise ValidationError(str(e))
-    next_before = None
-    if len(rows) == limit:
-        # The next page starts strictly before a time, so alarms sharing the last time are held back
-        # for it rather than split across the boundary, unless they fill the whole page.
-        kept = [row for row in rows if row["time"] != rows[-1]["time"]]
-        if kept:
-            rows = kept
-        next_before = rows[-1]["time"]
     registrations = _registrations(mesh_id)
     for row in rows:
         row["device_uuid"] = registrations.get(row["node_id"])
@@ -682,9 +673,7 @@ class MeshAlarmsView(ReadingsAPIView):
             to `true`.
         before: Only alarms raised before this time. Pass the previous page's
             `next_before` to read further back.
-        limit: Most alarms to return, up to 500. Defaults to 100. A full page
-            may hold back alarms that share its last time, so they all come
-            on the next page.
+        limit: Number of alarms to return, up to 500. Defaults to 100.
     """
 
     permission_classes = [AllowAny]
@@ -714,9 +703,7 @@ class DeviceAlarmsView(ReadingsAPIView):
             alarmed. Defaults to `true`.
         before: Only alarms raised before this time. Pass the previous page's
             `next_before` to read further back.
-        limit: Most alarms to return, up to 500. Defaults to 100. A full page
-            may hold back alarms that share its last time, so they all come
-            on the next page.
+        limit: Number of alarms to return, up to 500. Defaults to 100.
     """
 
     permission_classes = [AllowAny]

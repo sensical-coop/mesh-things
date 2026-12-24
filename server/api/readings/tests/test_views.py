@@ -620,11 +620,11 @@ class AlarmListTests(ReadingsTestCase):
 
     def setUp(self):
         super().setUp()
-        self.fake_client.alarms.return_value = [
+        self.fake_client.alarms.return_value = ([
             self.alarm(),
             # A device alarm has no channel, and an unregistered node no registration.
             self.alarm(node_id=999, channel=None, detector="absence", value=None, message="silent for 2h"),
-        ]
+        ], None)
 
     def test_a_meshs_alarms_name_the_registration_of_each_node(self):
         body = self.client.get(f"/readings/meshes/{self.mesh_id}/alarms", **self.auth_headers()).json()
@@ -651,19 +651,20 @@ class AlarmListTests(ReadingsTestCase):
         self.assertEqual(call.kwargs["before"], "2026-12-24T09:00:00Z")
 
     def test_a_full_page_says_where_the_next_one_starts(self):
+        alarms, _ = self.fake_client.alarms.return_value
+        self.fake_client.alarms.return_value = (alarms, "2026-12-24T10:00:00.000000Z~2")
+
         body = self.client.get(f"/readings/meshes/{self.mesh_id}/alarms", {"limit": 2}, **self.auth_headers()).json()
 
-        self.assertEqual(body["next_before"], "2026-12-24T10:00:00+00:00")
+        self.assertEqual(body["next_before"], "2026-12-24T10:00:00.000000Z~2")
+        self.assertEqual(self.fake_client.alarms.call_args.kwargs["limit"], 2)
 
-    def test_alarms_sharing_a_page_boundary_all_go_to_the_next_page(self):
-        self.fake_client.alarms.return_value = [
-            self.alarm(time="2026-12-24T11:00:00+00:00"), self.alarm(), self.alarm(node_id=999),
-        ]
+    def test_a_bad_cursor_is_a_400(self):
+        self.fake_client.alarms.side_effect = ValueError("Invalid before: 'x'")
 
-        body = self.client.get(f"/readings/meshes/{self.mesh_id}/alarms", {"limit": 3}, **self.auth_headers()).json()
+        response = self.client.get(f"/readings/meshes/{self.mesh_id}/alarms", {"before": "x"}, **self.auth_headers())
 
-        self.assertEqual([a["time"] for a in body["alarms"]], ["2026-12-24T11:00:00+00:00"])
-        self.assertEqual(body["next_before"], "2026-12-24T11:00:00+00:00")
+        self.assertEqual(response.status_code, 400)
 
     def test_a_caller_who_cannot_see_the_mesh_gets_a_404(self):
         other = Owner.objects.create_user(email="alarms-other@example.com", name="Other", api_key_hash=hash_api_key("other-key"))

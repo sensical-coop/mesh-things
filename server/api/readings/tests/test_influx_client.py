@@ -1,11 +1,11 @@
 """Tests for influx route params"""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 from django.test import SimpleTestCase
 from influxdb_client.client.flux_table import FluxRecord
 
-from common.alarm_counts import ALARM_COUNTS_BUCKET, ALARMS_BUCKET
+from common.alarm_counts import ALARM_COUNTS_BUCKET, ALARMS_BUCKET, ALARMS_RETENTION_DAYS
 from common.mesh_stats import MESH_STATS_BUCKET
 from readings.influx_client import InfluxQueryClient
 
@@ -452,8 +452,19 @@ class AlarmListFluxTests(SimpleTestCase):
         self.assertIn(f'from(bucket: "{ALARMS_BUCKET}")', flux)
         self.assertIn(f'r.mesh_id == "{MESH_ID}"', flux)
         self.assertNotIn("r.node_id", flux)
-        self.assertIn('sort(columns: ["_time"], desc: true)', flux)
+        self.assertIn('sort(columns: ["_time", "node_id", "detector", "channel", "source", "repeat"], desc: true)', flux)
         self.assertIn("limit(n: 100)", flux)
+        self.assertIn("range(start: -24h, stop: now())", flux)
+
+    def test_a_start_older_than_the_retention_is_brought_forward_to_it(self):
+        flux = self.flux_from("-400d")
+
+        oldest = self.now - timedelta(days=ALARMS_RETENTION_DAYS)
+        self.assertIn(f"range(start: {oldest:%Y-%m-%dT%H:%M:%S.%f}Z, stop: now())", flux)
+
+    def flux_from(self, start):
+        self.client.alarms(MESH_ID, start, "now()", now=self.now)
+        return self.client._query_api.query.call_args.args[0]
 
     def test_the_filters_narrow_the_query(self):
         flux = self.flux(node_id=7, detector="range", channel="environment_metrics.temperature", repeats=False, limit=5)
@@ -469,9 +480,51 @@ class AlarmListFluxTests(SimpleTestCase):
 
         self.assertIn("stop: 2026-12-24T09:30:00.000000Z", flux)
 
-    def test_an_unsafe_channel_is_refused(self):
-        with self.assertRaises(ValueError):
-            self.flux(channel='x" or true or "')
+    def test_before_keeps_fractional_seconds(self):
+        flux = self.flux(before="2026-12-24T09:30:00.900000Z")
+
+        self.assertIn("stop: 2026-12-24T09:30:00.900000Z", flux)
+
+    def test_an_unsafe_channel_or_cursor_is_refused(self):
+        for bad in [{"channel": 'x" or true or "'}, {"before": "yesterday"}, {"before": "2026-12-24T09:30:00Z~x"}]:
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.flux(**bad)
+
+    def alarm(self, hour, node, second=0):
+        return FluxRecord(table=0, values={
+            "_time": datetime(2026, 12, 24, hour, 0, second, tzinfo=timezone.utc), "node_id": str(node),
+            "detector": "range", "message": "out of range",
+        })
+
+    def test_a_full_page_gives_a_cursor_that_counts_the_alarms_already_given_at_its_time(self):
+        self.client._query_api.query.return_value = [_FakeTable([self.alarm(11, 1), self.alarm(10, 3), self.alarm(10, 2)])]
+
+        rows, cursor = self.client.alarms(MESH_ID, "-24h", "now()", limit=2, now=self.now)
+
+        self.assertEqual([row["node_id"] for row in rows], [1, 3])
+        self.assertEqual(cursor, "2026-12-24T10:00:00.000000Z~1")
+
+    def test_a_cursor_includes_its_time_and_passes_over_the_alarms_already_given(self):
+        # Two alarms at 10:00 fill pages of one: the second page skips the first of them.
+        self.client._query_api.query.return_value = [_FakeTable([self.alarm(10, 3), self.alarm(10, 2)])]
+
+        rows, cursor = self.client.alarms(
+            MESH_ID, "-24h", "now()", before="2026-12-24T10:00:00.000000Z~1", limit=1, now=self.now,
+        )
+
+        flux = self.client._query_api.query.call_args.args[0]
+        self.assertIn("stop: 2026-12-24T10:00:00.000001Z", flux)
+        self.assertIn("limit(n: 2)", flux)
+        self.assertEqual([row["node_id"] for row in rows], [2])
+        self.assertEqual(cursor, "2026-12-24T10:00:00.000000Z~2")
+
+    def test_a_page_that_is_not_full_has_no_cursor(self):
+        self.client._query_api.query.return_value = [_FakeTable([self.alarm(10, 3)])]
+
+        rows, cursor = self.client.alarms(MESH_ID, "-24h", "now()", limit=2, now=self.now)
+
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(cursor)
 
     def test_records_become_rows(self):
         absence = FluxRecord(table=0, values={
@@ -484,7 +537,7 @@ class AlarmListFluxTests(SimpleTestCase):
         })
         self.client._query_api.query.return_value = [_FakeTable([absence, repeat])]
 
-        first, second = self.client.alarms(MESH_ID, "-24h", "now()")
+        (first, second), _ = self.client.alarms(MESH_ID, "-24h", "now()")
 
         self.assertEqual(
             first,

@@ -3734,7 +3734,7 @@
     "/readings/devices/{device_uuid}/alarms": {
       "get": {
         "operationId": "readings_devices_alarms_retrieve",
-        "description": "List the alarms raised on one device, newest first, addressed by its registration ID.\n\nEach alarm is the moment a detector found a condition, or raised it again\nwhile it held, not when it cleared. Alarms are kept one by one for 30 days.\nA device on a public mesh is readable without credentials.\n\nArgs:\n    start: Start of the range, as a relative duration such as `-24h`, a date\n        such as `2026-09-01`, or a timestamp. Defaults to `-24h`.\n    stop: End of the range, in the same forms as `start`, or `now()`.\n        Defaults to `now()`.\n    detector: Only alarms from this detector, for example `absence`.\n    channel: Only alarms on this channel, for example\n        `environment_metrics.temperature`.\n    repeats: `false` leaves out the re-raises of a condition already\n        alarmed. Defaults to `true`.\n    before: Only alarms raised before this time. Pass the previous page's\n        `next_before` to read further back.\n    limit: Most alarms to return, up to 500. Defaults to 100. A full page\n        may hold back alarms that share its last time, so they all come\n        on the next page.",
+        "description": "List the alarms raised on one device, newest first, addressed by its registration ID.\n\nEach alarm is the moment a detector found a condition, or raised it again\nwhile it held, not when it cleared. Alarms are kept one by one for 30 days.\nA device on a public mesh is readable without credentials.\n\nArgs:\n    start: Start of the range, as a relative duration such as `-24h`, a date\n        such as `2026-09-01`, or a timestamp. Defaults to `-24h`.\n    stop: End of the range, in the same forms as `start`, or `now()`.\n        Defaults to `now()`.\n    detector: Only alarms from this detector, for example `absence`.\n    channel: Only alarms on this channel, for example\n        `environment_metrics.temperature`.\n    repeats: `false` leaves out the re-raises of a condition already\n        alarmed. Defaults to `true`.\n    before: Only alarms raised before this time. Pass the previous page's\n        `next_before` to read further back.\n    limit: Number of alarms to return, up to 500. Defaults to 100.",
         "parameters": [
           {
             "in": "query",
@@ -3742,7 +3742,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Only alarms raised before this time, from `next_before`, for the next page."
+            "description": "Only alarms raised before this time, or the previous page's `next_before` for the next page."
           },
           {
             "in": "query",
@@ -3776,7 +3776,7 @@
               "type": "integer",
               "default": 100
             },
-            "description": "Most alarms to return, up to 500. A full page holds back alarms sharing its last time."
+            "description": "Number of alarms to return, up to 500."
           },
           {
             "in": "query",
@@ -4038,7 +4038,7 @@
     "/readings/meshes/{mesh_id}/alarms": {
       "get": {
         "operationId": "readings_meshes_alarms_retrieve",
-        "description": "List the alarms raised on a mesh, newest first.\n\nEach alarm is the moment a detector found a condition, or raised it again\nwhile it held, not when it cleared, so this shows what fired rather than\nwhat is active now. Alarms are kept one by one for 30 days, and older ones\nare not listed. A public mesh's alarms are readable without credentials,\nlike its readings.\n\nArgs:\n    start: Start of the range, as a relative duration such as `-24h`, a date\n        such as `2026-09-01`, or a timestamp. Defaults to `-24h`.\n    stop: End of the range, in the same forms as `start`, or `now()`.\n        Defaults to `now()`.\n    detector: Only alarms from this detector, for example `range`.\n    channel: Only alarms on this channel, for example\n        `environment_metrics.temperature`.\n    repeats: `false` leaves out the re-raises of a condition already\n        alarmed, so a condition that holds for hours is one alarm. Defaults\n        to `true`.\n    before: Only alarms raised before this time. Pass the previous page's\n        `next_before` to read further back.\n    limit: Most alarms to return, up to 500. Defaults to 100. A full page\n        may hold back alarms that share its last time, so they all come\n        on the next page.",
+        "description": "List the alarms raised on a mesh, newest first.\n\nEach alarm is the moment a detector found a condition, or raised it again\nwhile it held, not when it cleared, so this shows what fired rather than\nwhat is active now. Alarms are kept one by one for 30 days, and older ones\nare not listed. A public mesh's alarms are readable without credentials,\nlike its readings.\n\nArgs:\n    start: Start of the range, as a relative duration such as `-24h`, a date\n        such as `2026-09-01`, or a timestamp. Defaults to `-24h`.\n    stop: End of the range, in the same forms as `start`, or `now()`.\n        Defaults to `now()`.\n    detector: Only alarms from this detector, for example `range`.\n    channel: Only alarms on this channel, for example\n        `environment_metrics.temperature`.\n    repeats: `false` leaves out the re-raises of a condition already\n        alarmed, so a condition that holds for hours is one alarm. Defaults\n        to `true`.\n    before: Only alarms raised before this time. Pass the previous page's\n        `next_before` to read further back.\n    limit: Number of alarms to return, up to 500. Defaults to 100.",
         "parameters": [
           {
             "in": "query",
@@ -4046,7 +4046,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Only alarms raised before this time, from `next_before`, for the next page."
+            "description": "Only alarms raised before this time, or the previous page's `next_before` for the next page."
           },
           {
             "in": "query",
@@ -4071,7 +4071,7 @@
               "type": "integer",
               "default": 100
             },
-            "description": "Most alarms to return, up to 500. A full page holds back alarms sharing its last time."
+            "description": "Number of alarms to return, up to 500."
           },
           {
             "in": "path",
@@ -5845,9 +5845,8 @@
           },
           "next_before": {
             "type": "string",
-            "format": "date-time",
             "nullable": true,
-            "description": "Pass it as `before` for the next, older page. Null on the last page."
+            "description": "Pass it unchanged as `before` for the next, older page. Null on the last page."
           }
         },
         "required": [

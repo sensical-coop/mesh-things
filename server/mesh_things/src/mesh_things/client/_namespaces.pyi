@@ -815,9 +815,7 @@ class Readings:
                 alarmed. Defaults to `true`.
             before: Only alarms raised before this time. Pass the previous page's
                 `next_before` to read further back.
-            limit: Most alarms to return, up to 500. Defaults to 100. A full page
-                may hold back alarms that share its last time, so they all come
-                on the next page.
+            limit: Number of alarms to return, up to 500. Defaults to 100.
         """
 
     def devices_get(self, device_uuid: str, *, agg: Literal['count', 'first', 'last', 'max', 'mean', 'min', 'sum'] | None = None, channel: str | None = None, payload_kind: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None, window: str | None = None) -> Any:
@@ -894,9 +892,7 @@ class Readings:
                 to `true`.
             before: Only alarms raised before this time. Pass the previous page's
                 `next_before` to read further back.
-            limit: Most alarms to return, up to 500. Defaults to 100. A full page
-                may hold back alarms that share its last time, so they all come
-                on the next page.
+            limit: Number of alarms to return, up to 500. Defaults to 100.
         """
 
     def meshes_exports_create(self, mesh_id: str, *, body: dict[str, Any]) -> Any:
@@ -2096,9 +2092,7 @@ class AsyncReadings:
                 alarmed. Defaults to `true`.
             before: Only alarms raised before this time. Pass the previous page's
                 `next_before` to read further back.
-            limit: Most alarms to return, up to 500. Defaults to 100. A full page
-                may hold back alarms that share its last time, so they all come
-                on the next page.
+            limit: Number of alarms to return, up to 500. Defaults to 100.
         """
 
     async def devices_get(self, device_uuid: str, *, agg: Literal['count', 'first', 'last', 'max', 'mean', 'min', 'sum'] | None = None, channel: str | None = None, payload_kind: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None, window: str | None = None) -> Any:
@@ -2175,9 +2169,7 @@ class AsyncReadings:
                 to `true`.
             before: Only alarms raised before this time. Pass the previous page's
                 `next_before` to read further back.
-            limit: Most alarms to return, up to 500. Defaults to 100. A full page
-                may hold back alarms that share its last time, so they all come
-                on the next page.
+            limit: Number of alarms to return, up to 500. Defaults to 100.
         """
 
     async def meshes_exports_create(self, mesh_id: str, *, body: dict[str, Any]) -> Any:

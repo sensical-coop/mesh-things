@@ -43,6 +43,24 @@ def _total(points: list[dict]) -> float:
     return sum(point["value"] for point in points)
 
 
+def _flux_time(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _parse_alarm_cursor(before: str) -> tuple[datetime, int]:
+    """A `before` value: a timestamp, kept to the microsecond, or `<timestamp>~<n>` from a previous page."""
+    text, sep, skipped = before.strip().partition("~")
+    if sep and not (skipped.isdigit() and int(skipped) <= 100_000):
+        raise ValueError(f"Invalid before: {before!r}")
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError(f"Invalid before: {before!r} (expected a timestamp like 2026-09-01T13:45:00Z)")
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc), int(skipped) if sep else 0
+
+
 class InfluxQueryClient:
     def __init__(self, url: str, token: str, org: str, bucket: str):
         self._client = InfluxDBClient(url=url, token=token, org=org)
@@ -165,19 +183,26 @@ from(bucket: "{bucket}")
         before: str | None = None,
         limit: int = 100,
         now: datetime | None = None,
-    ) -> list[dict]:
-        """The alarms raised on a mesh, or one of its nodes, newest first.
+    ) -> tuple[list[dict], str | None]:
+        """The alarms raised on a mesh, or one of its nodes, newest first, and the cursor to the next page.
 
-        `before` pages back: only alarms raised strictly before it, within the range.
+        `before` is a timestamp, for alarms strictly before it, or a cursor from a previous
+        page. The cursor is None when the page was not full.
         """
         mesh_id = _validate_mesh_id(mesh_id)
         start = _validate_range_bound(start, "start")
         stop = _validate_range_bound(stop, "stop")
-        if before is not None:
-            now = now or datetime.now(timezone.utc)
-            before_at = bound_to_datetime(_validate_range_bound(before, "before"), now)
-            if before_at < bound_to_datetime(stop, now):
-                stop = before_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        now = now or datetime.now(timezone.utc)
+        # Older alarms are gone from the bucket, so a wider range would only cost more to scan.
+        oldest = now - timedelta(days=ALARMS_RETENTION_DAYS)
+        if bound_to_datetime(start, now) < oldest:
+            start = _flux_time(oldest)
+        cursor_at, skipped = _parse_alarm_cursor(before) if before is not None else (None, 0)
+        if cursor_at is not None:
+            # A cursor's own time is included, and its first `skipped` alarms are passed over.
+            until = cursor_at + timedelta(microseconds=1) if skipped else cursor_at
+            if until < bound_to_datetime(stop, now):
+                stop = _flux_time(until)
         conditions = [f'r._measurement == "{ALARMS}"', f'r.mesh_id == "{mesh_id}"']
         if node_id is not None:
             conditions.append(f'r.node_id == "{int(node_id)}"')
@@ -187,23 +212,30 @@ from(bucket: "{bucket}")
             conditions.append(f'r.channel == "{_validate_ident(channel, "channel")}"')
         if not repeats:
             conditions.append("not exists r.repeat")
+        # Sorting on every tag after the time keeps alarms raised at the same moment in a fixed order.
         flux = f'''
 from(bucket: "{ALARMS_BUCKET}")
   |> range(start: {start}, stop: {stop})
   |> filter(fn: (r) => {" and ".join(conditions)})
   |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
   |> group()
-  |> sort(columns: ["_time"], desc: true)
-  |> limit(n: {int(limit)})
+  |> sort(columns: ["_time", "node_id", "detector", "channel", "source", "repeat"], desc: true)
+  |> limit(n: {int(limit) + skipped})
 '''
-        rows = []
+        rows, times = [], []
+        to_skip = skipped
         for table in self._query_api.query(flux):
             for record in table.records:
                 values = record.values
+                at = values["_time"]
+                if to_skip and at == cursor_at:
+                    to_skip -= 1
+                    continue
                 node = values.get("node_id")
                 value = values.get("value")
+                times.append(at)
                 rows.append({
-                    "time": values["_time"].isoformat(),
+                    "time": at.isoformat(),
                     "node_id": int(node) if node not in (None, "") else None,
                     "channel": values.get("channel") or None,
                     "detector": values.get("detector"),
@@ -212,7 +244,14 @@ from(bucket: "{ALARMS_BUCKET}")
                     "source": values.get("source") or None,
                     "repeat": values.get("repeat") == "true",
                 })
-        return rows
+        rows, times = rows[:limit], times[:limit]
+        if len(rows) < limit:
+            return rows, None
+        last = times[-1]
+        at_last = sum(1 for at in times if at == last)
+        if last == cursor_at:
+            at_last += skipped
+        return rows, f"{_flux_time(last)}~{at_last}"
 
     def device_metrics(self, mesh_id: str, node_id: int, start: str, stop: str, now: datetime | None = None) -> dict:
         """Aggregates the `quality` metrics and the alarms the quality tiers already write.

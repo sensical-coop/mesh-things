@@ -79,8 +79,9 @@ class AlarmListResponseSerializer(serializers.Serializer):
     start = serializers.CharField()
     stop = serializers.CharField()
     alarms = AlarmSerializer(many=True)
-    next_before = serializers.DateTimeField(
-        allow_null=True, help_text="Pass it as `before` for the next, older page. Null on the last page."
+    next_before = serializers.CharField(
+        allow_null=True,
+        help_text="Pass it unchanged as `before` for the next, older page. Null on the last page.",
     )
 
 
