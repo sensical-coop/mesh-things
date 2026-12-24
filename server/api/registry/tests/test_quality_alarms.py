@@ -409,6 +409,21 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         self.assertIn("Latest: new device", mail.outbox[0].body)
         self.assertNotIn("old device", mail.outbox[0].body)
 
+    def test_a_new_registration_gets_a_new_summary_identity(self):
+        from registry.management.commands.consume_quality_alarms import RETRY_KEY_PREFIX
+
+        r = redis_client()
+        event = {"detector": "range", "channel": "temperature", "triggered_at": NOW}
+        AlarmCommand._hold("window", event, "first")
+        r.hset(RETRY_KEY_PREFIX + "window", mapping={"instance": "earlier-summary", "attempts": 1})
+
+        AlarmCommand._hold("window", event, "first")
+        self.assertEqual(r.hget(RETRY_KEY_PREFIX + "window", "instance"), "earlier-summary")
+
+        AlarmCommand._hold("window", event, "second")
+        self.assertIsNone(r.hget(RETRY_KEY_PREFIX + "window", "instance"))
+        self.assertEqual(r.hget(RETRY_KEY_PREFIX + "window", "attempts"), "1")
+
     def test_failed_summary_is_retried_after_a_delay_not_on_the_next_tick(self):
         _, mesh = self._device()
         AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)

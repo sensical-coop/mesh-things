@@ -257,6 +257,8 @@ class Command(BaseCommand):
         if held_for is not None and held_for != registration:
             # The device was deleted and registered again; the alarms held so far were its predecessor's.
             r.delete(key)
+            # A new summary, so a new Message-ID, even if the same alarms arrive again; retries keep theirs.
+            r.hdel(RETRY_KEY_PREFIX + window, "instance")
         r.set(REGISTRATION_KEY_PREFIX + window, registration)
         entry = json.loads(r.hget(key, field) or "null") or {
             "count": 0,
