@@ -71,6 +71,12 @@ completeness = api.readings.devices_get(device_uuid, channel="quality.completene
 alarms = api.readings.devices_get(device_uuid, channel="alarms.message", start="-7d")
 ```
 
+`list_alarms.py` lists the alarms themselves, newest first, for a mesh or one of its devices, page by page:
+
+```bash
+python3 list_alarms.py --mesh-id <mesh id> --start=-7d --no-repeats
+```
+
 Individual alarms are kept for 30 days. Totals per detector for longer periods come from `get_device_health.py`.
 
 ### Mesh traffic and topology

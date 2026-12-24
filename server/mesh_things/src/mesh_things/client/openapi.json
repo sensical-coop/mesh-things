@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.9.8"
+    "version": "0.9.9"
   },
   "paths": {
     "/algorithms": {
@@ -3731,6 +3731,106 @@
         }
       }
     },
+    "/readings/devices/{device_uuid}/alarms": {
+      "get": {
+        "operationId": "readings_devices_alarms_retrieve",
+        "description": "List the alarms raised on one device, newest first, addressed by its registration ID.\n\nEach alarm is the moment a detector found a condition, or raised it again\nwhile it held, not when it cleared. Alarms are kept one by one for 30 days.\nA device on a public mesh is readable without credentials.\n\nArgs:\n    start: Start of the range, as a relative duration such as `-24h`, a date\n        such as `2026-09-01`, or a timestamp. Defaults to `-24h`.\n    stop: End of the range, in the same forms as `start`, or `now()`.\n        Defaults to `now()`.\n    detector: Only alarms from this detector, for example `absence`.\n    channel: Only alarms on this channel, for example\n        `environment_metrics.temperature`.\n    repeats: `false` leaves out the re-raises of a condition already\n        alarmed. Defaults to `true`.\n    before: Only alarms raised before this time. Pass the previous page's\n        `next_before` to read further back.\n    limit: Number of alarms to return, up to 500. Defaults to 100.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only alarms raised before this time, or the previous page's `next_before` for the next page."
+          },
+          {
+            "in": "query",
+            "name": "channel",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only alarms on this channel, for example `environment_metrics.temperature`."
+          },
+          {
+            "in": "query",
+            "name": "detector",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only alarms from this detector, for example `range` or `absence`."
+          },
+          {
+            "in": "path",
+            "name": "device_uuid",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "default": 100
+            },
+            "description": "Number of alarms to return, up to 500."
+          },
+          {
+            "in": "query",
+            "name": "repeats",
+            "schema": {
+              "type": "string"
+            },
+            "description": "`true` (the default) or `false` to leave out the re-raises of a condition already alarmed."
+          },
+          {
+            "in": "query",
+            "name": "start",
+            "schema": {
+              "type": "string",
+              "default": "-24h"
+            },
+            "description": "Start of the range, as a relative duration such as `-24h`, a date such as `2026-09-01`, or a timestamp such as `2026-09-01T13:45:00Z`."
+          },
+          {
+            "in": "query",
+            "name": "stop",
+            "schema": {
+              "type": "string",
+              "default": "now()"
+            },
+            "description": "End of the range, in the same forms as `start`, or `now()`."
+          }
+        ],
+        "tags": [
+          "readings"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {}
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmListResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
     "/readings/devices/{device_uuid}/latest": {
       "get": {
         "operationId": "readings_devices_latest_retrieve",
@@ -3927,6 +4027,106 @@
                   "items": {
                     "$ref": "#/components/schemas/Export"
                   }
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/readings/meshes/{mesh_id}/alarms": {
+      "get": {
+        "operationId": "readings_meshes_alarms_retrieve",
+        "description": "List the alarms raised on a mesh, newest first.\n\nEach alarm is the moment a detector found a condition, or raised it again\nwhile it held, not when it cleared, so this shows what fired rather than\nwhat is active now. Alarms are kept one by one for 30 days, and older ones\nare not listed. A public mesh's alarms are readable without credentials,\nlike its readings.\n\nArgs:\n    start: Start of the range, as a relative duration such as `-24h`, a date\n        such as `2026-09-01`, or a timestamp. Defaults to `-24h`.\n    stop: End of the range, in the same forms as `start`, or `now()`.\n        Defaults to `now()`.\n    detector: Only alarms from this detector, for example `range`.\n    channel: Only alarms on this channel, for example\n        `environment_metrics.temperature`.\n    repeats: `false` leaves out the re-raises of a condition already\n        alarmed, so a condition that holds for hours is one alarm. Defaults\n        to `true`.\n    before: Only alarms raised before this time. Pass the previous page's\n        `next_before` to read further back.\n    limit: Number of alarms to return, up to 500. Defaults to 100.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only alarms raised before this time, or the previous page's `next_before` for the next page."
+          },
+          {
+            "in": "query",
+            "name": "channel",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only alarms on this channel, for example `environment_metrics.temperature`."
+          },
+          {
+            "in": "query",
+            "name": "detector",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only alarms from this detector, for example `range` or `absence`."
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "default": 100
+            },
+            "description": "Number of alarms to return, up to 500."
+          },
+          {
+            "in": "path",
+            "name": "mesh_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "repeats",
+            "schema": {
+              "type": "string"
+            },
+            "description": "`true` (the default) or `false` to leave out the re-raises of a condition already alarmed."
+          },
+          {
+            "in": "query",
+            "name": "start",
+            "schema": {
+              "type": "string",
+              "default": "-24h"
+            },
+            "description": "Start of the range, as a relative duration such as `-24h`, a date such as `2026-09-01`, or a timestamp such as `2026-09-01T13:45:00Z`."
+          },
+          {
+            "in": "query",
+            "name": "stop",
+            "schema": {
+              "type": "string",
+              "default": "now()"
+            },
+            "description": "End of the range, in the same forms as `start`, or `now()`."
+          }
+        ],
+        "tags": [
+          "readings"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {}
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmListResponse"
                 }
               }
             },
@@ -5563,6 +5763,100 @@
             "description": "Locale the terms were shown in.\n\n* `en` - en\n* `es` - es"
           }
         }
+      },
+      "Alarm": {
+        "type": "object",
+        "properties": {
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the condition started, or was raised again."
+          },
+          "node_id": {
+            "type": "integer",
+            "nullable": true
+          },
+          "device_uuid": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "The node's registration. Null when it has none."
+          },
+          "channel": {
+            "type": "string",
+            "nullable": true,
+            "description": "The channel that alarmed. Null for an alarm on the whole device, such as absence."
+          },
+          "detector": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "The reading that raised it, when there is one."
+          },
+          "message": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "nullable": true,
+            "description": "`stream` or `batch` detection."
+          },
+          "repeat": {
+            "type": "boolean",
+            "description": "Whether it continues a condition already alarmed."
+          }
+        },
+        "required": [
+          "channel",
+          "detector",
+          "device_uuid",
+          "message",
+          "node_id",
+          "repeat",
+          "source",
+          "time",
+          "value"
+        ]
+      },
+      "AlarmListResponse": {
+        "type": "object",
+        "properties": {
+          "mesh_id": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "integer",
+            "nullable": true
+          },
+          "start": {
+            "type": "string"
+          },
+          "stop": {
+            "type": "string"
+          },
+          "alarms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Alarm"
+            }
+          },
+          "next_before": {
+            "type": "string",
+            "nullable": true,
+            "description": "Pass it unchanged as `before` for the next, older page. Null on the last page."
+          }
+        },
+        "required": [
+          "alarms",
+          "mesh_id",
+          "next_before",
+          "node_id",
+          "start",
+          "stop"
+        ]
       },
       "Algorithm": {
         "type": "object",
