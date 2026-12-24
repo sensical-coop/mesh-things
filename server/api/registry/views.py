@@ -760,8 +760,9 @@ class OwnerPlanGrantView(APIView):
                 },
             )
             reschedule_plan_retention(owner, old_retention, plan.retention_days)
+            change = _plan_change(owner)
         log.info("Plan granted", owner_id=str(owner.id), plan=data["plan"].code, by=str(request.user.id))
-        _email_plan_change(owner, revoked=False, note=data["note"])
+        _email_plan_change(owner, change, revoked=False, note=data["note"])
         return Response(OwnerPlanSerializer(_owner_plan(owner)).data)
 
     @extend_schema(responses={204: None})
@@ -782,19 +783,30 @@ class OwnerPlanGrantView(APIView):
             old_retention = plans.plan_of(owner)[0].retention_days
             revoked, _ = AccountPlan.objects.filter(owner=owner).delete()
             reschedule_plan_retention(owner, old_retention, plans.plan_of(owner)[0].retention_days)
+            change = _plan_change(owner)
         log.info("Plan revoked", owner_id=str(owner.id), by=str(request.user.id))
         # An account that was already on Free has nothing to be told.
         if revoked:
-            _email_plan_change(owner, revoked=True, note="")
+            _email_plan_change(owner, change, revoked=True, note="")
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-def _email_plan_change(owner, revoked: bool, note: str) -> None:
-    """Email the owner their plan as it now stands, after a superuser granted or revoked it."""
+def _plan_change(owner) -> dict:
+    """What the owner is told about a change of plan, read inside the change's own transaction."""
     plan, granted = plans.plan_of(owner)
+    return {
+        "plan": plan,
+        "limits": plans.limits_for(owner, plan, granted),
+        "deletion": pending_plan_deletion(owner),
+        "enforced": plans.is_limited(owner),
+    }
+
+
+def _email_plan_change(owner, change: dict, revoked: bool, note: str) -> None:
+    """Email the owner the plan a superuser granted or revoked, once the change has committed."""
     try:
         send_plan_changed_email(
-            owner, plan, plans.limits_for(owner, plan, granted), note, revoked, pending_plan_deletion(owner)
+            owner, change["plan"], change["limits"], note, revoked, change["deletion"], change["enforced"]
         )
     except Exception as e:
         # The change stands; the owner sees it on their plan page.

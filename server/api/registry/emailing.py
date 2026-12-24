@@ -195,13 +195,17 @@ def send_plan_request_decided_email(plan_request) -> None:
     )
 
 
-def send_plan_changed_email(owner, plan, limits: dict, note: str, revoked: bool, deletion=None) -> None:
+def send_plan_changed_email(
+    owner, plan, limits: dict, note: str, revoked: bool, deletion=None, enforced: bool = True
+) -> None:
     """Tell an owner a superuser put their account on `plan`, or returned it to Free when `revoked`.
 
     Args:
         limits: The account's limits on the plan, None for unlimited.
         deletion: The pending deletion of the readings the plan no longer keeps, if the move
             scheduled one.
+        enforced: Whether the instance holds this account to its plan now; when not, the
+            email says the limits apply once it does.
     """
     names = {"meshes": "Meshes", "active_devices": "Active devices", "sources": "Sources", "sinks": "Sinks"}
     details = [{"label": label, "value": "Unlimited" if limits[kind] is None else limits[kind]} for kind, label in names.items()]
@@ -220,6 +224,7 @@ def send_plan_changed_email(owner, plan, limits: dict, note: str, revoked: bool,
             "name": owner.name,
             "plan": plan.name,
             "revoked": revoked,
+            "enforced": enforced,
             "details": details,
             "note": note,
             "retention_days": plan.retention_days,

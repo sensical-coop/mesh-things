@@ -139,6 +139,8 @@ class PlanGrantTests(PlanTestCase):
         self.assertIn("Meshes: Unlimited", email.body)
         self.assertIn("Community partner", email.body)
         self.assertIn("/plan", email.body)
+        # Limits are off here, so the email does not say they apply yet.
+        self.assertIn("These limits apply once plan limits are switched on", email.body)
 
     @LIMITED
     def test_a_revocation_emails_the_free_limits_and_when_older_readings_go(self):
@@ -471,6 +473,29 @@ class PlanRetentionTests(PlanTestCase):
                 self.revoke(self.paying)
 
         self.assertEqual(AccountPlan.objects.get(owner_id=self.paying["id"]).plan_id, "medium")
+
+    @LIMITED
+    def test_a_downgrade_deletion_is_cancelled_if_the_plan_keeps_the_readings_when_it_is_due(self):
+        self.revoke(self.paying)
+        deletion = DataDeletion.objects.get(mesh_id=self.paying_mesh["id"])
+        # As if a grant had raced the scheduling and left the deletion pending.
+        AccountPlan.objects.create(owner_id=self.paying["id"], plan_id="medium")
+
+        data_lifecycle.purge_due_deletions(deletion.delete_after)
+
+        deletion.refresh_from_db()
+        self.assertEqual(deletion.status, "cancelled")
+        self.fake_store.delete_mesh_readings.assert_not_called()
+
+    @LIMITED
+    def test_the_trim_uses_the_plans_retention_as_it_is_when_it_deletes(self):
+        free = Plan.objects.get(code="free")
+        Plan.objects.filter(code="free").update(retention_days=365)
+        now = timezone.now()
+
+        data_lifecycle._trim_mesh(self.fake_store, self.free_mesh["id"], self.owner["id"], free, now)
+
+        self.assertEqual(self.trimmed(), {self.free_mesh["id"]: data_lifecycle.retention_cutoff(now, 365)})
 
     @LIMITED
     def test_moving_back_up_in_the_grace_period_cancels_the_deletion(self):

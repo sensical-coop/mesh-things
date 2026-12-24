@@ -383,6 +383,12 @@ def purge_due_deletions(now: datetime) -> int:
     store = get_data_store()
     done = 0
     for deletion in DataDeletion.objects.filter(status=DataDeletionStatus.PENDING, delete_after__lte=now):
+        if deletion.reason == DataDeletionReason.PLAN_RETENTION and not _plan_retention_still_due(deletion):
+            DataDeletion.objects.filter(pk=deletion.pk, status=DataDeletionStatus.PENDING).update(
+                status=DataDeletionStatus.CANCELLED, completed_at=timezone.now()
+            )
+            log.info("Plan retention deletion cancelled, the plan now keeps the readings", deletion_id=str(deletion.id))
+            continue
         try:
             store.delete_mesh_readings(str(deletion.mesh_id), deletion.data_until or now)
         except Exception as e:
@@ -399,6 +405,22 @@ def purge_due_deletions(now: datetime) -> int:
         log.info("Data deletion done", deletion_id=str(deletion.id), mesh_id=str(deletion.mesh_id), reason=deletion.reason)
         done += 1
     return done
+
+
+def _plan_retention_still_due(deletion: DataDeletion) -> bool:
+    """Whether the owner's plan, as it is now, still drops what a `plan_retention` deletion deletes.
+
+    Checked when it runs, so a deletion scheduled by a change that something later undid,
+    such as a plan edit racing a grant, deletes nothing the account's plan now keeps.
+    """
+    mesh = Mesh.objects.select_related("owner").filter(pk=deletion.mesh_id).first()
+    if mesh is None:
+        # A deleted mesh's readings go with its own deletion; this one changes nothing.
+        return True
+    if not plans.limits_enabled() or mesh.owner.is_superuser:
+        return False
+    days = plans.plan_of(mesh.owner)[0].retention_days
+    return days is not None and retention_cutoff(deletion.delete_after, days) >= deletion.data_until
 
 
 def resume_paused() -> int:
@@ -456,11 +478,10 @@ def enforce_plan_retention(now: datetime) -> int:
             reason=DataDeletionReason.PLAN_RETENTION, status=DataDeletionStatus.PENDING
         ).values("mesh_id")
         for plan in Plan.objects.filter(retention_days__isnull=False):
-            until = retention_cutoff(now, plan.retention_days)
             meshes = Mesh.objects.filter(owner__in=plans.owners_on(plan)).exclude(id__in=in_grace)
             for mesh_id, owner_id in meshes.values_list("id", "owner_id"):
                 try:
-                    if _trim_mesh(store, mesh_id, owner_id, plan, until):
+                    if _trim_mesh(store, mesh_id, owner_id, plan, now):
                         trimmed += 1
                 except Exception as e:
                     failed += 1
@@ -474,25 +495,26 @@ def enforce_plan_retention(now: datetime) -> int:
     return trimmed
 
 
-def _trim_mesh(store, mesh_id, owner_id, plan: Plan, until: datetime) -> bool:
-    """Delete one mesh's readings before `until` if its owner is still on `plan` and no downgrade is pending.
+def _trim_mesh(store, mesh_id, owner_id, plan: Plan, now: datetime) -> bool:
+    """Delete one mesh's readings older than `plan` keeps, if its owner is still on it and no downgrade is pending.
 
-    Holds the owner's row, which grants and revocations lock too, for the mesh's deletion,
-    so a plan granted meanwhile is seen before anything it keeps is deleted.
+    Holds the owner's row, then the plan's, in the order grants take them, for the mesh's
+    deletion: a plan granted, or a plan's retention edited, meanwhile is seen before anything
+    it keeps is deleted.
     """
     with transaction.atomic():
         owner = Owner.objects.select_for_update().filter(pk=owner_id).first()
-        if owner is None or owner.is_superuser:
+        if owner is None or owner.is_superuser or plans.plan_of(owner)[0].pk != plan.pk:
             return False
-        current = plans.plan_of(owner)[0]
-        if current.pk != plan.pk or current.retention_days != plan.retention_days:
+        current = Plan.objects.select_for_update().get(pk=plan.pk)
+        if current.retention_days is None:
             return False
         pending = DataDeletion.objects.filter(
             mesh_id=mesh_id, reason=DataDeletionReason.PLAN_RETENTION, status=DataDeletionStatus.PENDING
         )
         if pending.exists():
             return False
-        store.delete_mesh_readings(str(mesh_id), until)
+        store.delete_mesh_readings(str(mesh_id), retention_cutoff(now, current.retention_days))
     return True
 
 

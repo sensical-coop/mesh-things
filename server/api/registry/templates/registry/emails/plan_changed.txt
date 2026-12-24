@@ -1,9 +1,10 @@
 {% autoescape off %}Hi {{ name }},
 
 {% if revoked %}A member of the Mesh Things team has returned your account to the Free plan.
-Nothing you already have is removed, but new meshes, devices, sources and sinks beyond
-the Free limits are refused.{% else %}A member of the Mesh Things team has put your account on the {{ plan }} plan.
-Your new limits apply from now on.{% endif %}
+{% if enforced %}Nothing you already have is removed, but new meshes, devices, sources and sinks beyond
+the Free limits are refused.{% else %}Nothing you already have is removed. The Free limits apply once plan limits are
+switched on for Mesh Things.{% endif %}{% else %}A member of the Mesh Things team has put your account on the {{ plan }} plan.
+{% if enforced %}Your new limits apply from now on.{% else %}These limits apply once plan limits are switched on for Mesh Things.{% endif %}{% endif %}
 
 {% for row in details %}{{ row.label }}: {{ row.value }}
 {% endfor %}{% if deletion_date %}
