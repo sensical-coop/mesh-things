@@ -1,0 +1,11 @@
+{% autoescape off %}Hi {{ name }},
+
+{{ what_happened }} Your {{ plan }} plan allows {{ limit }} {{ limit_name }}, and they are all in use.
+
+If you need more, you can ask for a higher plan. A member of the Mesh Things team
+reviews each request and gets back to you by email:
+
+{{ request_link }}
+
+You will not get this email again for this limit on your current plan.
+{% endautoescape %}

@@ -133,7 +133,11 @@ def send_templated_email(
     except Exception as e:
         email_health.record_failed(template_name, e)
         raise
-    email_health.record_sent(template_name)
+    try:
+        email_health.record_sent(template_name)
+    except redis.RedisError as e:
+        # The email went out: failing here would have the caller send it again.
+        log.warning("Email sent but not recorded", template=template_name, error=str(e))
 
 
 def send_verification_email(owner, token: str, next_path: str | None = None) -> None:
@@ -176,6 +180,135 @@ def send_operator_request_email(operator_request) -> None:
                 "request_link": console_url("operator-requests", operator_request.id),
             },
         )
+
+
+def send_plan_request_email(plan_request) -> None:
+    """Notify every active superuser with an email address of a new plan request.
+
+    A failure for one does not stop the others: it is logged, and the last one raised once
+    all were tried.
+    """
+    requester = plan_request.owner
+    failed = None
+    for superuser in Owner.objects.filter(is_superuser=True, is_active=True).exclude(email=""):
+        try:
+            send_templated_email(
+                to_email=superuser.email,
+                subject=f"{plan_request.plan.name} plan requested - Mesh Things",
+                template_name="plan_request_received",
+                context={
+                    "name": superuser.name,
+                    "requester_name": requester.name,
+                    "requester_email": requester.email,
+                    "plan": plan_request.plan.name,
+                    "reason": plan_request.reason,
+                    "request_link": console_url("plan-requests", plan_request.id),
+                },
+            )
+        except Exception as e:
+            log.warning("plan_request_email_failed", to_owner_id=str(superuser.id), error=str(e))
+            failed = e
+    if failed is not None:
+        raise failed
+
+
+def send_plan_request_decided_email(plan_request) -> None:
+    owner = plan_request.owner
+    send_templated_email(
+        to_email=owner.email,
+        subject=f"{plan_request.plan.name} plan request {plan_request.status} - Mesh Things",
+        template_name="plan_request_decided",
+        context={
+            "name": owner.name,
+            "plan": plan_request.plan.name,
+            "approved": plan_request.status == OperatorRequestStatus.APPROVED,
+            "note": plan_request.decision_note,
+            "plan_link": console_url("plan"),
+        },
+    )
+
+
+def send_plan_changed_email(
+    owner, plan, limits: dict, note: str, revoked: bool, deletion=None, enforced: bool = True
+) -> None:
+    """Tell an owner a superuser put their account on `plan`, or returned it to Free when `revoked`.
+
+    Args:
+        limits: The account's limits on the plan, None for unlimited.
+        deletion: The pending deletion of the readings the plan no longer keeps, if the move
+            scheduled one.
+        enforced: Whether the instance holds this account to its plan now; when not, the
+            email says the limits apply once it does.
+    """
+    names = {"meshes": "Meshes", "active_devices": "Active devices", "sources": "Sources", "sinks": "Sinks"}
+    details = [{"label": label, "value": "Unlimited" if limits[kind] is None else limits[kind]} for kind, label in names.items()]
+    details.append({
+        "label": "Readings kept",
+        "value": f"{plan.retention_days} days" if plan.retention_days else "For as long as your terms are valid",
+    })
+    send_templated_email(
+        to_email=owner.email,
+        subject=(
+            "Your account is back on the Free plan - Mesh Things" if revoked
+            else f"You are now on the {plan.name} plan - Mesh Things"
+        ),
+        template_name="plan_changed",
+        context={
+            "name": owner.name,
+            "plan": plan.name,
+            "revoked": revoked,
+            "enforced": enforced,
+            "details": details,
+            "note": note,
+            "retention_days": plan.retention_days,
+            "deletion_date": deletion.delete_after.date().isoformat() if deletion else None,
+            "plan_link": console_url("plan"),
+        },
+    )
+
+
+def send_plan_device_limit_email(owner, mesh, device_id: int, limit: int) -> None:
+    """Tell an owner a node was registered rejected because their plan has no room for it."""
+    send_templated_email(
+        to_email=owner.email,
+        subject="A device was not added: your plan's device limit - Mesh Things",
+        template_name="plan_device_limit",
+        context={
+            "name": owner.name,
+            "mesh": str(mesh),
+            "device_id": device_id,
+            "limit": limit,
+            "devices_link": console_url("devices"),
+            "plan_link": console_url("plan"),
+        },
+    )
+
+
+PLAN_LIMIT_OFFERS = {
+    "meshes": ("You reached your mesh limit", "A new mesh could not be created on your account."),
+    "active_devices": ("You reached your device limit", "A new device could not be added to your account."),
+    "sources": ("You reached your source limit", "A new source could not be created on your account."),
+    "sinks": ("You reached your sink limit", "A new sink could not be created on your account."),
+}
+
+
+def send_plan_limit_offer_email(owner, plan, kind: str, limit: int, limit_name: str) -> None:
+    """Offer an owner a higher plan, the first time they reach a limit of their plan."""
+    title, what_happened = PLAN_LIMIT_OFFERS[kind]
+    send_templated_email(
+        to_email=owner.email,
+        subject=f"{title} - Mesh Things",
+        template_name="plan_limit_offer",
+        context={
+            "name": owner.name,
+            "title": title,
+            "what_happened": what_happened,
+            "plan": plan.name,
+            "limit": limit,
+            "limit_name": limit_name,
+            "request_link": console_url("plan", "request"),
+        },
+    )
 
 
 def send_operator_request_decided_email(operator_request) -> None:

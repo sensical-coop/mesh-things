@@ -15,13 +15,16 @@ them, discards sink consumers' broker sessions that have been offline too long o
 much, which the broker's own limits would let grow for weeks, tells operators about sources
 that stay disconnected and sinks nobody is connected to, reminds owners of meshes on a
 deprecated protocol version, and repairs the decoder's gateway keys and rejected nodes where
-a failed publish left them out of step (`decoder_state`).
+a failed publish left them out of step (`decoder_state`). Once a day, while plans are
+enforced, it deletes readings older than their plan keeps (six months on Free) from its
+accounts' meshes.
 """
 from datetime import datetime, timedelta
 
 import structlog
 from django.db.models import F
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 
@@ -47,12 +50,13 @@ from .models import (
     DataDeletionStatus,
     Mesh,
     Owner,
+    Plan,
     Sink,
     Source,
     TermsAcceptance,
     TermsKind,
 )
-from . import decoder_state, topology
+from . import decoder_state, plans, topology
 from .status_alerts import (
     check_protocol_mismatches,
     check_silent_sources,
@@ -66,6 +70,10 @@ log = structlog.get_logger()
 
 # Longer than a writer's flush interval or any lag it catches up on.
 RECHECK_DONE_DELETIONS_DAYS = 7
+
+PLAN_RETENTION_KEY = "lifecycle:plan-retention-pass"
+# A little under a day, so an hourly pass does not slip a day each time.
+PLAN_RETENTION_EVERY_SECONDS = 23 * 3600
 
 
 def acceptance_expiry(kind: str, accepted_at: datetime) -> datetime | None:
@@ -413,6 +421,10 @@ def run_deletion(deletion: DataDeletion, now: datetime) -> bool:
     if deletion.status != DataDeletionStatus.PENDING:
         return False
     still_pending = DataDeletion.objects.filter(pk=deletion.pk, status=DataDeletionStatus.PENDING)
+    if deletion.reason == DataDeletionReason.PLAN_RETENTION and not _plan_retention_still_due(deletion):
+        still_pending.update(status=DataDeletionStatus.CANCELLED, completed_at=timezone.now())
+        log.info("Plan retention deletion cancelled, the plan now keeps the readings", deletion_id=str(deletion.id))
+        return False
     try:
         get_data_store().delete_mesh_readings(str(deletion.mesh_id), deletion.data_until or now)
     except Exception as e:
@@ -451,6 +463,22 @@ def recheck_done_deletions(now: datetime) -> int:
     return rechecked
 
 
+def _plan_retention_still_due(deletion: DataDeletion) -> bool:
+    """Whether the owner's plan, as it is now, still drops what a `plan_retention` deletion deletes.
+
+    Checked when it runs, so a deletion scheduled by a change that something later undid,
+    such as a plan edit racing a grant, deletes nothing the account's plan now keeps.
+    """
+    mesh = Mesh.objects.select_related("owner").filter(pk=deletion.mesh_id).first()
+    if mesh is None:
+        # A deleted mesh's readings go with its own deletion; this one changes nothing.
+        return True
+    if not plans.limits_enabled() or mesh.owner.is_superuser:
+        return False
+    days = plans.plan_of(mesh.owner)[0].retention_days
+    return days is not None and retention_cutoff(deletion.delete_after, days) >= deletion.data_until
+
+
 def resume_paused() -> int:
     """With terms no longer enforced, resume every mesh, source and sink a lapse paused.
 
@@ -480,6 +508,121 @@ def resume_paused() -> int:
     return resumed
 
 
+def enforce_plan_retention(now: datetime) -> int:
+    """Once a day, delete readings older than their plan keeps from the meshes of accounts on it.
+
+    Only while plans are enforced, and only for plans with a `retention_days`: Free, as
+    seeded. Readings go from the time-series store and the archive alike; superusers' meshes
+    are never trimmed, nor are meshes whose move to the plan is still in its grace period.
+    A failure is logged and the pass is tried again on the next run.
+
+    Returns:
+        How many meshes were trimmed.
+    """
+    if not plans.limits_enabled():
+        return 0
+    try:
+        if not cache.add(PLAN_RETENTION_KEY, "1", timeout=PLAN_RETENTION_EVERY_SECONDS):
+            return 0
+    except Exception as e:
+        log.warning("plan_retention_skipped", error=str(e))
+        return 0
+    trimmed = failed = 0
+    try:
+        store = get_data_store()
+        in_grace = DataDeletion.objects.filter(
+            reason=DataDeletionReason.PLAN_RETENTION, status=DataDeletionStatus.PENDING
+        ).values("mesh_id")
+        for plan in Plan.objects.filter(retention_days__isnull=False):
+            meshes = Mesh.objects.filter(owner__in=plans.owners_on(plan)).exclude(id__in=in_grace)
+            for mesh_id, owner_id in meshes.values_list("id", "owner_id"):
+                try:
+                    if _trim_mesh(store, mesh_id, owner_id, plan, now):
+                        trimmed += 1
+                except Exception as e:
+                    failed += 1
+                    log.warning("plan_retention_failed", mesh_id=str(mesh_id), plan=plan.code, error=str(e))
+    except Exception:
+        # Not done, so the next pass tries again instead of waiting a day.
+        cache.delete(PLAN_RETENTION_KEY)
+        raise
+    if failed:
+        cache.delete(PLAN_RETENTION_KEY)
+    return trimmed
+
+
+def _trim_mesh(store, mesh_id, owner_id, plan: Plan, now: datetime) -> bool:
+    """Delete one mesh's readings older than `plan` keeps, if its owner is still on it and no downgrade is pending.
+
+    Holds the owner's row, then the plan's, in the order grants take them, for the mesh's
+    deletion: a plan granted, or a plan's retention edited, meanwhile is seen before anything
+    it keeps is deleted.
+    """
+    with transaction.atomic():
+        owner = Owner.objects.select_for_update().filter(pk=owner_id).first()
+        if owner is None or owner.is_superuser or plans.plan_of(owner)[0].pk != plan.pk:
+            return False
+        current = Plan.objects.select_for_update().get(pk=plan.pk)
+        if current.retention_days is None:
+            return False
+        pending = DataDeletion.objects.filter(
+            mesh_id=mesh_id, reason=DataDeletionReason.PLAN_RETENTION, status=DataDeletionStatus.PENDING
+        )
+        if pending.exists():
+            return False
+        store.delete_mesh_readings(str(mesh_id), retention_cutoff(now, current.retention_days))
+    return True
+
+
+def retention_cutoff(at: datetime, days: int) -> datetime:
+    """The start of the hour `days` before `at`: the archive is deleted by whole hours, so this
+    keeps every reading still inside the period in both stores."""
+    return (at - timedelta(days=days)).replace(minute=0, second=0, microsecond=0)
+
+
+def reschedule_plan_retention(owner: Owner, old_days: int | None, new_days: int | None) -> int:
+    """After an account's retention goes from `old_days` to `new_days`, schedule or cancel what it deletes.
+
+    A plan that keeps less schedules a deletion per mesh, like any other: the readings older
+    than the new period go after the grace period, and the daily pass leaves those meshes
+    alone until then. Moving back to a plan that keeps as much or more cancels any still
+    pending. Nothing happens while plans are not enforced, nor for superusers.
+
+    Returns:
+        How many deletions were scheduled.
+    """
+    # The same retention again (a repeated revocation, a grant of the same plan) keeps any
+    # pending deletion and its grace period as they are.
+    if owner.is_superuser or not plans.limits_enabled() or new_days == old_days:
+        return 0
+    mesh_ids = list(Mesh.objects.filter(owner=owner).values_list("id", flat=True))
+    cancel_mesh_deletions(mesh_ids, DataDeletionReason.PLAN_RETENTION, None)
+    if not plans.keeps_less(new_days, old_days):
+        return 0
+    # The readings the new period would no longer keep on the day the deletion runs.
+    data_until = retention_cutoff(timezone.now() + timedelta(days=settings.DATA_DELETION_GRACE_DAYS), new_days)
+    for mesh_id in mesh_ids:
+        schedule_mesh_deletion(mesh_id, DataDeletionReason.PLAN_RETENTION, data_until=data_until)
+    return len(mesh_ids)
+
+
+def pending_plan_deletion(owner: Owner) -> DataDeletion | None:
+    """The first pending deletion a move to a plan that keeps less scheduled for the owner's meshes."""
+    mesh_ids = Mesh.objects.filter(owner=owner).values("id")
+    return (
+        DataDeletion.objects.filter(
+            mesh_id__in=mesh_ids, reason=DataDeletionReason.PLAN_RETENTION, status=DataDeletionStatus.PENDING
+        )
+        .order_by("delete_after")
+        .first()
+    )
+
+
+def reschedule_plan_retention_for(plan: Plan, old_days: int | None) -> int:
+    """`reschedule_plan_retention` for every account on `plan`, after its `retention_days` changed."""
+    return sum(reschedule_plan_retention(owner, old_days, plan.retention_days) for owner in plans.owners_on(plan))
+
+
 def run_pass(now: datetime | None = None) -> dict:
     now = now or timezone.now()
     return {
@@ -490,6 +633,7 @@ def run_pass(now: datetime | None = None) -> dict:
         "paused_sinks": pause_lapsed_sinks(now),
         "resumed": resume_paused(),
         "deletions_done": purge_due_deletions(now),
+        "plan_retention_trimmed": enforce_plan_retention(now),
         "sink_sessions_discarded": discard_stale_sink_sessions(now),
         "sink_rules_restored": restore_sink_rules(),
         "source_alerts": check_sources(now),

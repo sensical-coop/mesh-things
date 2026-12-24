@@ -4,7 +4,8 @@ source terms per source and sink terms per sink.
 A version and its text change together: any edit to a statement needs a new version,
 so that each acceptance's `text_hash` still names the text it agreed to. The retention
 sentence of the mesh and source terms, and the address of the Data Processing Agreement
-they point to, are built from the settings, so changing them changes the hash too.
+they point to, are built from the settings, so changing them changes the hash too. While
+plans are enforced, so is each plan's retention period, from the plans' own rows.
 """
 import hashlib
 import json
@@ -12,15 +13,15 @@ import json
 from django.conf import settings
 from django.utils import timezone
 
-from .models import TermsKind
+from .models import Plan, TermsKind
 
 DEFAULT_LOCALE = "en"
 LOCALES = ("en", "es")
 
 VERSIONS = {
     TermsKind.ACCOUNT: "account-2026-10",
-    TermsKind.MESH: "meshes-2026-10",
-    TermsKind.SOURCE: "sources-2026-10",
+    TermsKind.MESH: "meshes-2026-12",
+    TermsKind.SOURCE: "sources-2026-12",
     TermsKind.SINK: "sinks-2026-10",
 }
 
@@ -109,6 +110,9 @@ _MESH = {
             "The mesh's data is kept while the mesh is in use. When you delete it, its data, "
             "including any archive, is deleted {grace} days later."
         ),
+        "retention_plan": (
+            "On the {plan} plan, readings older than {days} days are deleted every day, including from any archive."
+        ),
     },
     "es": {
         "title": "Antes de crear una malla",
@@ -156,6 +160,9 @@ _MESH = {
         "retention_unlimited": (
             "Los datos de la malla se conservan mientras la malla esté en uso. Cuando la eliminas, sus "
             "datos, incluido cualquier archivo guardado, se borran {grace} días después."
+        ),
+        "retention_plan": (
+            "Con el plan {plan}, las lecturas de más de {days} días se borran cada día, también de cualquier archivo."
         ),
     },
 }
@@ -214,6 +221,9 @@ _SOURCE = {
             "Data from this source is kept while the source is in use. If a mesh is deleted or "
             "moved off the source, its data, including any archive, will be deleted {grace} days later."
         ),
+        "retention_plan": (
+            "On the {plan} plan, readings older than {days} days are deleted every day, including from any archive."
+        ),
     },
     "es": {
         "title": "Antes de conectar una fuente",
@@ -267,6 +277,9 @@ _SOURCE = {
             "Los datos de esta fuente se conservan mientras la fuente esté en uso. Cuando una malla "
             "se elimina o deja la fuente, sus datos, incluido cualquier archivo, se borran {grace} "
             "días después."
+        ),
+        "retention_plan": (
+            "Con el plan {plan}, las lecturas de más de {days} días se borran cada día, también de cualquier archivo."
         ),
     },
 }
@@ -378,11 +391,6 @@ def dpa_url() -> str:
     return f"{settings.PUBLIC_FRONTEND_URL.rstrip('/')}/dpa"
 
 
-def dpa_url() -> str:
-    """The Data Processing Agreement the mesh, source and sink terms are accepted under."""
-    return f"{settings.PUBLIC_FRONTEND_URL.rstrip('/')}/dpa"
-
-
 def terms(kind: str, locale: str | None = None) -> dict:
     """The current terms of `kind` in `locale`, falling back to English.
 
@@ -399,6 +407,9 @@ def terms(kind: str, locale: str | None = None) -> dict:
         else:
             retention = text["retention_unlimited"].format(grace=grace)
         footnote = f"{footnote} {retention}"
+        if "retention_plan" in text and settings.PLAN_LIMITS_ENABLED:
+            for plan in Plan.objects.filter(retention_days__isnull=False).order_by("sort_order", "code"):
+                footnote = f"{footnote} {text['retention_plan'].format(plan=plan.name, days=plan.retention_days)}"
     return {
         "version": VERSIONS[kind],
         "locale": locale,

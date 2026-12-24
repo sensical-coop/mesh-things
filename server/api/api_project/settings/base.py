@@ -156,6 +156,7 @@ REST_FRAMEWORK = {
         "registry.throttling.ResendVerificationThrottle",
         "registry.throttling.RequestPasswordResetThrottle",
         "registry.throttling.OperatorRequestThrottle",
+        "registry.throttling.PlanRequestThrottle",
     ],
     "DEFAULT_THROTTLE_RATES": {
         "owner": "120/min",
@@ -165,6 +166,7 @@ REST_FRAMEWORK = {
         "resend-verification": "3/hour",
         "request-password-reset": "5/hour",
         "operator-request": "3/day",
+        "plan-request": "3/day",
         "archive-credentials": "20/hour",
         "exports": "30/hour",
     },
@@ -264,6 +266,10 @@ SINK_ALERT_HOURS = env_int("REGISTRY__SINK_ALERT_HOURS", 24)
 # Off for an instance run by its own mesh owner, where there is no second party to
 # accept terms from. Turns off terms routes, recording, renewals, lapses and retention.
 TERMS_ENFORCED = env_bool("REGISTRY__TERMS_ENFORCED", True)
+# Off, no account is limited; on, every account is held to its plan (Free without one).
+PLAN_LIMITS_ENABLED = env_bool("REGISTRY__PLAN_LIMITS_ENABLED", False)
+# A device counts against its owner's plan while allowed and heard within this many days.
+ACTIVE_DEVICE_DAYS = env_int("REGISTRY__ACTIVE_DEVICE_DAYS", 30)
 
 # Blank keeps data indefinitely. When set, a terms acceptance (platform or source) lapses
 # after this long unless renewed, which pauses ingestion and schedules its readings for deletion.
