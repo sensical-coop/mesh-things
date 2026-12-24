@@ -105,6 +105,30 @@ class DecoderStateTests(RegistryTestCase):
         self.assertEqual(counts["gateways_retracted"], 0)
         self.fake_publisher.publish_key_delete.assert_not_called()
 
+    def test_a_gateway_disallowed_while_the_repairs_are_published_is_not_published(self):
+        second = Device.objects.get(pk=self.create_gateway(self.owner, self.mesh, device_id=0x11223344)["uuid"])
+        self.fake_publisher.reset_mock()
+        # The first upsert waits on Kafka while the owner disallows the other gateway.
+        self.fake_publisher.publish_gateway_upsert.side_effect = (
+            lambda device, mesh: Device.objects.filter(pk__in=[self.gateway.pk, second.pk])
+            .exclude(pk=device.pk)
+            .update(is_allowed=False)
+        )
+
+        counts = self._reconcile({}, {})
+
+        self.assertEqual(counts["gateways_published"], 1)
+        self.fake_publisher.publish_gateway_upsert.assert_called_once()
+
+    def test_a_position_lookup_that_times_out_ends_the_read(self):
+        consumer = MagicMock()
+        consumer.position.return_value = None
+        tp = decoder_state.TopicPartition(KEYS_TOPIC, 0)
+
+        with self.assertRaises(TimeoutError):
+            decoder_state._behind(consumer, [tp], {tp: 10}, decoder_state.time.monotonic() + 5, KEYS_TOPIC)
+        self.assertGreater(consumer.position.call_args.kwargs["timeout_ms"], 0)
+
     def test_a_topic_with_no_partitions_known_is_a_failed_read(self):
         consumer = MagicMock()
         consumer.partitions_for_topic.return_value = set()

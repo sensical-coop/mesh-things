@@ -12,7 +12,10 @@ import os
 import time
 
 import structlog
+from django.core.exceptions import ValidationError as DjangoValidationError
 from kafka import KafkaConsumer, TopicPartition
+
+from mesh_things import node_ids
 
 from .kafka_publisher import gateway_kafka_key, get_publisher, node_rejection_kafka_key
 from .models import Device
@@ -42,9 +45,7 @@ def read_compacted(topic: str) -> dict[str, dict]:
         end = consumer.end_offsets(partitions)
         state: dict[str, dict] = {}
         deadline = time.monotonic() + READ_TIMEOUT_S
-        while any(consumer.position(tp) < end[tp] for tp in partitions):
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"{topic} not read to its end in {READ_TIMEOUT_S}s")
+        while _behind(consumer, partitions, end, deadline, topic):
             for records in consumer.poll(timeout_ms=1000).values():
                 for record in records:
                     key = record.key.decode() if record.key else None
@@ -60,6 +61,22 @@ def read_compacted(topic: str) -> dict[str, dict]:
         return state
     finally:
         consumer.close()
+
+
+def _behind(consumer: KafkaConsumer, partitions, end: dict, deadline: float, topic: str) -> bool:
+    """Whether any partition is short of its end offset.
+
+    Each position lookup gets what is left of the read's time, so a Kafka gone mid-read
+    ends in a TimeoutError instead of a lookup that waits for ever.
+    """
+    for tp in partitions:
+        remaining_ms = int((deadline - time.monotonic()) * 1000)
+        position = consumer.position(tp, timeout_ms=remaining_ms) if remaining_ms > 0 else None
+        if position is None:
+            raise TimeoutError(f"{topic} not read to its end in {READ_TIMEOUT_S}s")
+        if position < end[tp]:
+            return True
+    return False
 
 
 def _partitions(consumer: KafkaConsumer, topic: str) -> list[TopicPartition]:
@@ -93,47 +110,77 @@ def _rejected_nodes():
 def reconcile() -> dict[str, int]:
     """Publish whatever the decoder's state lacks or holds beyond the registry's; return the counts.
 
-    Each topic is read before the registry, so anything registered while it was read is in
-    the registry's side and is never taken for an extra. Each repair checks the registry
-    again just before it is published, which leaves only that moment open to a change.
+    Each topic is read before the registry, so anything registered while it was read is on
+    the registry's side and is never taken for an extra. Each repair reads its device from
+    the registry again just before it is published, which leaves only that moment open to a
+    change, and the next pass puts right anything it misses.
     """
     publisher = get_publisher()
 
     published = read_compacted(publisher.keys_topic)
     gateways = _live_gateways()
-    stale = [key for key, device in gateways.items() if _gateway_differs(published.get(key), device)]
+    stale = [device for key, device in gateways.items() if _gateway_differs(published.get(key), device)]
     extra_gateways = [key for key in published if key not in gateways]
-    if stale or extra_gateways:
-        current = _live_gateways()
-        stale = [key for key in stale if key in current]
-        extra_gateways = [key for key in extra_gateways if key not in current]
-    for key in stale:
-        publisher.publish_gateway_upsert(current[key], current[key].mesh)
+    upserted = retracted = 0
+    for device in stale:
+        device = _still_live_gateway(device)
+        if device is not None:
+            publisher.publish_gateway_upsert(device, device.mesh)
+            upserted += 1
     for key in extra_gateways:
-        publisher.publish_key_delete(publisher.keys_topic, "gateway_key", key)
+        if not _gateway_live_for(key):
+            publisher.publish_key_delete(publisher.keys_topic, "gateway_key", key)
+            retracted += 1
 
     published = read_compacted(publisher.node_rejections_topic)
     rejected = _rejected_nodes()
-    missing = [key for key in rejected if key not in published]
+    missing = [device for key, device in rejected.items() if key not in published]
     extra_rejections = [key for key in published if key not in rejected]
-    if missing or extra_rejections:
-        current = _rejected_nodes()
-        missing = [key for key in missing if key in current]
-        extra_rejections = [key for key in extra_rejections if key not in current]
-    for key in missing:
-        publisher.publish_node_reject(current[key])
+    rejections_published = rejections_retracted = 0
+    for device in missing:
+        if Device.objects.filter(pk=device.pk, is_gateway=False, is_allowed=False).exists():
+            publisher.publish_node_reject(device)
+            rejections_published += 1
     for key in extra_rejections:
-        publisher.publish_key_delete(publisher.node_rejections_topic, "node_rejection", key)
+        if not _rejection_live_for(key):
+            publisher.publish_key_delete(publisher.node_rejections_topic, "node_rejection", key)
+            rejections_retracted += 1
 
     counts = {
-        "gateways_published": len(stale),
-        "gateways_retracted": len(extra_gateways),
-        "rejections_published": len(missing),
-        "rejections_retracted": len(extra_rejections),
+        "gateways_published": upserted,
+        "gateways_retracted": retracted,
+        "rejections_published": rejections_published,
+        "rejections_retracted": rejections_retracted,
     }
     if any(counts.values()):
         log.warning("decoder_state_repaired", **counts)
     return counts
+
+
+def _still_live_gateway(device: Device) -> Device | None:
+    """The device read again just before its upsert, if it is still an allowed gateway of an ingesting mesh."""
+    current = Device.objects.select_related("mesh").filter(pk=device.pk, is_gateway=True, is_allowed=True).first()
+    return current if current is not None and not current.mesh.ingest_paused else None
+
+
+def _gateway_live_for(key: str) -> bool:
+    """Whether the registry has, right now, an allowed gateway of an ingesting mesh under `key`."""
+    device_id = node_ids.to_num(key)
+    return device_id is not None and any(
+        not device.mesh.ingest_paused
+        for device in Device.objects.select_related("mesh").filter(device_id=device_id, is_gateway=True, is_allowed=True)
+    )
+
+
+def _rejection_live_for(key: str) -> bool:
+    """Whether the registry has, right now, a rejected node under `key` (mesh_id:device_id)."""
+    mesh_id, _, device_id = key.partition(":")
+    try:
+        return Device.objects.filter(
+            mesh_id=mesh_id, device_id=int(device_id), is_gateway=False, is_allowed=False
+        ).exists()
+    except (ValueError, DjangoValidationError):
+        return False
 
 
 def _gateway_differs(record: dict | None, device: Device) -> bool:
