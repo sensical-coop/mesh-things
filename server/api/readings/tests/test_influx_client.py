@@ -430,3 +430,66 @@ class NodeTrafficTests(MeshStatsTests):
                 "200": {"packets": 1, "direct_packets": 0, "snr_mean": None, "snr": []},
             },
         )
+
+
+class AlarmListFluxTests(SimpleTestCase):
+    """One alarm per row, from the alarms bucket, with the filters asked for."""
+
+    def setUp(self):
+        self.client = InfluxQueryClient.__new__(InfluxQueryClient)
+        self.client.bucket = "telemetry"
+        self.client._query_api = MagicMock()
+        self.client._query_api.query.return_value = []
+        self.now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+
+    def flux(self, **kwargs):
+        self.client.alarms(MESH_ID, "-24h", "now()", now=self.now, **kwargs)
+        return self.client._query_api.query.call_args.args[0]
+
+    def test_the_mesh_newest_first_from_the_alarms_bucket(self):
+        flux = self.flux()
+
+        self.assertIn(f'from(bucket: "{ALARMS_BUCKET}")', flux)
+        self.assertIn(f'r.mesh_id == "{MESH_ID}"', flux)
+        self.assertNotIn("r.node_id", flux)
+        self.assertIn('sort(columns: ["_time"], desc: true)', flux)
+        self.assertIn("limit(n: 100)", flux)
+
+    def test_the_filters_narrow_the_query(self):
+        flux = self.flux(node_id=7, detector="range", channel="environment_metrics.temperature", repeats=False, limit=5)
+
+        self.assertIn('r.node_id == "7"', flux)
+        self.assertIn('r.detector == "range"', flux)
+        self.assertIn('r.channel == "environment_metrics.temperature"', flux)
+        self.assertIn("not exists r.repeat", flux)
+        self.assertIn("limit(n: 5)", flux)
+
+    def test_before_pages_back_within_the_range(self):
+        flux = self.flux(before="2026-12-24T09:30:00Z")
+
+        self.assertIn("stop: 2026-12-24T09:30:00.000000Z", flux)
+
+    def test_an_unsafe_channel_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.flux(channel='x" or true or "')
+
+    def test_records_become_rows(self):
+        absence = FluxRecord(table=0, values={
+            "_time": datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc), "node_id": "7", "detector": "absence",
+            "message": "silent for 2h", "source": "batch",
+        })
+        repeat = FluxRecord(table=0, values={
+            "_time": datetime(2026, 12, 24, 9, 0, tzinfo=timezone.utc), "node_id": "7", "detector": "range",
+            "channel": "environment_metrics.temperature", "value": 41.5, "message": "above 40", "repeat": "true",
+        })
+        self.client._query_api.query.return_value = [_FakeTable([absence, repeat])]
+
+        first, second = self.client.alarms(MESH_ID, "-24h", "now()")
+
+        self.assertEqual(
+            first,
+            {"time": "2026-12-24T10:00:00+00:00", "node_id": 7, "channel": None, "detector": "absence",
+             "value": None, "message": "silent for 2h", "source": "batch", "repeat": False},
+        )
+        self.assertEqual((second["channel"], second["value"], second["repeat"], second["source"]),
+                         ("environment_metrics.temperature", 41.5, True, None))

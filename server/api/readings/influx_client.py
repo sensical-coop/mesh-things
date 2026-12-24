@@ -153,6 +153,67 @@ from(bucket: "{bucket}")
             readings += self._records_to_readings(self._query_api.query(flux))
         return sorted(readings, key=lambda r: (r["measurement"], r["field"]))
 
+    def alarms(
+        self,
+        mesh_id: str,
+        start: str,
+        stop: str,
+        node_id: int | None = None,
+        detector: str | None = None,
+        channel: str | None = None,
+        repeats: bool = True,
+        before: str | None = None,
+        limit: int = 100,
+        now: datetime | None = None,
+    ) -> list[dict]:
+        """The alarms raised on a mesh, or one of its nodes, newest first.
+
+        `before` pages back: only alarms raised strictly before it, within the range.
+        """
+        mesh_id = _validate_mesh_id(mesh_id)
+        start = _validate_range_bound(start, "start")
+        stop = _validate_range_bound(stop, "stop")
+        if before is not None:
+            now = now or datetime.now(timezone.utc)
+            before_at = bound_to_datetime(_validate_range_bound(before, "before"), now)
+            if before_at < bound_to_datetime(stop, now):
+                stop = before_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        conditions = [f'r._measurement == "{ALARMS}"', f'r.mesh_id == "{mesh_id}"']
+        if node_id is not None:
+            conditions.append(f'r.node_id == "{int(node_id)}"')
+        if detector:
+            conditions.append(f'r.detector == "{_validate_ident(detector, "detector")}"')
+        if channel:
+            conditions.append(f'r.channel == "{_validate_ident(channel, "channel")}"')
+        if not repeats:
+            conditions.append("not exists r.repeat")
+        flux = f'''
+from(bucket: "{ALARMS_BUCKET}")
+  |> range(start: {start}, stop: {stop})
+  |> filter(fn: (r) => {" and ".join(conditions)})
+  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+  |> group()
+  |> sort(columns: ["_time"], desc: true)
+  |> limit(n: {int(limit)})
+'''
+        rows = []
+        for table in self._query_api.query(flux):
+            for record in table.records:
+                values = record.values
+                node = values.get("node_id")
+                value = values.get("value")
+                rows.append({
+                    "time": values["_time"].isoformat(),
+                    "node_id": int(node) if node not in (None, "") else None,
+                    "channel": values.get("channel") or None,
+                    "detector": values.get("detector"),
+                    "value": float(value) if value is not None else None,
+                    "message": values.get("message") or "",
+                    "source": values.get("source") or None,
+                    "repeat": values.get("repeat") == "true",
+                })
+        return rows
+
     def device_metrics(self, mesh_id: str, node_id: int, start: str, stop: str, now: datetime | None = None) -> dict:
         """Aggregates the `quality` metrics and the alarms the quality tiers already write.
 

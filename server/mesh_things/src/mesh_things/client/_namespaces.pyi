@@ -796,6 +796,30 @@ class Readings:
         an operator, and to superusers.
         """
 
+    def devices_alarms_get(self, device_uuid: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
+        """List the alarms raised on one device, newest first, addressed by its registration ID.
+
+        Each alarm is the moment a detector found a condition, or raised it again
+        while it held, not when it cleared. Alarms are kept one by one for 30 days.
+        A device on a public mesh is readable without credentials.
+
+        Args:
+            start: Start of the range, as a relative duration such as `-24h`, a date
+                such as `2026-09-01`, or a timestamp. Defaults to `-24h`.
+            stop: End of the range, in the same forms as `start`, or `now()`.
+                Defaults to `now()`.
+            detector: Only alarms from this detector, for example `absence`.
+            channel: Only alarms on this channel, for example
+                `environment_metrics.temperature`.
+            repeats: `false` leaves out the re-raises of a condition already
+                alarmed. Defaults to `true`.
+            before: Only alarms raised before this time. Pass the previous page's
+                `next_before` to read further back.
+            limit: Most alarms to return, up to 500. Defaults to 100. A full page
+                may hold back alarms that share its last time, so they all come
+                on the next page.
+        """
+
     def devices_get(self, device_uuid: str, *, agg: Literal['count', 'first', 'last', 'max', 'mean', 'min', 'sum'] | None = None, channel: str | None = None, payload_kind: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None, window: str | None = None) -> Any:
         """Readings over a time range, addressed by the device's registration ID.
 
@@ -846,6 +870,33 @@ class Readings:
         A ready export becomes `expired` 24 hours after it finished, when its file
         is deleted; request it again to rebuild it. Empty on an instance without
         object storage.
+        """
+
+    def meshes_alarms_get(self, mesh_id: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
+        """List the alarms raised on a mesh, newest first.
+
+        Each alarm is the moment a detector found a condition, or raised it again
+        while it held, not when it cleared, so this shows what fired rather than
+        what is active now. Alarms are kept one by one for 30 days, and older ones
+        are not listed. A public mesh's alarms are readable without credentials,
+        like its readings.
+
+        Args:
+            start: Start of the range, as a relative duration such as `-24h`, a date
+                such as `2026-09-01`, or a timestamp. Defaults to `-24h`.
+            stop: End of the range, in the same forms as `start`, or `now()`.
+                Defaults to `now()`.
+            detector: Only alarms from this detector, for example `range`.
+            channel: Only alarms on this channel, for example
+                `environment_metrics.temperature`.
+            repeats: `false` leaves out the re-raises of a condition already
+                alarmed, so a condition that holds for hours is one alarm. Defaults
+                to `true`.
+            before: Only alarms raised before this time. Pass the previous page's
+                `next_before` to read further back.
+            limit: Most alarms to return, up to 500. Defaults to 100. A full page
+                may hold back alarms that share its last time, so they all come
+                on the next page.
         """
 
     def meshes_exports_create(self, mesh_id: str, *, body: dict[str, Any]) -> Any:
@@ -2026,6 +2077,30 @@ class AsyncReadings:
         an operator, and to superusers.
         """
 
+    async def devices_alarms_get(self, device_uuid: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
+        """List the alarms raised on one device, newest first, addressed by its registration ID.
+
+        Each alarm is the moment a detector found a condition, or raised it again
+        while it held, not when it cleared. Alarms are kept one by one for 30 days.
+        A device on a public mesh is readable without credentials.
+
+        Args:
+            start: Start of the range, as a relative duration such as `-24h`, a date
+                such as `2026-09-01`, or a timestamp. Defaults to `-24h`.
+            stop: End of the range, in the same forms as `start`, or `now()`.
+                Defaults to `now()`.
+            detector: Only alarms from this detector, for example `absence`.
+            channel: Only alarms on this channel, for example
+                `environment_metrics.temperature`.
+            repeats: `false` leaves out the re-raises of a condition already
+                alarmed. Defaults to `true`.
+            before: Only alarms raised before this time. Pass the previous page's
+                `next_before` to read further back.
+            limit: Most alarms to return, up to 500. Defaults to 100. A full page
+                may hold back alarms that share its last time, so they all come
+                on the next page.
+        """
+
     async def devices_get(self, device_uuid: str, *, agg: Literal['count', 'first', 'last', 'max', 'mean', 'min', 'sum'] | None = None, channel: str | None = None, payload_kind: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None, window: str | None = None) -> Any:
         """Readings over a time range, addressed by the device's registration ID.
 
@@ -2076,6 +2151,33 @@ class AsyncReadings:
         A ready export becomes `expired` 24 hours after it finished, when its file
         is deleted; request it again to rebuild it. Empty on an instance without
         object storage.
+        """
+
+    async def meshes_alarms_get(self, mesh_id: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
+        """List the alarms raised on a mesh, newest first.
+
+        Each alarm is the moment a detector found a condition, or raised it again
+        while it held, not when it cleared, so this shows what fired rather than
+        what is active now. Alarms are kept one by one for 30 days, and older ones
+        are not listed. A public mesh's alarms are readable without credentials,
+        like its readings.
+
+        Args:
+            start: Start of the range, as a relative duration such as `-24h`, a date
+                such as `2026-09-01`, or a timestamp. Defaults to `-24h`.
+            stop: End of the range, in the same forms as `start`, or `now()`.
+                Defaults to `now()`.
+            detector: Only alarms from this detector, for example `range`.
+            channel: Only alarms on this channel, for example
+                `environment_metrics.temperature`.
+            repeats: `false` leaves out the re-raises of a condition already
+                alarmed, so a condition that holds for hours is one alarm. Defaults
+                to `true`.
+            before: Only alarms raised before this time. Pass the previous page's
+                `next_before` to read further back.
+            limit: Most alarms to return, up to 500. Defaults to 100. A full page
+                may hold back alarms that share its last time, so they all come
+                on the next page.
         """
 
     async def meshes_exports_create(self, mesh_id: str, *, body: dict[str, Any]) -> Any:

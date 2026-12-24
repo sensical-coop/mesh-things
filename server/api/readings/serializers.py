@@ -59,6 +59,31 @@ class DeviceQualityResponseSerializer(serializers.Serializer):
     channels = ChannelQualitySerializer(many=True)
 
 
+class AlarmSerializer(serializers.Serializer):
+    time = serializers.DateTimeField(help_text="When the condition started, or was raised again.")
+    node_id = serializers.IntegerField(allow_null=True)
+    device_uuid = serializers.UUIDField(allow_null=True, help_text="The node's registration. Null when it has none.")
+    channel = serializers.CharField(
+        allow_null=True, help_text="The channel that alarmed. Null for an alarm on the whole device, such as absence."
+    )
+    detector = serializers.CharField()
+    value = serializers.FloatField(allow_null=True, help_text="The reading that raised it, when there is one.")
+    message = serializers.CharField()
+    source = serializers.CharField(allow_null=True, help_text="`stream` or `batch` detection.")
+    repeat = serializers.BooleanField(help_text="Whether it continues a condition already alarmed.")
+
+
+class AlarmListResponseSerializer(serializers.Serializer):
+    mesh_id = serializers.CharField()
+    node_id = serializers.IntegerField(allow_null=True)
+    start = serializers.CharField()
+    stop = serializers.CharField()
+    alarms = AlarmSerializer(many=True)
+    next_before = serializers.DateTimeField(
+        allow_null=True, help_text="Pass it as `before` for the next, older page. Null on the last page."
+    )
+
+
 class MeshStatsSummarySerializer(serializers.Serializer):
     packets = serializers.IntegerField(help_text="Distinct packets, counted once however many gateways heard them.")
     receptions = serializers.IntegerField(help_text="Packets counted once per gateway that heard them.")

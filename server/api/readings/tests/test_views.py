@@ -607,3 +607,84 @@ class NodeTrafficTests(ReadingsTestCase):
         self.mesh.save(update_fields=["is_public"])
         self.assertEqual(self.client.get(self.node_url("traffic")).status_code, 200)
         self.assertEqual(self.client.get(self.node_url("traffic"), {"range": "2d"}).status_code, 400)
+
+
+class AlarmListTests(ReadingsTestCase):
+    """What fired, for a mesh or one of its devices, newest first."""
+
+    def alarm(self, **fields):
+        return {
+            "time": "2026-12-24T10:00:00+00:00", "node_id": self.NODE_ID, "channel": "environment_metrics.temperature",
+            "detector": "range", "value": 41.5, "message": "above 40", "source": "stream", "repeat": False, **fields,
+        }
+
+    def setUp(self):
+        super().setUp()
+        self.fake_client.alarms.return_value = [
+            self.alarm(),
+            # A device alarm has no channel, and an unregistered node no registration.
+            self.alarm(node_id=999, channel=None, detector="absence", value=None, message="silent for 2h"),
+        ]
+
+    def test_a_meshs_alarms_name_the_registration_of_each_node(self):
+        body = self.client.get(f"/readings/meshes/{self.mesh_id}/alarms", **self.auth_headers()).json()
+
+        first, absence = body["alarms"]
+        self.assertEqual(first["device_uuid"], self.device_uuid)
+        self.assertEqual((absence["channel"], absence["device_uuid"], absence["value"]), (None, None, None))
+        self.assertIsNone(body["next_before"])
+        self.assertEqual(self.fake_client.alarms.call_args.kwargs["node_id"], None)
+
+    def test_a_devices_alarms_are_its_own_and_the_filters_are_passed_on(self):
+        self.client.get(
+            self.uuid_url("alarms"),
+            {"detector": "range", "channel": "environment_metrics.temperature", "repeats": "false", "before": "2026-12-24T09:00:00Z"},
+            **self.auth_headers(),
+        )
+
+        call = self.fake_client.alarms.call_args
+        self.assertEqual(call.args[0], self.mesh_id)
+        self.assertEqual(call.kwargs["node_id"], self.NODE_ID)
+        self.assertEqual(call.kwargs["detector"], "range")
+        self.assertEqual(call.kwargs["channel"], "environment_metrics.temperature")
+        self.assertFalse(call.kwargs["repeats"])
+        self.assertEqual(call.kwargs["before"], "2026-12-24T09:00:00Z")
+
+    def test_a_full_page_says_where_the_next_one_starts(self):
+        body = self.client.get(f"/readings/meshes/{self.mesh_id}/alarms", {"limit": 2}, **self.auth_headers()).json()
+
+        self.assertEqual(body["next_before"], "2026-12-24T10:00:00+00:00")
+
+    def test_alarms_sharing_a_page_boundary_all_go_to_the_next_page(self):
+        self.fake_client.alarms.return_value = [
+            self.alarm(time="2026-12-24T11:00:00+00:00"), self.alarm(), self.alarm(node_id=999),
+        ]
+
+        body = self.client.get(f"/readings/meshes/{self.mesh_id}/alarms", {"limit": 3}, **self.auth_headers()).json()
+
+        self.assertEqual([a["time"] for a in body["alarms"]], ["2026-12-24T11:00:00+00:00"])
+        self.assertEqual(body["next_before"], "2026-12-24T11:00:00+00:00")
+
+    def test_a_caller_who_cannot_see_the_mesh_gets_a_404(self):
+        other = Owner.objects.create_user(email="alarms-other@example.com", name="Other", api_key_hash=hash_api_key("other-key"))
+        other_mesh = Mesh.objects.create(owner=other, channel_id=self.OTHER_CHANNEL, psk_b64="AQ==")
+
+        self.assertEqual(self.client.get(f"/readings/meshes/{other_mesh.id}/alarms", **self.auth_headers()).status_code, 404)
+        self.assertEqual(self.client.get(f"/readings/meshes/{self.mesh_id}/alarms").status_code, 404)
+        self.assertEqual(self.client.get(self.uuid_url("alarms")).status_code, 404)
+        self.fake_client.alarms.assert_not_called()
+
+    def test_a_public_meshs_alarms_are_readable_without_credentials(self):
+        self.mesh.is_public = True
+        self.mesh.save(update_fields=["is_public"])
+
+        self.assertEqual(self.client.get(f"/readings/meshes/{self.mesh_id}/alarms").status_code, 200)
+        self.assertEqual(self.client.get(self.uuid_url("alarms")).status_code, 200)
+
+    def test_bad_parameters_are_refused(self):
+        url = f"/readings/meshes/{self.mesh_id}/alarms"
+        self.assertEqual(self.client.get(url, {"repeats": "maybe"}, **self.auth_headers()).status_code, 400)
+        self.assertEqual(self.client.get(url, {"limit": 0}, **self.auth_headers()).status_code, 400)
+        self.assertEqual(self.client.get(url, {"limit": 501}, **self.auth_headers()).status_code, 400)
+        self.fake_client.alarms.side_effect = ValueError("Invalid channel")
+        self.assertEqual(self.client.get(url, {"channel": "bad channel"}, **self.auth_headers()).status_code, 400)
