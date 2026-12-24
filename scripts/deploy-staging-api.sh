@@ -58,7 +58,10 @@ run() {
   git checkout --quiet --detach "$commit" || return 1
   set_env API_IMAGE "$api" || return 1
   set_env PIPELINE_IMAGE "$pipeline" || return 1
-  docker compose pull --quiet || return 1
+  # One at a time: the two images share their base layers, and pulling them in parallel
+  # loses containerd's layer lease on staging. Compose pulls whatever else is missing.
+  docker pull --quiet "$api" >/dev/null || return 1
+  docker pull --quiet "$pipeline" >/dev/null || return 1
   docker compose up -d --no-build --wait --wait-timeout 300 || return 1
   curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
     --retry 10 --retry-all-errors --retry-delay 3 --retry-max-time 90 -o /dev/null "$HEALTH"
