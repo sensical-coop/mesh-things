@@ -1,7 +1,6 @@
 x-pipeline-image: &pipeline-image
-  image: mesh-things/pipeline:latest
-  # Prebuilt alternative, disabled. See compose/api.yml.
-  # image: ghcr.io/sensical-coop/mesh-things/pipeline:${TAG:-latest}
+  # Built on the host by default; staging sets PIPELINE_IMAGE. See compose/api.yml.
+  image: ${PIPELINE_IMAGE:-mesh-things/pipeline:latest}
   build: ../server
 
 x-bridge-member: &bridge-member

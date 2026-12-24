@@ -92,7 +92,20 @@ For stacked pull requests, open the comment by naming the pull request it builds
 
 ## Deploying
 
-Run the commands from the deploy comment on the server, in the repository checkout. The staging checkout follows `develop` and is deployed whenever a pull request is merged there. The production checkout follows `main` and is deployed for each release, with the deploy comments of every pull request in it.
+Run the commands from the deploy comment on the server, in the repository checkout. The production checkout follows `main` and is deployed for each release, with the deploy comments of every pull request in it.
+
+### Staging
+
+Staging deploys itself. Every push to `develop` runs the Deploy staging workflow: it builds the `api` and `pipeline` images, the ones staging's lite profile runs, scans them, publishes them to `ghcr.io/sensical-coop/mesh-things-api` and `ghcr.io/sensical-coop/mesh-things-pipeline`, and runs the deploy script on staging. The script moves the checkout to the commit, runs its images, and checks `/health`. If the check fails, it goes back to the last release that passed. Migrations are not undone, so a change that needs a migration reversed is fixed forward.
+
+A deploy comment still lists what staging needs beyond that, such as a new `.env` variable: add it on staging before merging. To deploy a commit again, run the workflow by hand from the Actions tab. A commit from before this workflow has no image settings in its compose files, so it is deployed by hand, as production is:
+
+```sh
+cd ~/mesh-things
+flock ~/.deploy-staging-api.lock sh -c 'git checkout <commit> && sed -i "s|^API_IMAGE=.*|API_IMAGE=|; s|^PIPELINE_IMAGE=.*|PIPELINE_IMAGE=|" .env && docker compose up -d --build'
+```
+
+Blank `API_IMAGE` and `PIPELINE_IMAGE` build on the server again.
 
 - **API.** `registry_api` applies migrations and seeds the catalog when it starts, so there are no separate `manage.py` steps unless the deploy comment lists one.
 - **Monitor.** The monitor runs on its own machine. There, run `git pull`, then `docker compose -f compose/monitor.yml -f compose/monitor.caddy.yml --env-file monitor.env --profile monitor up -d --build`.
