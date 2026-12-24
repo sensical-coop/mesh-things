@@ -245,7 +245,7 @@ class EmqxSinkTests(SimpleTestCase):
         dev_deny = {"topic": "mt-sources-dev-sinks/#", "permission": "deny", "action": "all"}
         stored = self._broker_rules(everyone=[dev_deny], dispatcher=[dev_publish])
 
-        self.client.apply_sink_namespace()
+        self.assertTrue(self.client.apply_sink_namespace())
 
         publish = {"topic": "mt-sources-sinks/#", "permission": "allow", "action": "publish"}
         deny = {"topic": "mt-sources-sinks/#", "permission": "deny", "action": "all"}
@@ -253,7 +253,8 @@ class EmqxSinkTests(SimpleTestCase):
         self.assertEqual(stored[AUTHZ_ALL], [deny, dev_deny])
 
         self.calls.clear()
-        self.client.apply_sink_namespace()
+        # Both rules in place: nothing written, and nothing reported missing.
+        self.assertFalse(self.client.apply_sink_namespace())
         self.assertEqual([m for m, _, _ in self.calls], ["GET", "GET"])
 
     def test_a_rule_that_leaves_sink_topics_open_does_not_count(self):

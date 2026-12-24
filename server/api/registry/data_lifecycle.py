@@ -10,11 +10,12 @@ terms never lapse. With terms not enforced (a self-hosted instance) none of this
 and anything a lapse paused is resumed. Each step is idempotent, so `run_pass` can
 resume after a failure.
 
-Each pass also discards sink consumers' broker sessions that have been offline too long or
-queued too much, which the broker's own limits would let grow for weeks, tells operators
-about sources that stay disconnected and sinks nobody is connected to, reminds owners of
-meshes on a deprecated protocol version, and repairs the decoder's gateway keys and rejected
-nodes where a failed publish left them out of step (`decoder_state`).
+Each pass also restores the sinks' broker rules if another writer on the shared broker dropped
+them, discards sink consumers' broker sessions that have been offline too long or queued too
+much, which the broker's own limits would let grow for weeks, tells operators about sources
+that stay disconnected and sinks nobody is connected to, reminds owners of meshes on a
+deprecated protocol version, and repairs the decoder's gateway keys and rejected nodes where
+a failed publish left them out of step (`decoder_state`).
 """
 from datetime import datetime, timedelta
 
@@ -344,6 +345,25 @@ def _stale_session_reason(session: dict, now: datetime) -> str | None:
     return None
 
 
+def restore_sink_rules() -> int:
+    """Write the sinks' broker rules back when another writer on the shared broker dropped them.
+
+    Returns:
+        1 when a rule was missing and restored, else 0.
+    """
+    if not env_str("REGISTRY__EMQX_API_URL") or not Sink.objects.exists():
+        return 0
+    try:
+        restored = get_emqx_client().apply_sink_namespace()
+    except Exception as e:
+        log.warning("sink_rules_check_failed", error=str(e))
+        return 0
+    if restored:
+        # While it was missing, any client the broker's other rules let in could read or publish sink topics.
+        log.warning("sink_rules_restored")
+    return int(restored)
+
+
 def discard_stale_sink_sessions(now: datetime) -> int:
     """Drop sink consumers' sessions offline past SINKS_MAX_OFFLINE_HOURS or queueing past SINKS_MAX_QUEUED.
 
@@ -435,6 +455,7 @@ def run_pass(now: datetime | None = None) -> dict:
         "resumed": resume_paused(),
         "deletions_done": purge_due_deletions(now),
         "sink_sessions_discarded": discard_stale_sink_sessions(now),
+        "sink_rules_restored": restore_sink_rules(),
         "source_alerts": check_sources(now),
         "source_rate_alerts": check_source_rates(now),
         "source_silent_alerts": check_silent_sources(now),
