@@ -1,5 +1,5 @@
 """The decoder's gateway keys and rejected nodes are repaired from the registry when they drift."""
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from registry import decoder_state
 from registry.kafka_publisher import gateway_kafka_key, node_rejection_kafka_key
@@ -16,7 +16,7 @@ class DecoderStateTests(RegistryTestCase):
         super().setUp()
         self.fake_publisher.keys_topic = KEYS_TOPIC
         self.fake_publisher.node_rejections_topic = REJECTIONS_TOPIC
-        owner = self.create_owner()
+        self.owner = owner = self.create_owner()
         self.mesh = self.create_mesh(owner)
         self.gateway = Device.objects.get(pk=self.create_gateway(owner, self.mesh, device_id=0xAABBCCDD)["uuid"])
         self.fake_publisher.reset_mock()
@@ -70,17 +70,48 @@ class DecoderStateTests(RegistryTestCase):
         self.fake_publisher.publish_gateway_upsert.assert_not_called()
 
     def test_rejections_are_added_and_retracted_to_match(self):
-        Device.objects.filter(pk=self.gateway.pk).update(is_allowed=False)
-        rejected = Device.objects.get(pk=self.gateway.pk)
+        node = self.create_node(self.owner, self.mesh, device_id=7)
+        Device.objects.filter(pk=node["uuid"]).update(is_allowed=False)
+        rejected = Device.objects.get(pk=node["uuid"])
         stale = f"{self.mesh['id']}:99"
 
-        counts = self._reconcile({}, {stale: {"key": stale, "op": "upsert"}})
+        counts = self._reconcile(self._published_gateway(self.gateway), {stale: {"key": stale, "op": "upsert"}})
 
         self.assertEqual((counts["rejections_published"], counts["rejections_retracted"]), (1, 1))
         self.fake_publisher.publish_node_reject.assert_called_once()
         self.assertEqual(node_rejection_kafka_key(self.fake_publisher.publish_node_reject.call_args.args[0]),
                          node_rejection_kafka_key(rejected))
         self.fake_publisher.publish_key_delete.assert_any_call(REJECTIONS_TOPIC, "node_rejection", stale)
+
+    def test_a_rejected_gateway_gets_no_node_rejection(self):
+        Device.objects.filter(pk=self.gateway.pk).update(is_allowed=False)
+
+        counts = self._reconcile({}, {})
+
+        self.assertEqual(counts["rejections_published"], 0)
+        self.fake_publisher.publish_node_reject.assert_not_called()
+
+    def test_a_gateway_registered_while_the_topic_is_read_is_not_retracted(self):
+        def read(topic):
+            if topic != KEYS_TOPIC:
+                return {}
+            # Registered, and published by the API, while the topic was being read.
+            new = Device.objects.get(pk=self.create_gateway(self.owner, self.mesh, device_id=0x11223344)["uuid"])
+            return {**self._published_gateway(self.gateway), **self._published_gateway(new)}
+
+        with patch.object(decoder_state, "read_compacted", side_effect=read):
+            counts = decoder_state.reconcile()
+
+        self.assertEqual(counts["gateways_retracted"], 0)
+        self.fake_publisher.publish_key_delete.assert_not_called()
+
+    def test_a_topic_with_no_partitions_known_is_a_failed_read(self):
+        consumer = MagicMock()
+        consumer.partitions_for_topic.return_value = set()
+
+        with patch.object(decoder_state, "METADATA_TIMEOUT_S", 0), patch.object(decoder_state.time, "sleep"):
+            with self.assertRaises(TimeoutError):
+                decoder_state._partitions(consumer, KEYS_TOPIC)
 
     def test_the_lifecycle_pass_survives_kafka_being_away(self):
         with patch.object(decoder_state, "read_compacted", side_effect=OSError("kafka down")):
