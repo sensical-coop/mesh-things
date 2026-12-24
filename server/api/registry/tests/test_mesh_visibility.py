@@ -9,6 +9,7 @@ from django.core import mail
 from django.db import connection
 from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 from django.core.management import call_command
 
 from registry.models import (
@@ -177,7 +178,7 @@ class ViewerSecretsTests(MeshVisibilityTestCase):
 class AnonymousViewerTests(MeshVisibilityTestCase):
     """A public mesh is readable without credentials, through the public fields only."""
 
-    PUBLIC_FIELDS = {"id", "channel_id", "label", "owner_id", "is_public", "protocol", "protocol_status", "protocol_sunset", "device_count", "created_at", "updated_at"}
+    PUBLIC_FIELDS = {"id", "channel_id", "label", "owner_id", "is_public", "protocol", "protocol_status", "protocol_sunset", "device_count", "live_device_count", "created_at", "updated_at"}
 
     def setUp(self):
         super().setUp()
@@ -269,6 +270,27 @@ class MeshDeviceCountTests(MeshVisibilityTestCase):
         [listed] = self.as_outsider("get", "/meshes").json()
 
         self.assertEqual(self.counts(listed), (2, 1))
+
+    def test_live_devices_are_the_allowed_ones_heard_within_five_publish_intervals(self):
+        now = timezone.now()
+        Device.objects.filter(mesh_id=self.mesh["id"]).update(last_seen=now - timedelta(hours=2))
+        Device.objects.filter(mesh_id=self.mesh["id"], is_allowed=False).update(last_seen=now)
+        no_interval_recent = self.create_node(self.owner, self.mesh, device_id=10)
+        no_interval_old = self.create_node(self.owner, self.mesh, device_id=11)
+        hourly = self.create_node(self.owner, self.mesh, device_id=12)
+        self.create_node(self.owner, self.mesh, device_id=13)  # never heard
+        Device.objects.filter(pk=no_interval_recent["uuid"]).update(last_seen=now - timedelta(minutes=20))
+        Device.objects.filter(pk=no_interval_old["uuid"]).update(last_seen=now - timedelta(minutes=30))
+        Device.objects.filter(pk=hourly["uuid"]).update(last_seen=now - timedelta(hours=4), publish_interval_seconds=3600)
+
+        detail = self.client.get(f"/meshes/{self.mesh['id']}", **self.auth_headers(self.owner)).json()
+        [listed] = self.client.get("/meshes", **self.auth_headers(self.owner)).json()
+        public = self.as_outsider("get", f"/meshes/{self.mesh['id']}").json()
+
+        # Live: the one heard 20 minutes ago with no interval, and the hourly one heard 4 hours ago.
+        # Not: one silent for 30 minutes, the rejected one heard just now, and one never heard.
+        self.assertEqual([m["live_device_count"] for m in (detail, listed, public)], [2, 2, 2])
+        self.assertEqual(detail["device_count"], 6)
 
     def test_the_list_makes_no_query_per_mesh(self):
         with CaptureQueriesContext(connection) as captured:

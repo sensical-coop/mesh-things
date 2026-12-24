@@ -1,8 +1,11 @@
 import uuid
+from datetime import timedelta
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
 from django.db import models
+from django.db.models import Case, ExpressionWrapper, F, Value, When
+from django.db.models.functions import Now
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils import timezone
@@ -145,15 +148,31 @@ def visible_meshes_for(user):
     return Mesh.objects.filter(is_public=True)
 
 
+# A device is live while heard within this many of its publish intervals, as the console
+# shows it; one without an interval is taken to publish every LIVE_DEFAULT_INTERVAL_SECONDS.
+LIVE_MISSED_INTERVALS = 5
+LIVE_DEFAULT_INTERVAL_SECONDS = 300
+
+
 def with_device_counts(meshes, viewer_id=None, viewer_is_superuser=False):
-    """Annotate each mesh with `device_count` and `archived_device_count`.
+    """Annotate each mesh with `device_count`, `live_device_count` and `archived_device_count`.
 
     `device_count` follows the device listing: rejected registrations count only
-    for the mesh's owner and superusers.
+    for the mesh's owner and superusers. `live_device_count` is the allowed devices
+    heard within LIVE_MISSED_INTERVALS of their publish interval, as the console
+    shows them live.
     """
     visible = None if viewer_is_superuser else models.Q(devices__is_allowed=True) | models.Q(owner_id=viewer_id)
+    interval = Case(
+        When(devices__publish_interval_seconds__gt=0, then=F("devices__publish_interval_seconds")),
+        default=Value(LIVE_DEFAULT_INTERVAL_SECONDS),
+    )
+    window = ExpressionWrapper(interval * Value(timedelta(seconds=LIVE_MISSED_INTERVALS)), output_field=models.DurationField())
+    live_since = ExpressionWrapper(Now() - window, output_field=models.DateTimeField())
+    live = models.Q(devices__is_allowed=True, devices__last_seen__gte=live_since)
     return meshes.annotate(
         device_count=models.Count("devices", filter=visible, distinct=True),
+        live_device_count=models.Count("devices", filter=live, distinct=True),
         archived_device_count=models.Count("devices", filter=models.Q(devices__archive_enabled=True), distinct=True),
     )
 
