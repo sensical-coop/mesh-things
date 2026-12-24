@@ -2,11 +2,33 @@ services:
   kafka:
     mem_limit: 1600m
     image: apache/kafka:4.3.1
-    env_file: "../.env"
+    # Only what it reads, never the whole .env: a deploy that changes an image name there
+    # would otherwise recreate it, and nothing else in .env, secrets included, reaches it.
     environment:
       # Caps every topic that deletes old data, so a busy source or a loop cannot fill
       # the disk. Compacted state topics ignore it. Per partition; every topic has one.
-      KAFKA_LOG_RETENTION_BYTES: "1073741824"
+      - KAFKA_LOG_RETENTION_BYTES=1073741824
+      # Read by the image's startup scripts; it has to match the id the stored metadata has.
+      - CLUSTER_ID
+      - KAFKA_ADVERTISED_LISTENERS
+      - KAFKA_BOOTSTRAP
+      - KAFKA_BOOTSTRAP_LOCAL
+      - KAFKA_BROKER_ID
+      - KAFKA_CONTROLLER_LISTENER_NAMES
+      - KAFKA_CONTROLLER_QUORUM_VOTERS
+      - KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS
+      - KAFKA_INTER_BROKER_LISTENER_NAME
+      - KAFKA_JMX_OPTS
+      - KAFKA_JMX_PORT
+      - KAFKA_LISTENERS
+      - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+      - KAFKA_LOG_DIRS
+      - KAFKA_NODE_ID
+      - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+      - KAFKA_PROCESS_ROLES
+      - KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR
+      - KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+      - KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
     container_name: kafka
     hostname: kafka
     restart: unless-stopped
@@ -31,7 +53,24 @@ services:
     mem_limit: 256m
     container_name: kafka-topics-init
     image: apache/kafka:4.3.1
-    env_file: "../.env"
+    # Only what it reads, never the whole .env: a deploy that changes an image name there
+    # would otherwise recreate it, and nothing else in .env, secrets included, reaches it.
+    environment:
+      - MESH_STATS_WRITER__LINKS_KAFKA_TOPIC
+      - MQTT_BRIDGE__HEALTH__KAFKA_TOPIC
+      - MQTT_BRIDGE__KAFKA_TOPIC
+      - PATTERN_DETECTION__ALARMS_TOPIC
+      - POSTPROCESSING__DERIVED_KAFKA_TOPIC
+      - PROTO_DECODE__KAFKA_TOPIC
+      - PROTO_DECODE__TRAFFIC_KAFKA_TOPIC
+      - REGISTRY__DEVICES_KAFKA_TOPIC
+      - REGISTRY__GATEWAY_CANDIDATES_KAFKA_TOPIC
+      - REGISTRY__KAFKA_TOPIC
+      - REGISTRY__NODE_REJECTIONS_KAFKA_TOPIC
+      - REGISTRY__POSTPROCESSING_CONFIG_KAFKA_TOPIC
+      - REGISTRY__QUALITY_CONFIG_KAFKA_TOPIC
+      - REGISTRY__SENSOR_DISCOVERY_KAFKA_TOPIC
+      - REGISTRY__SINK_CONFIG_KAFKA_TOPIC
     depends_on:
       kafka:
         condition: service_healthy
@@ -116,7 +155,17 @@ services:
     depends_on:
       influxdb:
         condition: service_healthy
-    env_file: "../.env"
+    # Only what it reads, never the whole .env: a deploy that changes an image name there
+    # would otherwise recreate it, and nothing else in .env, secrets included, reaches it.
+    environment:
+      - INFLUX__URL
+      - INFLUX__TOKEN
+      - INFLUX__ORG
+      - INFLUX__ALARMS_BUCKET
+      - INFLUX__ALARMS_RETENTION_DAYS
+      - INFLUX__ALARM_COUNTS_BUCKET
+      - INFLUX__MESH_STATS_BUCKET
+      - INFLUX__MESH_STATS_RETENTION_DAYS
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
