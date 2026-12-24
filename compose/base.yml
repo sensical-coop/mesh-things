@@ -8,6 +8,8 @@ services:
       # Caps every topic that deletes old data, so a busy source or a loop cannot fill
       # the disk. Compacted state topics ignore it. Per partition; every topic has one.
       - KAFKA_LOG_RETENTION_BYTES=1073741824
+      # Read by the image's startup scripts; it has to match the id the stored metadata has.
+      - CLUSTER_ID
       - KAFKA_ADVERTISED_LISTENERS
       - KAFKA_BOOTSTRAP
       - KAFKA_BOOTSTRAP_LOCAL
