@@ -39,7 +39,7 @@ def main():
     for m in meshes:
         # archived_device_count is left out on meshes the caller does not own.
         archived = f"  archived={m['archived_device_count']}" if "archived_device_count" in m else ""
-        print(f"  {m['id']}  channel={m['channel_id']!r}  label={m['label']!r}  devices={m['device_count']}{archived}")
+        print(f"  {m['id']}  channel={m['channel_id']!r}  label={m['label']!r}  devices={m['device_count']} live={m['live_device_count']}{archived}")
 
     gateways = api.devices.list(is_gateway=True)
     print(f"\n{len(gateways)} gateway(s) for the authenticated owner:")

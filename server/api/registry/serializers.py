@@ -452,6 +452,11 @@ _DEVICE_COUNT_HELP = (
     "Devices registered on the mesh. Rejected registrations count only for the mesh's owner and superusers."
 )
 _ARCHIVED_DEVICE_COUNT_HELP = "Devices on the mesh with archiving enabled. Shown only to the mesh's owner and superusers."
+_LIVE_DEVICE_COUNT_HELP = (
+    "Allowed devices heard within five of their publish intervals, or within 25 minutes when a device has "
+    "no interval. Rejected registrations never count, although `device_count` includes them for the mesh's "
+    "owner and superusers."
+)
 
 
 class MeshPublicSerializer(serializers.ModelSerializer):
@@ -461,6 +466,7 @@ class MeshPublicSerializer(serializers.ModelSerializer):
     protocol_status = serializers.ChoiceField(choices=protocols.STATUSES, read_only=True, help_text=_PROTOCOL_STATUS_HELP)
     protocol_sunset = serializers.DateField(read_only=True, allow_null=True, help_text=_PROTOCOL_SUNSET_HELP)
     device_count = serializers.IntegerField(read_only=True, help_text=_DEVICE_COUNT_HELP)
+    live_device_count = serializers.IntegerField(read_only=True, help_text=_LIVE_DEVICE_COUNT_HELP)
 
     class Meta:
         model = Mesh
@@ -474,6 +480,7 @@ class MeshPublicSerializer(serializers.ModelSerializer):
             "protocol_status",
             "protocol_sunset",
             "device_count",
+            "live_device_count",
             "created_at",
             "updated_at",
         ]
@@ -491,6 +498,7 @@ class MeshSerializer(_MeshTermsMixin, serializers.ModelSerializer):
     protocol_status = serializers.ChoiceField(choices=protocols.STATUSES, read_only=True, help_text=_PROTOCOL_STATUS_HELP)
     protocol_sunset = serializers.DateField(read_only=True, allow_null=True, help_text=_PROTOCOL_SUNSET_HELP)
     device_count = serializers.IntegerField(read_only=True, help_text=_DEVICE_COUNT_HELP)
+    live_device_count = serializers.IntegerField(read_only=True, help_text=_LIVE_DEVICE_COUNT_HELP)
     archived_device_count = serializers.IntegerField(read_only=True, help_text=_ARCHIVED_DEVICE_COUNT_HELP)
 
     class Meta:
@@ -513,6 +521,7 @@ class MeshSerializer(_MeshTermsMixin, serializers.ModelSerializer):
             "protocol_status",
             "protocol_sunset",
             "device_count",
+            "live_device_count",
             "archived_device_count",
             "created_at",
             "updated_at",
@@ -543,7 +552,9 @@ class MeshSerializer(_MeshTermsMixin, serializers.ModelSerializer):
         if not hasattr(instance, "device_count"):
             # Only list views annotate their queryset; a single mesh is counted here.
             counted = with_device_counts(Mesh.objects.filter(pk=instance.pk), viewer_id, viewer_is_superuser).get()
-            instance.device_count, instance.archived_device_count = counted.device_count, counted.archived_device_count
+            instance.device_count = counted.device_count
+            instance.live_device_count = counted.live_device_count
+            instance.archived_device_count = counted.archived_device_count
         # The key is stored in plain text, so hiding it from superusers would protect nothing.
         if (viewer_id is None or viewer_id != instance.owner_id) and not viewer_is_superuser:
             return MeshPublicSerializer(instance).data
