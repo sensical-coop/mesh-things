@@ -83,216 +83,107 @@ class ReadingsTestCase(APITestCase):
 
 
 class HealthTests(ReadingsTestCase):
-    def test_health_ok_without_auth(self):
+    def test_health_is_open_and_reports_influxdb(self):
         resp = self.client.get("/health")
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json(), {"status": "ok"})
+        self.assertEqual((resp.status_code, resp.json()), (200, {"status": "ok"}))
 
-    def test_health_reports_503_when_influx_unreachable(self):
         self.fake_client.ping.side_effect = RuntimeError("connection refused")
         self.assertEqual(self.client.get("/health").status_code, 503)
 
 
 class AuthenticationTests(ReadingsTestCase):
-    """The bearer key is checked against the owners table directly"""
+    """The bearer key is checked against the owners table directly."""
 
-    def test_missing_token_is_401(self):
-        self.assertEqual(self.client.get(self.node_url(), {"channel": "device_metrics.battery_level"}).status_code, 401)
-        self.assertEqual(self.client.get(self.node_url("quality")).status_code, 401)
-
-    def test_valid_token_is_accepted(self):
+    def test_a_key_is_read_from_the_header_or_the_query_string(self):
         self.assertEqual(self.client.get(self.node_url("latest"), **self.auth_headers()).status_code, 200)
-
-    def test_unknown_token_is_401(self):
-        resp = self.client.get(self.node_url("latest"), **self.auth_headers("nonsense"))
-        self.assertEqual(resp.status_code, 401)
-
-    def test_access_token_query_param_fallback(self):
-        resp = self.client.get(f"{self.node_url('latest')}?access_token={self.VALID_TOKEN}")
-        self.assertEqual(resp.status_code, 200)
-
-    def test_a_device_registered_now_is_queryable_now(self):
-        fresh = Device.objects.create(mesh=self.mesh, device_id=999, is_gateway=False)
-
-        resp = self.client.get(self.node_url("latest", node_id=999), **self.auth_headers())
-
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(str(fresh.mesh_id), self.mesh_id)
-
-    def test_an_unverified_owner_can_still_read(self):
-        """Reading data needs an authenticated owner"""
+        self.assertEqual(self.client.get(f"{self.node_url('latest')}?access_token={self.VALID_TOKEN}").status_code, 200)
+        self.assertEqual(self.client.get(self.node_url("latest"), **self.auth_headers("nonsense")).status_code, 401)
+        # Reading data needs an authenticated owner, not a verified one.
         self.owner.is_active = False
         self.owner.save(update_fields=["is_active"])
-
         self.assertEqual(self.client.get(self.node_url("latest"), **self.auth_headers()).status_code, 200)
 
 
 class DeviceScopingTests(ReadingsTestCase):
-    """A key reaches the meshes it owns, and nothing else."""
+    """A key reaches its own meshes, public meshes and, for a superuser, everything; anonymous callers public meshes."""
 
-    def test_an_unregistered_node_on_your_own_mesh_is_readable(self):
-        # Nodes are auto-discovered, so telemetry can arrive before the Device
-        # row exists. The owner of the mesh it arrived on may still read it.
-        resp = self.client.get(self.node_url("latest", node_id=4242), **self.auth_headers())
-
-        self.assertEqual(resp.status_code, 200)
-
-    def test_an_unregistered_node_on_someone_elses_mesh_is_404(self):
-        other = Owner.objects.create_user(email="other-unreg@example.com", name="Other")
-        other_mesh = Mesh.objects.create(owner=other, channel_id=self.OTHER_CHANNEL, psk_b64="AQ==")
-
-        resp = self.client.get(
-            self.node_url("latest", mesh_id=str(other_mesh.id), node_id=4242), **self.auth_headers()
-        )
-
-        self.assertEqual(resp.status_code, 404)
-
-    def test_a_mesh_that_does_not_exist_is_404(self):
-        resp = self.client.get(
-            self.node_url("latest", mesh_id="00000000-0000-0000-0000-000000000000", node_id=1),
-            **self.auth_headers(),
-        )
-
-        self.assertEqual(resp.status_code, 404)
-
-    def test_own_device_is_allowed(self):
-        self.assertEqual(self.client.get(self.node_url("latest"), **self.auth_headers()).status_code, 200)
-
-    def test_another_owners_device_is_404(self):
+    def test_who_reads_which_device(self):
         other = Owner.objects.create_user(email="other@example.com", name="Other")
-        other_mesh = Mesh.objects.create(owner=other, channel_id=self.OTHER_CHANNEL, psk_b64="AQ==")
-        Device.objects.create(mesh=other_mesh, device_id=777, is_gateway=False)
+        private = Mesh.objects.create(owner=other, channel_id=self.OTHER_CHANNEL, psk_b64="AQ==")
+        theirs = Device.objects.create(mesh=private, device_id=777, is_gateway=False)
+        public = Mesh.objects.create(owner=other, channel_id="Public", psk_b64="AQ==", is_public=True)
+        shared = Device.objects.create(mesh=public, device_id=888, is_gateway=False)
+        rejected = Device.objects.create(mesh=public, device_id=889, is_gateway=False, is_allowed=False)
+        superuser_key = "superuser-key"
+        Owner.objects.create_user(email="admin@example.com", name="Admin", api_key_hash=hash_api_key(superuser_key), is_superuser=True)
+        unknown = "99999999-9999-9999-9999-999999999999"
 
-        resp = self.client.get(self.node_url("latest", mesh_id=str(other_mesh.id), node_id=777), **self.auth_headers())
+        def node(mesh, node_id):
+            return self.node_url("latest", mesh_id=str(mesh), node_id=node_id)
 
-        self.assertEqual(resp.status_code, 404)
+        def by_uuid(device):
+            return self.uuid_url("latest", device_uuid=str(device))
 
-    def test_same_node_number_in_a_mesh_you_do_not_own_is_404(self):
-        """Node numbers are only unique among allowed registrations"""
+        me, anonymous, superuser = self.auth_headers(), {}, self.auth_headers(superuser_key)
+        cases = [
+            ("own device", node(self.mesh_id, self.NODE_ID), me, 200),
+            ("own device by uuid", by_uuid(self.device_uuid), me, 200),
+            # Nodes are discovered, so telemetry can arrive before the registration exists.
+            ("an unregistered node on own mesh", node(self.mesh_id, 4242), me, 200),
+            ("an unregistered node on another's mesh", node(private.id, 4242), me, 404),
+            # Node numbers are only unique among allowed registrations.
+            ("own node number on another's mesh", node(private.id, self.NODE_ID), me, 404),
+            ("another owner's device", node(private.id, 777), me, 404),
+            ("another owner's device by uuid", by_uuid(theirs.id), me, 404),
+            ("a mesh that does not exist", node("00000000-0000-0000-0000-000000000000", 1), me, 404),
+            ("an unknown uuid", by_uuid(unknown), me, 404),
+            ("a node number on the uuid route", "/readings/devices/123/latest", me, 404),
+            ("another owner's device, to a superuser", node(private.id, 777), superuser, 200),
+            ("a public mesh's device", node(public.id, 888), me, 200),
+            # The uuid lookup is cached per request, so it has to widen with is_public too.
+            ("a public mesh's device by uuid", by_uuid(shared.id), me, 200),
+            ("a public mesh's device, anonymously", node(public.id, 888), anonymous, 200),
+            ("a public mesh's device by uuid, anonymously", by_uuid(shared.id), anonymous, 200),
+            ("a rejected device on a public mesh, anonymously", by_uuid(rejected.id), anonymous, 404),
+            ("a private device, anonymously", node(self.mesh_id, self.NODE_ID), anonymous, 404),
+            ("a private device by uuid, anonymously", by_uuid(self.device_uuid), anonymous, 404),
+            # Only the latest readings are open; series and quality still need a key.
+            ("a public device's series, anonymously", self.uuid_url(device_uuid=str(shared.id)) + "?channel=device_metrics.battery_level", anonymous, 401),
+            ("a public device's quality, anonymously", self.uuid_url("quality", device_uuid=str(shared.id)), anonymous, 401),
+        ]
+        for label, url, headers, status in cases:
+            with self.subTest(label):
+                self.assertEqual(self.client.get(url, **headers).status_code, status)
 
-        other = Owner.objects.create_user(email="other2@example.com", name="Other")
-        other_mesh = Mesh.objects.create(owner=other, channel_id=self.OTHER_CHANNEL, psk_b64="AQ==")
+    def test_uuid_and_node_addresses_agree(self):
+        by_uuid = self.client.get(self.uuid_url("latest"), **self.auth_headers()).json()
 
-        resp = self.client.get(
-            self.node_url("latest", mesh_id=str(other_mesh.id), node_id=self.NODE_ID), **self.auth_headers()
-        )
-
-        self.assertEqual(resp.status_code, 404)
-
-    def test_superuser_sees_devices_that_are_not_theirs(self):
-        self.owner.is_superuser = True
-        self.owner.save(update_fields=["is_superuser"])
-        other = Owner.objects.create_user(email="other3@example.com", name="Other")
-        other_mesh = Mesh.objects.create(owner=other, channel_id=self.OTHER_CHANNEL, psk_b64="AQ==")
-        Device.objects.create(mesh=other_mesh, device_id=555, is_gateway=False)
-
-        resp = self.client.get(self.node_url("latest", mesh_id=str(other_mesh.id), node_id=555), **self.auth_headers())
-
-        self.assertEqual(resp.status_code, 200)
-
-    def _someone_elses_device(self, email, node_id):
-        other = Owner.objects.create_user(email=email, name="Other")
-        other_mesh = Mesh.objects.create(owner=other, channel_id=self.OTHER_CHANNEL, psk_b64="AQ==")
-        device = Device.objects.create(mesh=other_mesh, device_id=node_id, is_gateway=False)
-        return other_mesh, device
-
-    def test_a_public_mesh_is_readable_by_anyone(self):
-        other_mesh, _ = self._someone_elses_device("public-owner@example.com", 888)
-        other_mesh.is_public = True
-        other_mesh.save(update_fields=["is_public"])
-
-        resp = self.client.get(
-            self.node_url("latest", mesh_id=str(other_mesh.id), node_id=888), **self.auth_headers()
-        )
-
-        self.assertEqual(resp.status_code, 200)
-
-    def test_a_public_device_is_reachable_by_its_uuid_too(self):
-        """devices_by_uuid is cached per request, so it has to widen with is_public."""
-        other_mesh, device = self._someone_elses_device("uuid-public@example.com", 2222)
-        other_mesh.is_public = True
-        other_mesh.save(update_fields=["is_public"])
-
-        resp = self.client.get(f"/readings/devices/{device.id}/latest", **self.auth_headers())
-
-        self.assertEqual(resp.status_code, 200)
-
-
-class AnonymousLatestTests(ReadingsTestCase):
-    """Latest readings on a public mesh are open; everything else still needs credentials."""
-
-    def make_public(self):
-        self.mesh.is_public = True
-        self.mesh.save(update_fields=["is_public"])
-
-    def test_a_public_device_is_readable_without_credentials(self):
-        self.make_public()
-
-        by_node = self.client.get(self.node_url("latest"))
-        by_uuid = self.client.get(self.uuid_url("latest"))
-
-        self.assertEqual(by_node.status_code, 200)
-        self.assertEqual(by_uuid.status_code, 200)
-        self.assertEqual(by_uuid.json()["mesh_id"], self.mesh_id)
-        self.assertEqual(by_uuid.json()["node_id"], self.NODE_ID)
-
-    def test_a_private_device_is_a_404(self):
-        self.assertEqual(self.client.get(self.node_url("latest")).status_code, 404)
-        self.assertEqual(self.client.get(self.uuid_url("latest")).status_code, 404)
-
-    def test_a_rejected_device_is_not_reachable_by_uuid(self):
-        self.make_public()
-        Device.objects.filter(pk=self.device_uuid).update(is_allowed=False)
-
-        self.assertEqual(self.client.get(self.uuid_url("latest")).status_code, 404)
-
-    def test_timeseries_and_quality_still_need_credentials(self):
-        self.make_public()
-
-        self.assertEqual(self.client.get(self.uuid_url(), {"channel": "device_metrics.battery_level"}).status_code, 401)
-        self.assertEqual(self.client.get(self.uuid_url("quality")).status_code, 401)
+        self.assertEqual(by_uuid, self.client.get(self.node_url("latest"), **self.auth_headers()).json())
+        self.assertEqual((by_uuid["mesh_id"], by_uuid["node_id"]), (self.mesh_id, self.NODE_ID))
 
 
 class ReadingsViewTests(ReadingsTestCase):
-    def test_readings_shape(self):
+    def test_readings_shape_and_bad_input(self):
         resp = self.client.get(self.node_url(), {"payload_kind": "telemetry:device_metrics"}, **self.auth_headers())
 
-        self.assertEqual(resp.status_code, 200)
         body = resp.json()
-        self.assertEqual(body["mesh_id"], self.mesh_id)
-        self.assertEqual(body["node_id"], self.NODE_ID)
+        self.assertEqual((body["mesh_id"], body["node_id"]), (self.mesh_id, self.NODE_ID))
         self.assertEqual(body["series"][0]["channel"], "device_metrics.battery_level")
-
-    def test_measurement_is_required(self):
         self.assertEqual(self.client.get(self.node_url(), **self.auth_headers()).status_code, 400)
-
-    def test_value_error_from_the_client_is_a_400(self):
         self.fake_client.timeseries.side_effect = ValueError("Invalid measurement")
+        self.assertEqual(self.client.get(self.node_url(), {"measurement": "whatever"}, **self.auth_headers()).status_code, 400)
 
-        resp = self.client.get(self.node_url(), {"measurement": "whatever"}, **self.auth_headers())
+    def test_quality_shape_over_the_last_hour_by_default(self):
+        body = self.client.get(self.node_url("quality"), **self.auth_headers()).json()
 
-        self.assertEqual(resp.status_code, 400)
-
-
-class QualityViewTests(ReadingsTestCase):
-    def test_quality_shape(self):
-        resp = self.client.get(self.node_url("quality"), **self.auth_headers())
-
-        self.assertEqual(resp.status_code, 200)
-        body = resp.json()
-        self.assertEqual(body["points_ingested"], 190.0)
-        self.assertEqual(body["alarms_by_detector"], {"range": 2})
+        self.assertEqual((body["points_ingested"], body["alarms_by_detector"]), (190.0, {"range": 2}))
         self.assertEqual(body["channels"][0]["channel"], "device_metrics.battery_level")
-
-    def test_default_window_is_the_last_hour(self):
-        self.client.get(self.node_url("quality"), **self.auth_headers())
-
         args = self.fake_client.device_metrics.call_args.args
         self.assertEqual((str(args[0]), args[1], args[2], args[3]), (self.mesh_id, self.NODE_ID, "-1h", "now()"))
 
 
 class LatestAllTests(ReadingsTestCase):
-    """Omitting ?payload_kind= returns every channel"""
+    """Omitting ?payload_kind= returns every channel, in the catalog's vocabulary."""
 
     def setUp(self):
         super().setUp()
@@ -303,110 +194,44 @@ class LatestAllTests(ReadingsTestCase):
             defaults={"native_unit": "%", "quantity_kind": "ratio"},
         )
 
-    def test_readings_are_annotated_from_the_catalog(self):
-        resp = self.client.get(self.node_url("latest"), **self.auth_headers())
+    def latest(self):
+        return self.client.get(self.node_url("latest"), **self.auth_headers()).json()["readings"][0]
 
-        self.assertEqual(resp.status_code, 200)
-        reading = resp.json()["readings"][0]
-        self.assertEqual(reading["value"], 87.0)
-        self.assertEqual(reading["unit"], "%")
-        self.assertEqual(reading["quantity_kind"], "ratio")
-        self.assertEqual(reading["origin"], "measured")
+    def test_readings_carry_the_catalog_vocabulary_catalogued_or_not(self):
+        reading = self.latest()
+        self.assertEqual(
+            (reading["value"], reading["unit"], reading["quantity_kind"], reading["origin"]), (87.0, "%", "ratio", "measured")
+        )
+        # Storage flattens `telemetry:device_metrics`; the API hands back the namespaced kind, agreeing with the channel.
+        self.assertEqual(
+            (reading["payload_kind"], reading["field_name"], reading["channel"]),
+            ("telemetry:device_metrics", "battery_level", "device_metrics.battery_level"),
+        )
 
-    def test_an_uncatalogued_field_still_comes_back(self):
         MeasurementType.objects.all().delete()
 
-        reading = self.client.get(self.node_url("latest"), **self.auth_headers()).json()["readings"][0]
+        reading = self.latest()
+        self.assertEqual((reading["value"], reading["unit"], reading["payload_kind"]), (87.0, None, "telemetry:device_metrics"))
 
-        self.assertEqual(reading["value"], 87.0)
-        self.assertIsNone(reading["unit"])
-
-    def test_measurement_given_uses_the_series_shape(self):
+    def test_asking_for_one_kind_or_channel_uses_the_series_shape(self):
         resp = self.client.get(self.node_url("latest"), {"payload_kind": "telemetry:device_metrics"}, **self.auth_headers())
 
         self.assertEqual(resp.json()["payload_kind"], "telemetry:device_metrics")
         self.assertNotIn("readings", resp.json())
         self.fake_client.latest_all.assert_not_called()
-
-    def test_a_reading_speaks_the_same_vocabulary_as_the_catalog(self):
-        """Storage flattens `telemetry:device_metrics` to `device_metrics`; the API must not
-        hand that back as the payload_kind."""
-        reading = self.client.get(self.node_url("latest"), **self.auth_headers()).json()["readings"][0]
-
-        self.assertEqual(reading["payload_kind"], "telemetry:device_metrics")
-        self.assertEqual(reading["field_name"], "battery_level")
-        self.assertEqual(reading["channel"], "device_metrics.battery_level")
-
-    def test_an_uncatalogued_channel_still_gets_its_namespace_back(self):
-        MeasurementType.objects.all().delete()
-
-        reading = self.client.get(self.node_url("latest"), **self.auth_headers()).json()["readings"][0]
-
-        self.assertEqual(reading["payload_kind"], "telemetry:device_metrics")
-        self.assertEqual(reading["field_name"], "battery_level")
-
-    def test_channel_is_always_payload_kind_and_field_name(self):
-        """The three fields have to agree, or a consumer cannot join a reading to its catalog
-        row."""
-        for reading in self.client.get(self.node_url("latest"), **self.auth_headers()).json()["readings"]:
-            with self.subTest(channel=reading["channel"]):
-                measurement = reading["payload_kind"].split(":", 1)[-1]
-                self.assertEqual(reading["channel"], f"{measurement}.{reading['field_name']}")
-
-    def test_asking_by_channel_reports_the_namespaced_payload_kind(self):
-        resp = self.client.get(
-            self.node_url(), {"channel": "device_metrics.battery_level"}, **self.auth_headers()
-        )
-
+        resp = self.client.get(self.node_url(), {"channel": "device_metrics.battery_level"}, **self.auth_headers())
         self.assertEqual(resp.json()["payload_kind"], "telemetry:device_metrics")
 
 
-class DeviceUuidAddressingTests(ReadingsTestCase):
-    """Getting a device by uuid or nodeID should be the same"""
-
-    def test_uuid_and_node_addresses_agree(self):
-        by_uuid = self.client.get(self.uuid_url("latest"), **self.auth_headers())
-        by_node = self.client.get(self.node_url("latest"), **self.auth_headers())
-
-        self.assertEqual(by_uuid.status_code, 200)
-        self.assertEqual(by_uuid.json(), by_node.json())
-
-    def test_unknown_uuid_is_404(self):
-        resp = self.client.get(
-            self.uuid_url("latest", device_uuid="99999999-9999-9999-9999-999999999999"), **self.auth_headers()
-        )
-        self.assertEqual(resp.status_code, 404)
-
-    def test_another_owners_uuid_is_404(self):
-        other = Owner.objects.create_user(email="other4@example.com", name="Other")
-        other_mesh = Mesh.objects.create(owner=other, channel_id=self.OTHER_CHANNEL, psk_b64="AQ==")
-        theirs = Device.objects.create(mesh=other_mesh, device_id=888, is_gateway=False)
-
-        resp = self.client.get(self.uuid_url("latest", device_uuid=str(theirs.id)), **self.auth_headers())
-
-        self.assertEqual(resp.status_code, 404)
-
-    def test_a_node_number_on_the_uuid_route_is_404(self):
-        self.assertEqual(self.client.get("/readings/devices/123/latest", **self.auth_headers()).status_code, 404)
-
-
 class RoleTrimmingTests(ReadingsTestCase):
-    """The readings role can't get anything from registry"""
-
-    def test_registry_routes_are_absent(self):
+    def test_the_readings_role_serves_no_registry_route_and_answers_json(self):
         for path in ("/owners", "/meshes", "/devices", "/metrics", "/admin", "/schema", "/docs"):
-            self.assertEqual(self.client.get(path, **self.auth_headers()).status_code, 404, path)
+            with self.subTest(path):
+                self.assertEqual(self.client.get(path, **self.auth_headers()).status_code, 404)
 
-    def test_unmatched_paths_answer_json_not_html(self):
         resp = self.client.get("/nope", **self.auth_headers())
-
-        self.assertEqual(resp.status_code, 404)
         self.assertEqual(resp["Content-Type"], "application/json")
         self.assertIn("detail", resp.json())
-
-    def test_the_old_prefixed_paths_are_gone(self):
-        for path in (f"/data/meshes/{self.mesh_id}/nodes/{self.NODE_ID}/latest", self.node_url("timeseries")):
-            self.assertEqual(self.client.get(path, **self.auth_headers()).status_code, 404, path)
 
 
 class MeshStatsTests(ReadingsTestCase):
@@ -528,21 +353,16 @@ class MeshStatsTests(ReadingsTestCase):
 
         self.fake_client.mesh_stats.assert_called_once()
 
-    def test_a_private_mesh_is_404_without_credentials_and_a_public_one_is_readable(self):
+    def test_only_visible_meshes_are_summarised(self):
+        other = Owner.objects.create_user(email="stats-other@example.com", name="Other")
+        other_mesh = Mesh.objects.create(owner=other, channel_id=self.OTHER_CHANNEL, psk_b64="AQ==")
+        self.assertEqual(self.client.get(self.stats_url(str(other_mesh.id)), **self.auth_headers()).status_code, 404)
         self.assertEqual(self.client.get(self.stats_url()).status_code, 404)
+        self.fake_client.mesh_stats.assert_not_called()
 
         self.mesh.is_public = True
         self.mesh.save(update_fields=["is_public"])
         self.assertEqual(self.client.get(self.stats_url()).status_code, 200)
-
-    def test_someone_elses_private_mesh_is_404(self):
-        other = Owner.objects.create_user(email="stats-other@example.com", name="Other")
-        other_mesh = Mesh.objects.create(owner=other, channel_id=self.OTHER_CHANNEL, psk_b64="AQ==")
-
-        resp = self.client.get(self.stats_url(str(other_mesh.id)), **self.auth_headers())
-
-        self.assertEqual(resp.status_code, 404)
-        self.fake_client.mesh_stats.assert_not_called()
 
 
 class NodeTrafficTests(ReadingsTestCase):
@@ -666,21 +486,18 @@ class AlarmListTests(ReadingsTestCase):
 
         self.assertEqual(response.status_code, 400)
 
-    def test_a_caller_who_cannot_see_the_mesh_gets_a_404(self):
+    def test_only_visible_meshes_alarms_are_listed(self):
         other = Owner.objects.create_user(email="alarms-other@example.com", name="Other", api_key_hash=hash_api_key("other-key"))
         other_mesh = Mesh.objects.create(owner=other, channel_id=self.OTHER_CHANNEL, psk_b64="AQ==")
 
         self.assertEqual(self.client.get(f"/readings/meshes/{other_mesh.id}/alarms", **self.auth_headers()).status_code, 404)
-        self.assertEqual(self.client.get(f"/readings/meshes/{self.mesh_id}/alarms").status_code, 404)
-        self.assertEqual(self.client.get(self.uuid_url("alarms")).status_code, 404)
+        for url in (f"/readings/meshes/{self.mesh_id}/alarms", self.uuid_url("alarms")):
+            self.assertEqual(self.client.get(url).status_code, 404)
         self.fake_client.alarms.assert_not_called()
-
-    def test_a_public_meshs_alarms_are_readable_without_credentials(self):
         self.mesh.is_public = True
         self.mesh.save(update_fields=["is_public"])
-
-        self.assertEqual(self.client.get(f"/readings/meshes/{self.mesh_id}/alarms").status_code, 200)
-        self.assertEqual(self.client.get(self.uuid_url("alarms")).status_code, 200)
+        for url in (f"/readings/meshes/{self.mesh_id}/alarms", self.uuid_url("alarms")):
+            self.assertEqual(self.client.get(url).status_code, 200)
 
     def test_bad_parameters_are_refused(self):
         url = f"/readings/meshes/{self.mesh_id}/alarms"

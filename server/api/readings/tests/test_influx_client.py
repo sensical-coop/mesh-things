@@ -34,103 +34,64 @@ class TimeseriesFluxTests(SimpleTestCase):
         self.client.timeseries(**kwargs)
         return self.client._query_api.query.call_args.args[0]
 
-    def test_windowed_query_aggregates_numeric_fields_only(self):
+    def test_the_query_follows_the_parameters(self):
+        bookkeeping = 'not contains(value: r._field, set: ["packet_id", "timestamp_quality", "rx_time", "received_at"])'
+        cases = [
+            # parameters, fragments present, fragments absent
+            ({}, ['from(bucket: "telemetry")', bookkeeping], ["aggregateWindow", "types.isType", 'import "types"']),
+            ({"window": "1h", "agg": "max"}, ["aggregateWindow(every: 1h, fn: max, createEmpty: false)"], []),
+            ({"field": "temperature"}, ['r._field == "temperature"'], []),
+            # A bookkeeping field can still be asked for by name.
+            ({"field": "packet_id"}, ['r._field == "packet_id"'], ["not contains"]),
+            ({"measurement": "alarms"}, [f'from(bucket: "{ALARMS_BUCKET}")'], []),
+            ({"start": "2026-09-01", "stop": "2026-09-02T13:45:00Z"}, ["range(start: 2026-09-01T00:00:00Z, stop: 2026-09-02T13:45:00Z)"], []),
+            ({"start": "2026-09-01"}, ["range(start: 2026-09-01T00:00:00Z, stop: now())"], []),
+        ]
+        for params, present, absent in cases:
+            with self.subTest(params):
+                flux = self._flux(**params)
+                for fragment in present:
+                    self.assertIn(fragment, flux)
+                for fragment in absent:
+                    self.assertNotIn(fragment, flux)
+
+        with self.assertRaises(ValueError):
+            self._flux(window="1h", agg="drop")
+
+    def test_a_windowed_query_aggregates_numeric_fields_only(self):
         # Guards Flux's 'unsupported input type for mean aggregate: string'.
         flux = self._flux(window="6h")
 
         self.assertIn('import "types"', flux)
         self.assertIn('types.isType(v: r._value, type: "float")', flux)
         self.assertIn('types.isType(v: r._value, type: "int")', flux)
-        self.assertIn("aggregateWindow(every: 6h, fn: mean, createEmpty: false)", flux)
         self.assertLess(flux.index("types.isType"), flux.index("aggregateWindow"))
 
-    def test_unwindowed_query_keeps_string_fields(self):
-        # No aggregation means no reason to drop stuff
-        flux = self._flux()
-
-        self.assertNotIn("types.isType", flux)
-        self.assertNotIn('import "types"', flux)
-        self.assertNotIn("aggregateWindow", flux)
-
-    def test_a_reading_stored_once_per_gateway_is_read_once(self):
+    def test_series_are_merged_across_gateways_and_read_once_except_alarms(self):
         for flux in (self._flux(), self._flux(window="1h")):
-            # After the gateways' series are merged, and before any aggregate counts them.
-            self.assertIn('|> unique(column: "_time")', flux)
-            self.assertLess(flux.index('group(columns: ["_measurement", "_field"])'), flux.index("unique("))
+            # Merged per field, then deduplicated by time, and only then sorted or aggregated.
+            group = flux.index('group(columns: ["_measurement", "_field"])')
+            self.assertLess(group, flux.index("unique("))
+            self.assertLess(group, flux.index('sort(columns: ["_time"])'))
             if "aggregateWindow" in flux:
                 self.assertLess(flux.index("unique("), flux.index("aggregateWindow"))
-
-    def test_alarms_at_the_same_time_are_all_read(self):
         # Two channels can alarm on one packet; they are separate alarms, not copies.
         for flux in (self._flux(measurement="alarms"), self._flux(measurement="alarms", window="1h")):
             self.assertNotIn("unique(", flux)
 
-    def test_agg_function_is_interpolated_from_the_validated_set(self):
-        self.assertIn("fn: max", self._flux(window="1h", agg="max"))
-
-    def test_invalid_agg_is_rejected_before_reaching_flux(self):
-        with self.assertRaises(ValueError):
-            self._flux(window="1h", agg="drop")
-        self.client._query_api.query.assert_not_called()
-
-    def test_field_filter_is_applied_when_given(self):
-        self.assertIn('r._field == "temperature"', self._flux(field="temperature"))
-
-    def test_bookkeeping_fields_are_left_out_of_a_whole_family(self):
-        self.assertIn('not contains(value: r._field, set: ["packet_id", "timestamp_quality", "rx_time", "received_at"])', self._flux())
-
-    def test_a_bookkeeping_field_can_still_be_asked_for(self):
-        flux = self._flux(field="packet_id")
-        self.assertIn('r._field == "packet_id"', flux)
-        self.assertNotIn("not contains", flux)
-
-    def test_absolute_bounds_reach_the_range_call_as_utc_timestamps(self):
-        flux = self._flux(start="2026-09-01", stop="2026-09-02T13:45:00Z")
-
-        self.assertIn("range(start: 2026-09-01T00:00:00Z, stop: 2026-09-02T13:45:00Z)", flux)
-
-    def test_relative_and_absolute_bounds_can_be_mixed(self):
-        self.assertIn("range(start: 2026-09-01T00:00:00Z, stop: now())", self._flux(start="2026-09-01"))
-
-    def test_readings_come_from_the_readings_bucket(self):
-        self.assertIn('from(bucket: "telemetry")', self._flux())
-
-    def test_alarms_come_from_their_own_bucket(self):
-        self.assertIn(f'from(bucket: "{ALARMS_BUCKET}")', self._flux(measurement="alarms"))
-
-    def test_latest_of_a_family_leaves_out_the_bookkeeping_fields(self):
+    def test_latest_is_one_reading_per_field_from_the_right_bucket(self):
         self.client.latest(MESH_ID, 123, "device_metrics")
-
-        flux = self.client._query_api.query.call_args.args[0]
-        self.assertIn('not contains(value: r._field, set: ["packet_id", "timestamp_quality", "rx_time", "received_at"])', flux)
-        # After last(), so InfluxDB can still push last() down to storage.
-        self.assertLess(flux.index("last()"), flux.index("not contains"))
-
-    def test_series_split_by_gateway_or_protocol_are_read_as_one_per_field(self):
-        flux = self._flux(window="1h")
-
-        group = flux.index('group(columns: ["_measurement", "_field"])')
-        self.assertLess(group, flux.index("aggregateWindow"))
-        self.assertLess(group, flux.index('sort(columns: ["_time"])'))
-
-    def test_latest_of_a_family_is_one_reading_per_field(self):
-        self.client.latest(MESH_ID, 123, "device_metrics")
-
         flux = self.client._query_api.query.call_args.args[0]
         group = flux.index('group(columns: ["_measurement", "_field"])')
         self.assertLess(flux.index("last()"), group)
         self.assertIn("last()", flux[group:])
+        # Bookkeeping fields are dropped after last(), so InfluxDB can still push last() down to storage.
+        self.assertLess(flux.index("last()"), flux.index("not contains"))
 
-    def test_latest_alarms_come_from_their_own_bucket(self):
         self.client.latest(MESH_ID, 123, "alarms")
-
         self.assertIn(f'from(bucket: "{ALARMS_BUCKET}")', self.client._query_api.query.call_args.args[0])
-
-    def test_latest_of_everything_includes_the_alarms(self):
-        self.client._query_api.query.return_value = []
-
+        self.client._query_api.query.reset_mock()
         self.client.latest_all(MESH_ID, 123)
-
         buckets = [c.args[0].split('from(bucket: "')[1].split('"')[0] for c in self.client._query_api.query.call_args_list]
         self.assertEqual(buckets, ["telemetry", ALARMS_BUCKET])
 

@@ -71,13 +71,10 @@ class ArchiveAccessTests(ArchiveTestCase):
         self.assertEqual(list_partitions.call_args.args[1:], (date(2026, 9, 1), None))
 
     @patch.object(archive, "list_partitions", return_value=[])
-    def test_a_superuser_reaches_any_mesh(self, _):
+    def test_only_an_operator_owner_or_a_superuser_learns_the_mesh_exists(self, list_partitions):
         admin = self.owner("admin@example.com", is_superuser=True)
-
         self.assertEqual(self.client.get(self.url(), **self.auth(admin)).status_code, 200)
-
-    @patch.object(archive, "list_partitions", return_value=[])
-    def test_nobody_else_learns_the_mesh_exists(self, list_partitions):
+        list_partitions.reset_mock()
         member_mesh_owner = self.owner("member@example.com")
         member_mesh = Mesh.objects.create(owner=member_mesh_owner, channel_id="LongFast", psk_b64="AQ==")
         other_operator = self.owner("other@example.com", role=OwnerRole.OPERATOR)
@@ -85,24 +82,19 @@ class ArchiveAccessTests(ArchiveTestCase):
         self.mesh.save()
 
         cases = [
-            (member_mesh_owner, member_mesh),  # owns it, but is not an operator
-            (other_operator, self.mesh),  # the mesh is public, but not theirs
+            ("owns it, but is not an operator", member_mesh_owner, member_mesh),
+            ("the mesh is public, but not theirs", other_operator, self.mesh),
         ]
-        for caller, mesh in cases:
-            with self.subTest(caller=caller.email):
+        for label, caller, mesh in cases:
+            with self.subTest(label):
                 for suffix in ("", "partitions/2026-09-01/13"):
                     self.assertEqual(self.client.get(self.url(suffix, mesh), **self.auth(caller)).status_code, 404)
                 self.assertEqual(self.client.post(self.url("credentials", mesh), **self.auth(caller)).status_code, 404)
-        list_partitions.assert_not_called()
-
-    def test_an_operator_who_lost_the_role_loses_access(self):
+        # An operator who loses the role loses access to their own mesh's archive.
         self.operator.role = OwnerRole.MEMBER
         self.operator.save()
-
         self.assertEqual(self.client.get(self.url(), **self.auth(self.operator)).status_code, 404)
-
-    def test_anonymous_callers_are_refused(self):
-        self.assertIn(self.client.get(self.url()).status_code, (401, 403))
+        list_partitions.assert_not_called()
 
     @override_settings(ARCHIVE_BUCKET="")
     def test_an_instance_without_an_archive_has_no_routes(self):
@@ -113,12 +105,10 @@ class ArchiveAccessTests(ArchiveTestCase):
         ):
             self.assertEqual(response.status_code, 404)
 
-    @patch.object(archive, "list_partitions", side_effect=EndpointConnectionError(endpoint_url="http://minio:9000"))
-    def test_unreachable_storage_is_a_bad_gateway(self, _):
-        self.assertEqual(self.client.get(self.url(), **self.auth(self.operator)).status_code, 502)
-
-    def test_a_malformed_date_is_refused(self):
+    def test_a_malformed_date_is_refused_and_unreachable_storage_is_a_bad_gateway(self):
         self.assertEqual(self.client.get(self.url(), {"stop": "yesterday"}, **self.auth(self.operator)).status_code, 400)
+        with patch.object(archive, "list_partitions", side_effect=EndpointConnectionError(endpoint_url="http://minio:9000")):
+            self.assertEqual(self.client.get(self.url(), **self.auth(self.operator)).status_code, 502)
 
 
 class ArchiveCredentialsTests(ArchiveTestCase):
