@@ -1,4 +1,5 @@
 """Aggregation of mesh.traffic.v1 into the mesh_* measurements."""
+import json
 from datetime import datetime, timezone
 
 from common.mesh_stats import (
@@ -113,6 +114,48 @@ def test_offsets_are_held_back_until_every_bucket_holding_them_closes():
     agg.close(watermark=T0 + HOUR_MS + 12 * MINUTE_MS)
     assert agg.rows() == []
     assert agg.committable() == {0: 12}
+
+
+def _restarted(agg):
+    """A new aggregator given what `agg` saved, through JSON as the writer stores it."""
+    again = MeshStatsAggregator(grace_ms=agg.grace_ms)
+    again.restore(json.loads(json.dumps(agg.snapshot())))
+    return again
+
+
+def test_a_restart_counts_a_packet_heard_across_an_hour_once():
+    """The first reception's hour has closed and been written; the second reception comes after the restart."""
+    straight = MeshStatsAggregator(grace_ms=MINUTE_MS)
+    before = MeshStatsAggregator(grace_ms=MINUTE_MS)
+    first = _event(gateway_id=100)
+    second = _event(gateway_id=200, hop_limit=2)
+    for agg in (straight, before):
+        agg.add(first, T0 + HOUR_MS - 2 * MINUTE_MS, partition=0, offset=10)
+        agg.close(watermark=T0 + HOUR_MS + 2 * MINUTE_MS)
+
+    after = _restarted(before)
+    assert after.read_to() == {0: 11}
+    for agg in (straight, after):
+        agg.add(second, T0 + HOUR_MS + 3 * MINUTE_MS, partition=0, offset=11)
+
+    assert after.rows() == straight.rows()
+    hour_one = [r for r in after.rows() if r["measurement"] == MESH_NODE_TRAFFIC and r["time"].timestamp() * 1000 == T0 + HOUR_MS]
+    assert [r["fields"] for r in hour_one] == [{"packets": 0, "receptions": 1}]
+    assert after.committable() == straight.committable()
+
+
+def test_a_snapshot_carries_open_buckets_packets_and_links():
+    agg = MeshStatsAggregator(grace_ms=MINUTE_MS)
+    agg.add(_event(packet_id=1, rx_snr=6.0), T0 + 1000, partition=0, offset=1)
+    agg.add(_event(packet_id=1, gateway_id=200, hop_limit=2, relay_node=0x4D), T0 + 2000, partition=0, offset=2)
+    agg.add(_event(packet_id=2, node_id=8, rejected=True, portnum=None), T0 + 3000, partition=1, offset=7)
+
+    again = _restarted(agg)
+
+    assert again.rows() == agg.rows()
+    assert again.committable() == agg.committable()
+    later = T0 + HOUR_MS + 12 * MINUTE_MS
+    assert again.close(watermark=later) == agg.close(watermark=later)
 
 
 def test_a_late_reception_joins_the_oldest_open_bucket():

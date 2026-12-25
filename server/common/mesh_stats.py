@@ -95,6 +95,11 @@ class MeshStatsAggregator:
     A bucket closes once the watermark passes its end by `grace_ms`. Until then
     its records' offsets are not committed, so a restart replays them and
     rebuilds the bucket in full instead of overwriting it with a partial count.
+
+    A replay is only the fallback: snapshot() is everything still in memory, and
+    a restart that restores it and reads on from where it was taken counts each
+    packet exactly once, which a replay cannot when a packet's receptions fall on
+    both sides of a bucket that has since closed.
     """
 
     def __init__(self, grace_ms: int = MINUTE_MS):
@@ -310,4 +315,49 @@ class MeshStatsAggregator:
             for partition, offset in lowest.items():
                 safe[partition] = min(safe.get(partition, offset), offset)
         return safe
+
+    def read_to(self) -> dict:
+        """Per partition, the offset of the next record to read."""
+        return dict(self._next_offset)
+
+    def snapshot(self) -> dict:
+        """Everything in memory, as JSON-serialisable data, read up to `read_to` per partition.
+
+        Partitions are kept as given to add(), so they must be JSON-serialisable too.
+        """
+        return {
+            "read_to": [[partition, offset] for partition, offset in self._next_offset.items()],
+            "watermark": self.watermark,
+            "closed_until": self._closed_until,
+            "rows": [[m, [list(t) for t in tags], bucket, dict(fields)] for (m, tags, bucket), fields in self._rows.items()],
+            "offsets": [[m, bucket, list(lowest.items())] for (m, bucket), lowest in self._offsets.items()],
+            "packets": [
+                [
+                    list(key),
+                    expiry,
+                    [[gateway, signal] for gateway, signal in self._heard_by.get(key, {}).items()],
+                    [[gateway, bucket, direct] for gateway, (bucket, direct) in self._radio_heard_by.get(key, {}).items()],
+                ]
+                for key, expiry in self._seen.items()
+            ],
+            "links": [[list(key), link] for key, link in self._links.items()],
+        }
+
+    def restore(self, snapshot: dict) -> None:
+        """Take back what snapshot() returned. Reading then resumes at its `read_to` offsets."""
+        self._next_offset = {partition: offset for partition, offset in snapshot["read_to"]}
+        self.watermark = snapshot["watermark"]
+        self._closed_until = {**self._closed_until, **snapshot["closed_until"]}
+        self._rows = {
+            (m, tuple(tuple(t) for t in tags), bucket): defaultdict(float, fields)
+            for m, tags, bucket, fields in snapshot["rows"]
+        }
+        self._offsets = defaultdict(dict, {(m, bucket): dict(lowest) for m, bucket, lowest in snapshot["offsets"]})
+        self._seen, self._heard_by, self._radio_heard_by = {}, {}, {}
+        for key, expiry, heard_by, radio in snapshot["packets"]:
+            key = tuple(key)
+            self._seen[key] = expiry
+            self._heard_by[key] = {gateway: tuple(signal) if signal else None for gateway, signal in heard_by}
+            self._radio_heard_by[key] = {gateway: (bucket, direct) for gateway, bucket, direct in radio}
+        self._links = {tuple(key): link for key, link in snapshot["links"]}
 
