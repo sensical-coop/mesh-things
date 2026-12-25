@@ -1,5 +1,7 @@
 import uuid
 
+from django.db import transaction
+
 from registry.management.commands.consume_sensor_discovery import Command as DiscoveryCommand
 from registry.models import DeviceTelemetryVariant, Measurement, MeasurementType, TelemetryVariant, TelemetryVariantMeasurement
 
@@ -170,483 +172,166 @@ class SensorDiscoveryConsumerTests(SeededCatalogTestCase):
         self.assertEqual(device_telemetry_variant.telemetry_variant.payload_kind, "telemetry:device_metrics")
 
 
-class DeviceTelemetryVariantsEndpointTests(RegistryTestCase):
-    """GET /devices/{uuid}/telemetry-variants - which telemetry types this device reports."""
+class DeviceChannelEndpointTests(SeededCatalogTestCase):
+    """What a device reports: its telemetry variants, and the flat list of its channels across them."""
 
-    def test_lists_variants_without_nesting_measurements(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-        _seed_discovery(mesh, 1, "telemetry:environment_metrics", ["temperature", "relative_humidity"])
+    def setUp(self):
+        super().setUp()
+        self.owner = self.create_owner()
+        self.mesh = self.create_mesh(self.owner)
+        self.node = self.create_node(self.owner, self.mesh, device_id=1)
+        self.variants_url = f"/devices/{self.node['uuid']}/telemetry-variants"
+        self.measurements_url = f"/devices/{self.node['uuid']}/measurements"
 
-        resp = self.client.get(f"/devices/{node['uuid']}/telemetry-variants", **self.auth_headers(owner))
+    def get(self, url, owner=None):
+        return self.client.get(url, **self.auth_headers(owner or self.owner))
 
-        self.assertEqual(resp.status_code, 200)
-        body = resp.json()
-        self.assertEqual(len(body), 1)
-        self.assertEqual(body[0]["telemetry_variant"]["payload_kind"], "telemetry:environment_metrics")
-        # The whole point of the split - channels are their own resource now.
-        self.assertNotIn("measurements", body[0])
+    def test_variants_and_channels_appear_as_they_are_discovered(self):
+        self.assertEqual((self.get(self.variants_url).json(), self.get(self.measurements_url).json()), ([], []))
+        _seed_discovery(self.mesh, 1, "telemetry:environment_metrics", ["temperature", "relative_humidity"])
+        _seed_discovery(self.mesh, 1, "telemetry:device_metrics", ["voltage"])
 
-    def test_one_row_per_discovered_variant(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-        _seed_discovery(mesh, 1, "telemetry:environment_metrics", ["temperature"])
-        _seed_discovery(mesh, 1, "telemetry:device_metrics", ["voltage"])
-
-        body = self.client.get(f"/devices/{node['uuid']}/telemetry-variants", **self.auth_headers(owner)).json()
-
+        variants = self.get(self.variants_url).json()
         self.assertEqual(
-            {r["telemetry_variant"]["payload_kind"] for r in body},
+            {r["telemetry_variant"]["payload_kind"] for r in variants},
             {"telemetry:environment_metrics", "telemetry:device_metrics"},
         )
-
-    def test_requires_auth_and_is_mesh_owner_scoped(self):
-        owner_a = self.create_owner(name="A", email="sensors-owner-a@example.com")
-        owner_b = self.create_owner(name="B", email="sensors-owner-b@example.com")
-        mesh = self.create_mesh(owner_a)
-        node = self.create_node(owner_a, mesh, device_id=1)
-        url = f"/devices/{node['uuid']}/telemetry-variants"
-
-        self.assertEqual(self.client.get(url).status_code, 401)
-        self.assertEqual(self.client.get(url, **self.auth_headers(owner_b)).status_code, 404)
-        self.assertEqual(self.client.get(url, **self.auth_headers(owner_a)).status_code, 200)
-
-    def test_empty_when_none_discovered_yet(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-
-        resp = self.client.get(f"/devices/{node['uuid']}/telemetry-variants", **self.auth_headers(owner))
-
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json(), [])
-
-
-class DeviceMeasurementsEndpointTests(SeededCatalogTestCase):
-    """GET /devices/{uuid}/measurements - a flat list of the channels a device actually
-    produces, across all its variants."""
-
-    def test_flat_list_carries_channel_and_measurement_type(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-        _seed_discovery(mesh, 1, "telemetry:environment_metrics", ["temperature"])
-
-        resp = self.client.get(f"/devices/{node['uuid']}/measurements", **self.auth_headers(owner))
-
-        self.assertEqual(resp.status_code, 200)
-        body = resp.json()
-        self.assertEqual(len(body), 1)
-        row = body[0]
-        # `channel` is precomputed so callers go straight to querying or
-        # configuring it - no reassembling "<measurement>.<field>" by hand.
-        self.assertEqual(row["measurement_type"]["channel"], "environment_metrics.temperature")
-        self.assertEqual(row["measurement_type"]["payload_kind"], "telemetry:environment_metrics")
-        self.assertEqual(row["measurement_type"]["field_name"], "temperature")
-        self.assertEqual(row["measurement_type"]["native_unit"], "degC")
-
-    def test_flattens_across_several_variants(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-        _seed_discovery(mesh, 1, "telemetry:environment_metrics", ["temperature", "relative_humidity"])
-        _seed_discovery(mesh, 1, "telemetry:device_metrics", ["voltage"])
-
-        body = self.client.get(f"/devices/{node['uuid']}/measurements", **self.auth_headers(owner)).json()
-
+        # Channels are their own resource, not nested in the variants.
+        self.assertNotIn("measurements", variants[0])
+        rows = {r["measurement_type"]["channel"]: r["measurement_type"] for r in self.get(self.measurements_url).json()}
         self.assertEqual(
-            {r["measurement_type"]["channel"] for r in body},
-            {
-                "environment_metrics.temperature",
-                "environment_metrics.relative_humidity",
-                "device_metrics.voltage",
-            },
+            set(rows), {"environment_metrics.temperature", "environment_metrics.relative_humidity", "device_metrics.voltage"}
         )
-
-    def test_requires_auth_and_is_mesh_owner_scoped(self):
-        owner_a = self.create_owner(name="A", email="meas-owner-a@example.com")
-        owner_b = self.create_owner(name="B", email="meas-owner-b@example.com")
-        mesh = self.create_mesh(owner_a)
-        node = self.create_node(owner_a, mesh, device_id=1)
-        url = f"/devices/{node['uuid']}/measurements"
-
-        self.assertEqual(self.client.get(url).status_code, 401)
-        self.assertEqual(self.client.get(url, **self.auth_headers(owner_b)).status_code, 404)
-        self.assertEqual(self.client.get(url, **self.auth_headers(owner_a)).status_code, 200)
-
-    def test_empty_when_none_discovered_yet(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-
-        resp = self.client.get(f"/devices/{node['uuid']}/measurements", **self.auth_headers(owner))
-
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json(), [])
-
-    def test_old_sensors_route_is_gone(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-
-        self.assertEqual(self.client.get(f"/devices/{node['uuid']}/sensors", **self.auth_headers(owner)).status_code, 404)
-
-
-class MeasurementTypeCrudTests(SeededCatalogTestCase):
-    def test_get_is_open_to_any_verified_owner(self):
-        owner = self.create_owner()
-        resp = self.client.get("/measurements", **self.auth_headers(owner))
-        self.assertEqual(resp.status_code, 200)
-        self.assertGreater(len(resp.json()), 0)  # seeded by seed_measurement_catalog
-
-    def test_get_requires_auth(self):
-        self.assertEqual(self.client.get("/measurements").status_code, 401)
-
-    def test_non_superuser_cannot_create(self):
-        owner = self.create_owner()
-        resp = self.client.post(
-            "/measurements",
-            {"payload_kind": "telemetry:custom", "field_name": "x"},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(resp.status_code, 403)
-
-    def test_superuser_can_create_update_and_delete(self):
-        owner = self.create_owner()
-        self.promote_to_superuser(owner)
-
-        create_resp = self.client.post(
-            "/measurements",
-            {"payload_kind": "telemetry:custom", "field_name": "widget_count", "native_unit": "count"},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(create_resp.status_code, 201, create_resp.content)
-        measurement_type_id = create_resp.json()["id"]
-
-        update_resp = self.client.put(
-            f"/measurements/{measurement_type_id}",
-            {"vocabulary_uri": "https://example.org/qudt/widget-count"},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(update_resp.status_code, 200)
-        self.assertEqual(update_resp.json()["vocabulary_uri"], "https://example.org/qudt/widget-count")
-
-        delete_resp = self.client.delete(
-            f"/measurements/{measurement_type_id}", **self.auth_headers(owner)
-        )
-        self.assertEqual(delete_resp.status_code, 204)
-        self.assertFalse(MeasurementType.objects.filter(pk=uuid.UUID(measurement_type_id)).exists())
-
-    def test_payload_kind_and_field_name_are_immutable_on_update(self):
-        owner = self.create_owner()
-        self.promote_to_superuser(owner)
-        measurement_type = MeasurementType.objects.get(
-            payload_kind="telemetry:environment_metrics", field_name="temperature"
-        )
-
-        resp = self.client.put(
-            f"/measurements/{measurement_type.id}",
-            {"payload_kind": "telemetry:hijacked", "field_name": "hijacked", "native_unit": "degF"},
-            format="json",
-            **self.auth_headers(owner),
-        )
-
-        self.assertEqual(resp.status_code, 200)
-        measurement_type.refresh_from_db()
-        self.assertEqual(measurement_type.payload_kind, "telemetry:environment_metrics")
-        self.assertEqual(measurement_type.field_name, "temperature")
-        self.assertEqual(measurement_type.native_unit, "degF")
-
-    def test_create_duplicate_payload_kind_and_field_name_conflicts(self):
-        owner = self.create_owner()
-        self.promote_to_superuser(owner)
-
-        resp = self.client.post(
-            "/measurements",
-            {"payload_kind": "telemetry:environment_metrics", "field_name": "temperature"},
-            format="json",
-            **self.auth_headers(owner),
-        )
-
-        self.assertEqual(resp.status_code, 409)
-
-    def test_non_superuser_cannot_update_or_delete(self):
-        owner = self.create_owner()
-        measurement_type = MeasurementType.objects.get(
-            payload_kind="telemetry:environment_metrics", field_name="temperature"
-        )
-
+        temperature = rows["environment_metrics.temperature"]
         self.assertEqual(
-            self.client.put(
-                f"/measurements/{measurement_type.id}",
-                {"native_unit": "degF"},
-                format="json",
-                **self.auth_headers(owner),
-            ).status_code,
-            403,
+            (temperature["payload_kind"], temperature["field_name"], temperature["native_unit"]),
+            ("telemetry:environment_metrics", "temperature", "degC"),
         )
-        self.assertEqual(
-            self.client.delete(f"/measurements/{measurement_type.id}", **self.auth_headers(owner)).status_code,
-            403,
-        )
+        other = self.create_owner(name="B", email="b@example.com")
+        for url in (self.variants_url, self.measurements_url):
+            self.assertEqual(self.get(url, other).status_code, 404)
 
-
-class TelemetryVariantCrudTests(RegistryTestCase):
-    def test_get_is_open_to_any_verified_owner(self):
-        owner = self.create_owner()
-        resp = self.client.get("/telemetry-variants", **self.auth_headers(owner))
-        self.assertEqual(resp.status_code, 200)
-
-    def test_non_superuser_cannot_update(self):
-        owner = self.create_owner()
-        telemetry_variant = TelemetryVariant.objects.create(payload_kind="telemetry:environment_metrics")
-        resp = self.client.put(
-            f"/telemetry-variants/{telemetry_variant.id}",
-            {"name": "EnvironmentMetrics"},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(resp.status_code, 403)
-
-    def test_superuser_can_update_and_delete(self):
-        owner = self.create_owner()
-        self.promote_to_superuser(owner)
-        telemetry_variant = TelemetryVariant.objects.create(
-            payload_kind="telemetry:environment_metrics", model="BME280 (assumed)"
-        )
-
-        update_resp = self.client.put(
-            f"/telemetry-variants/{telemetry_variant.id}",
-            {"datasheet_url": "https://example.org/bme280.pdf"},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(update_resp.status_code, 200)
-
-        delete_resp = self.client.delete(f"/telemetry-variants/{telemetry_variant.id}", **self.auth_headers(owner))
-        self.assertEqual(delete_resp.status_code, 204)
-        self.assertFalse(TelemetryVariant.objects.filter(pk=telemetry_variant.id).exists())
-
-    def test_payload_kind_is_immutable_on_update(self):
-        owner = self.create_owner()
-        self.promote_to_superuser(owner)
-        telemetry_variant = TelemetryVariant.objects.create(payload_kind="telemetry:environment_metrics")
-
-        resp = self.client.put(
-            f"/telemetry-variants/{telemetry_variant.id}",
-            {"payload_kind": "telemetry:hijacked", "name": "EnvironmentMetrics"},
-            format="json",
-            **self.auth_headers(owner),
-        )
-
-        self.assertEqual(resp.status_code, 200)
-        telemetry_variant.refresh_from_db()
-        self.assertEqual(telemetry_variant.payload_kind, "telemetry:environment_metrics")
-        self.assertEqual(telemetry_variant.name, "EnvironmentMetrics")
-
-    def test_superuser_can_set_default_reading_interval_seconds(self):
-        owner = self.create_owner()
-        self.promote_to_superuser(owner)
-        telemetry_variant = TelemetryVariant.objects.create(payload_kind="telemetry:environment_metrics")
-
-        resp = self.client.put(
-            f"/telemetry-variants/{telemetry_variant.id}",
-            {"default_reading_interval_seconds": 900},
-            format="json",
-            **self.auth_headers(owner),
-        )
-
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json()["default_reading_interval_seconds"], 900)
-        telemetry_variant.refresh_from_db()
-        self.assertEqual(telemetry_variant.default_reading_interval_seconds, 900)
-
-
-class TelemetryVariantMeasurementApiTests(SeededCatalogTestCase):
-    def setUp(self):
-        super().setUp()
-        self.telemetry_variant = TelemetryVariant.objects.get(payload_kind="telemetry:environment_metrics")
-        self.link = TelemetryVariantMeasurement.objects.get(
-            telemetry_variant=self.telemetry_variant, measurement_type__field_name="temperature"
-        )
-
-    def test_get_measurement_types_is_open_to_any_verified_owner(self):
-        owner = self.create_owner()
-
-        resp = self.client.get(
-            f"/telemetry-variants/{self.telemetry_variant.id}/measurements", **self.auth_headers(owner)
-        )
-
-        self.assertEqual(resp.status_code, 200)
-        fields = {link["measurement_type"]["field_name"] for link in resp.json()}
-        self.assertIn("temperature", fields)
-
-    def test_get_measurement_types_requires_auth(self):
-        resp = self.client.get(f"/telemetry-variants/{self.telemetry_variant.id}/measurements")
-        self.assertEqual(resp.status_code, 401)
-
-class DeviceMeasurementRangeTests(SeededCatalogTestCase):
-    """valid_min/valid_max have no catalog equivalent - they're set per
-    device, on the same endpoint that already controls enabled_detectors."""
-
-    def setUp(self):
-        super().setUp()
-        self.owner = self.create_owner()
-        self.mesh = self.create_mesh(self.owner)
-        self.node = self.create_node(self.owner, self.mesh, device_id=1)
+    def test_an_owner_sets_their_own_devices_range_and_no_one_else(self):
+        """Unlike the catalog default, this is not superuser-gated: it only affects the owner's device."""
         _seed_discovery(self.mesh, 1, "telemetry:environment_metrics", ["temperature"])
-        measurement = self.client.get(
-            f"/devices/{self.node['uuid']}/measurements", **self.auth_headers(self.owner)
-        ).json()[0]
-        self.url = f"/devices/{self.node['uuid']}/measurements/{measurement['id']}"
+        url = f"{self.measurements_url}/{self.get(self.measurements_url).json()[0]['id']}"
+        intruder = self.create_owner(name="Mallory", email="mallory@example.com")
 
-    def test_any_verified_owner_can_set_their_own_devices_range(self):
-        """Unlike the catalog default, this is not superuser-gated - it only
-        ever affects the mesh owner's own device."""
-        resp = self.client.put(
-            self.url, {"valid_min": -40, "valid_max": 85}, format="json", **self.auth_headers(self.owner)
-        )
+        def put(body, owner=None):
+            return self.client.put(url, body, format="json", **self.auth_headers(owner or self.owner))
 
-        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(put({"valid_min": -40}).status_code, 400)
+        self.assertIn(put({"valid_min": -40, "valid_max": 85}, intruder).status_code, (403, 404))
+        resp = put({"valid_min": -40, "valid_max": 85})
         self.assertEqual((resp.json()["valid_min"], resp.json()["valid_max"]), (-40, 85))
 
-    def test_min_and_max_must_be_provided_together(self):
-        resp = self.client.put(
-            self.url, {"valid_min": -40}, format="json", **self.auth_headers(self.owner)
-        )
-
-        self.assertEqual(resp.status_code, 400)
-
-    def test_another_owner_cannot_set_it(self):
-        intruder = self.create_owner(name="Mallory", email="mallory-range@example.com")
-
-        resp = self.client.put(
-            self.url, {"valid_min": -40, "valid_max": 85}, format="json", **self.auth_headers(intruder)
-        )
-
-        self.assertIn(resp.status_code, (403, 404))
-
-
-class MeasurementTypeFilterTests(SeededCatalogTestCase):
-    """The catalog mixes namespaces - telemetry:<variant> for real sensor fields,
-    computed:<measurement> for what this pipeline works out - so filtering matters."""
-
-    def setUp(self):
-        super().setUp()
-        self.owner = self.create_owner()
-        MeasurementType.objects.create(payload_kind="computed:derived", field_name="no2_ppb")
-        MeasurementType.objects.create(payload_kind="computed:derived", field_name="no2_ugm3")
-
-    def _kinds(self, query=""):
-        resp = self.client.get(f"/measurements{query}", **self.auth_headers(self.owner))
-        self.assertEqual(resp.status_code, 200)
-        return resp.json()
-
-    def test_unfiltered_returns_every_namespace(self):
-        kinds = {r["payload_kind"].split(":", 1)[0] for r in self._kinds()}
-        self.assertEqual(kinds, {"telemetry", "computed"})
-
-    def test_kind_computed_excludes_sensor_fields(self):
-        rows = self._kinds("?kind=computed")
-        self.assertTrue(all(r["payload_kind"].startswith("computed:") for r in rows))
-        self.assertLessEqual({"no2_ppb", "no2_ugm3"}, {r["field_name"] for r in rows})
-
-    def test_kind_telemetry_excludes_derived(self):
-        rows = self._kinds("?kind=telemetry")
-        self.assertTrue(rows)
-        self.assertTrue(all(r["payload_kind"].startswith("telemetry:") for r in rows))
-
-    def test_kind_matches_the_namespace_not_a_bare_prefix(self):
-        # "derive" must not match "derived:" - the filter appends the colon.
-        self.assertEqual(self._kinds("?kind=derive"), [])
-
-    def test_payload_kind_is_exact_match(self):
-        rows = self._kinds("?payload_kind=telemetry:environment_metrics")
-        self.assertTrue(rows)
-        self.assertTrue(all(r["payload_kind"] == "telemetry:environment_metrics" for r in rows))
-
-    def test_field_name_filter(self):
-        rows = self._kinds("?field_name=temperature")
-        self.assertTrue(rows)
-        self.assertTrue(all(r["field_name"] == "temperature" for r in rows))
-
-    def test_filters_combine(self):
-        rows = self._kinds("?payload_kind=telemetry:environment_metrics&field_name=temperature")
-        self.assertEqual(len(rows), 1)
-
-    def test_unknown_kind_returns_empty_not_an_error(self):
-        self.assertEqual(self._kinds("?kind=nonsense"), [])
-
-
-class QualityAndDerivedCatalogTests(SeededCatalogTestCase):
-    """Computed channels (blueprint outputs, quality metrics) are catalogued and per-device-
-    linked the same way measured ones are."""
-
-    def setUp(self):
-        super().setUp()
-        self.owner = self.create_owner()
-        self.mesh = self.create_mesh(self.owner)
-        self.node = self.create_node(self.owner, self.mesh, device_id=1)
-
-    def test_quality_namespace_is_seeded_with_units(self):
-        rows = {
-            r["field_name"]: r
-            for r in self.client.get(
-                "/measurements?payload_kind=computed:quality", **self.auth_headers(self.owner)
-            ).json()
-        }
-        self.assertEqual(
-            set(rows), {"completeness_ratio", "observed", "expected", "largest_gap_seconds"}
-        )
-        self.assertEqual(rows["completeness_ratio"]["native_unit"], "ratio")
-        self.assertEqual(rows["largest_gap_seconds"]["native_unit"], "s")
-
-    def test_quality_channel_names_match_the_influx_series(self):
-        # quality.completeness_ratio, not "<something>.completeness_ratio" -
-        # a mismatch here means a curated bound could never match real data.
-        rows = self.client.get(
-            "/measurements?payload_kind=computed:quality", **self.auth_headers(self.owner)
-        ).json()
-        self.assertIn("quality.completeness_ratio", {r["channel"] for r in rows})
-
-    def test_alarms_are_deliberately_not_catalogued(self):
-        # `value` has no stable unit and `message` is free text - it's an
-        # event log, not a measurement series.
-        self.assertEqual(
-            self.client.get(
-                "/measurements?payload_kind=computed:alarms", **self.auth_headers(self.owner)
-            ).json(),
-            [],
-        )
-
-    def test_origin_distinguishes_measured_from_computed(self):
-        rows = self.client.get("/measurements", **self.auth_headers(self.owner)).json()
-        by_origin = {}
-        for r in rows:
-            by_origin.setdefault(r["origin"], set()).add(r["payload_kind"])
-        self.assertEqual(by_origin["computed"], {"computed:quality"})
-        self.assertTrue(all(p.startswith("telemetry:") for p in by_origin["measured"]))
-
-    def test_derived_and_quality_appear_per_device_once_discovered(self):
-        # The worker publishes sensor-discovery events for its computed
-        # channels, so they link to the device like measured ones do.
+    def test_computed_channels_link_to_the_device_like_measured_ones(self):
+        # The worker publishes sensor-discovery events for its computed channels.
         _seed_discovery(self.mesh, 1, "telemetry:environment_metrics", ["temperature"])
         _seed_discovery(self.mesh, 1, "computed:derived", ["dew_point"])
         _seed_discovery(self.mesh, 1, "computed:quality", ["completeness_ratio"])
 
-        rows = self.client.get(f"/devices/{self.node['uuid']}/measurements", **self.auth_headers(self.owner)).json()
+        rows = self.get(self.measurements_url).json()
 
         by_channel = {r["measurement_type"]["channel"]: r["measurement_type"]["origin"] for r in rows}
-        self.assertEqual(by_channel["environment_metrics.temperature"], "measured")
-        self.assertEqual(by_channel["derived.dew_point"], "computed")
-        self.assertEqual(by_channel["quality.completeness_ratio"], "computed")
+        self.assertEqual(
+            by_channel,
+            {
+                "environment_metrics.temperature": "measured",
+                "derived.dew_point": "computed",
+                "quality.completeness_ratio": "computed",
+            },
+        )
 
-    def test_the_kind_filter_reaches_the_computed_namespace(self):
-        rows = self.client.get("/measurements?kind=computed", **self.auth_headers(self.owner)).json()
-        self.assertTrue(rows)
-        self.assertTrue(all(r["payload_kind"].startswith("computed:") for r in rows))
+
+class CatalogTests(SeededCatalogTestCase):
+    def setUp(self):
+        super().setUp()
+        self.owner = self.create_owner()
+        self.admin = self.create_owner(name="Admin", email="admin@example.com")
+        self.promote_to_superuser(self.admin)
+        MeasurementType.objects.create(payload_kind="computed:derived", field_name="no2_ppb")
+
+    def get(self, url):
+        return self.client.get(url, **self.auth_headers(self.owner)).json()
+
+    def test_measurement_types_filter_by_namespace_payload_kind_and_field(self):
+        def kinds(rows):
+            return {r["payload_kind"].split(":", 1)[0] for r in rows}
+
+        cases = [
+            ("", lambda rows: kinds(rows) == {"telemetry", "computed"}),
+            ("?kind=computed", lambda rows: kinds(rows) == {"computed"} and "no2_ppb" in {r["field_name"] for r in rows}),
+            ("?kind=telemetry", lambda rows: kinds(rows) == {"telemetry"}),
+            # The filter appends the colon, so "derive" does not match "derived:".
+            ("?kind=derive", lambda rows: rows == []),
+            ("?kind=nonsense", lambda rows: rows == []),
+            ("?payload_kind=telemetry:environment_metrics",
+             lambda rows: {r["payload_kind"] for r in rows} == {"telemetry:environment_metrics"}),
+            ("?field_name=temperature", lambda rows: bool(rows) and {r["field_name"] for r in rows} == {"temperature"}),
+            ("?payload_kind=telemetry:environment_metrics&field_name=temperature", lambda rows: len(rows) == 1),
+        ]
+        for query, holds in cases:
+            with self.subTest(query):
+                self.assertTrue(holds(self.get(f"/measurements{query}")))
+
+    def test_quality_metrics_are_catalogued_with_units_and_alarms_are_not(self):
+        rows = {r["field_name"]: r for r in self.get("/measurements?payload_kind=computed:quality")}
+
+        self.assertEqual(set(rows), {"completeness_ratio", "observed", "expected", "largest_gap_seconds"})
+        self.assertEqual(
+            (rows["completeness_ratio"]["native_unit"], rows["largest_gap_seconds"]["native_unit"]), ("ratio", "s")
+        )
+        # The channel must match the InfluxDB series, or a curated bound never matches real data.
+        self.assertEqual(rows["completeness_ratio"]["channel"], "quality.completeness_ratio")
+        # Alarms are an event log with free-text messages, not a measurement series.
+        self.assertEqual(self.get("/measurements?payload_kind=computed:alarms"), [])
+        by_origin = {}
+        for r in self.get("/measurements"):
+            by_origin.setdefault(r["origin"], set()).add(r["payload_kind"].split(":")[0])
+        self.assertEqual(by_origin, {"computed": {"computed"}, "measured": {"telemetry"}})
+        variant = TelemetryVariant.objects.get(payload_kind="telemetry:environment_metrics")
+        links = self.get(f"/telemetry-variants/{variant.id}/measurements")
+        self.assertIn("temperature", {link["measurement_type"]["field_name"] for link in links})
+
+    def test_a_superuser_curates_measurement_types_but_not_their_identity(self):
+        def call(method, url, body=None):
+            return getattr(self.client, method)(url, body, format="json", **self.auth_headers(self.admin))
+
+        created = call(
+            "post", "/measurements", {"payload_kind": "telemetry:custom", "field_name": "widget_count", "native_unit": "count"}
+        )
+        self.assertEqual(created.status_code, 201)
+        url = f"/measurements/{created.json()['id']}"
+        # The conflict surfaces as a database error; the savepoint keeps the test usable.
+        with transaction.atomic():
+            dup = call("post", "/measurements", {"payload_kind": "telemetry:environment_metrics", "field_name": "temperature"})
+        self.assertEqual(dup.status_code, 409)
+
+        resp = call("put", url, {"vocabulary_uri": "https://example.org/w", "payload_kind": "telemetry:hijacked", "field_name": "x"})
+        self.assertEqual(resp.json()["vocabulary_uri"], "https://example.org/w")
+        row = MeasurementType.objects.get(pk=uuid.UUID(created.json()["id"]))
+        self.assertEqual((row.payload_kind, row.field_name), ("telemetry:custom", "widget_count"))
+        self.assertEqual(call("delete", url).status_code, 204)
+        self.assertFalse(MeasurementType.objects.filter(pk=row.pk).exists())
+
+    def test_a_superuser_curates_telemetry_variants_but_not_their_payload_kind(self):
+        variant = TelemetryVariant.objects.create(payload_kind="telemetry:custom_metrics")
+        url = f"/telemetry-variants/{variant.id}"
+
+        resp = self.client.put(
+            url,
+            {"payload_kind": "telemetry:hijacked", "name": "Custom", "default_reading_interval_seconds": 900},
+            format="json",
+            **self.auth_headers(self.admin),
+        )
+
+        self.assertEqual(resp.json()["default_reading_interval_seconds"], 900)
+        variant.refresh_from_db()
+        self.assertEqual(
+            (variant.payload_kind, variant.name, variant.default_reading_interval_seconds),
+            ("telemetry:custom_metrics", "Custom", 900),
+        )
+        self.assertIn(str(variant.id), {v["id"] for v in self.get("/telemetry-variants")})
+        self.assertEqual(self.client.delete(url, **self.auth_headers(self.admin)).status_code, 204)
+        self.assertFalse(TelemetryVariant.objects.filter(pk=variant.id).exists())

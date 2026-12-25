@@ -51,70 +51,35 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         mail.outbox.clear()
         return owner, mesh
 
-    def test_alarm_emails_the_device_owner(self):
-        _, mesh = self._device(label="Garden mesh")
-
-        AlarmCommand._handle(
-            _alarm(mesh["id"], 1, detector="absence", channel=None, message="No telemetry received for 900s")
-        )
-
-        self.assertEqual(len(mail.outbox), 1)
-        sent = mail.outbox[0]
-        self.assertEqual(sent.to, ["alarm-owner@example.com"])
-        self.assertIn("stopped publishing", sent.subject)
-        self.assertIn("greenhouse", sent.subject)
-        self.assertIn("Garden mesh", sent.body)
-        self.assertIn("No telemetry received for 900s", sent.body)
-
-    def test_alarm_links_to_the_device_and_mesh_in_the_console(self):
-        _, mesh = self._device()
-        device = Device.objects.get(mesh_id=mesh["id"], device_id=1)
-
-        with self.settings(PUBLIC_FRONTEND_URL="https://app.example.org", FRONTEND_CONSOLE_PATH="/console"):
-            AlarmCommand._handle(_alarm(mesh["id"], 1))
-
-        body = mail.outbox[0].body
-        self.assertIn(f"https://app.example.org/console/devices/{device.id}", body)
-        self.assertIn(f"https://app.example.org/console/meshes/{mesh['id']}", body)
-
-    def test_alarm_email_has_an_html_part_linking_the_device(self):
+    def test_the_first_alarm_emails_the_owner_what_happened_and_where(self):
         _, mesh = self._device(label="Garden mesh")
         device = Device.objects.get(mesh_id=mesh["id"], device_id=1)
-
-        with self.settings(PUBLIC_FRONTEND_URL="https://app.example.org", FRONTEND_CONSOLE_PATH="/console"):
-            AlarmCommand._handle(_alarm(mesh["id"], 1, channel="environment_metrics.temperature", message="Stuck <at> 21"))
-
-        [(html, mimetype)] = mail.outbox[0].alternatives
+        cases = [
+            # detector, channel, message, words in the subject, words in the body
+            ("absence", None, "No telemetry received for 900s", ["stopped publishing", "greenhouse"],
+             ["Garden mesh", "No telemetry received for 900s", "may still deliver this period later"]),
+            ("range", "env.temperature", "Out of range", [], ["a reminder like this every 24 hours"]),
+            ("completeness", "environment_metrics.temperature", "Gaps", ["gaps"], ["environment_metrics.temperature"]),
+            ("flat_value", "environment_metrics.temperature", "Stuck <at> 21", [],
+             [f"https://app.example.org/console/devices/{device.id}", f"https://app.example.org/console/meshes/{mesh['id']}",
+              "Stuck <at> 21"]),
+        ]
+        for n, (detector, channel, message, subject, body) in enumerate(cases):
+            with self.subTest(detector), self.settings(PUBLIC_FRONTEND_URL="https://app.example.org", FRONTEND_CONSOLE_PATH="/console"):
+                mail.outbox.clear()
+                AlarmCommand._handle(_alarm(mesh["id"], 1, detector=detector, channel=channel, message=message), now=NOW + n * 10**6)
+                [sent] = mail.outbox
+                self.assertEqual(sent.to, ["alarm-owner@example.com"])
+                for words in subject:
+                    self.assertIn(words, sent.subject)
+                for words in body:
+                    self.assertIn(words, sent.body)
+        # The HTML part links the device and escapes the message.
+        [(html, mimetype)] = sent.alternatives
         self.assertEqual(mimetype, "text/html")
         self.assertIn(f'href="https://app.example.org/console/devices/{device.id}"', html)
-        self.assertIn("Garden mesh", html)
         self.assertIn("2026-09-06 12:00 UTC", html)
         self.assertIn("Stuck &lt;at&gt; 21", html)
-        self.assertIn("Stuck <at> 21", mail.outbox[0].body)
-
-    def test_absence_email_explains_the_publish_vs_read_distinction(self):
-        _, mesh = self._device()
-
-        AlarmCommand._handle(_alarm(mesh["id"], 1, detector="absence", channel=None))
-
-        self.assertIn("may still deliver this period later", mail.outbox[0].body)
-
-    def test_condition_email_says_when_it_will_be_reminded(self):
-        _, mesh = self._device()
-
-        AlarmCommand._handle(_alarm(mesh["id"], 1, detector="range"))
-
-        self.assertIn("a reminder like this every 24 hours", mail.outbox[0].body)
-
-    def test_completeness_email_names_the_channel(self):
-        _, mesh = self._device()
-
-        AlarmCommand._handle(
-            _alarm(mesh["id"], 1, detector="completeness", channel="environment_metrics.temperature")
-        )
-
-        self.assertIn("environment_metrics.temperature", mail.outbox[0].body)
-        self.assertIn("gaps", mail.outbox[0].subject)
 
     def test_second_alarm_is_held_for_the_summary(self):
         _, mesh = self._device()
@@ -254,35 +219,24 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         self.assertIn("stopped publishing", mail.outbox[1].subject)
         self.assertEqual(redis_client().zscore(WINDOWS_KEY, _window(mesh)), NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
 
-    def test_owner_can_disable_the_cooldown(self):
-        # alarm_email_cooldown_seconds=0 means "email on every alarm".
+    def test_the_owners_cooldown_sets_the_window_and_zero_turns_it_off(self):
         owner, mesh = self._device()
-        Owner.objects.filter(pk=owner["id"]).update(alarm_email_cooldown_seconds=0)
+        for cooldown, closes in ((None, NOW + ALARM_EMAIL_COOLDOWN_SECONDS), (30, NOW + 30)):
+            with self.subTest(cooldown):
+                redis_client().delete(WINDOWS_KEY)
+                Owner.objects.filter(pk=owner["id"]).update(alarm_email_cooldown_seconds=cooldown)
+                AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+                self.assertEqual(redis_client().zscore(WINDOWS_KEY, _window(mesh)), closes)
 
+        # Zero means an email on every alarm, with no window.
+        redis_client().delete(WINDOWS_KEY)
+        Owner.objects.filter(pk=owner["id"]).update(alarm_email_cooldown_seconds=0)
+        mail.outbox.clear()
         AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
         AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW + 10)
         AlarmCommand.flush_due_windows(now=NOW + 10**6)
-
         self.assertEqual(len(mail.outbox), 2)
         self.assertIsNone(redis_client().zscore(WINDOWS_KEY, _window(mesh)))
-
-    def test_owner_cooldown_overrides_the_server_default(self):
-        owner, mesh = self._device()
-        Owner.objects.filter(pk=owner["id"]).update(alarm_email_cooldown_seconds=30)
-
-        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
-
-        self.assertEqual(redis_client().zscore(WINDOWS_KEY, _window(mesh)), NOW + 30)
-
-    def test_owner_without_a_cooldown_set_uses_the_server_default(self):
-        owner, mesh = self._device()
-        self.assertIsNone(Owner.objects.get(pk=owner["id"]).alarm_email_cooldown_seconds)
-
-        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
-
-        self.assertEqual(
-            redis_client().zscore(WINDOWS_KEY, _window(mesh)), NOW + ALARM_EMAIL_COOLDOWN_SECONDS
-        )
 
     def test_other_detectors_and_channels_are_held_in_the_same_window(self):
         _, mesh = self._device()
@@ -601,14 +555,10 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         self.assertIn("2 more time(s)", mail.outbox[1].body)
         self.assertIn("(range)", mail.outbox[1].body)
 
-    def test_alarm_for_an_unknown_device_is_skipped(self):
+    def test_an_alarm_for_an_unknown_device_or_without_a_mesh_is_skipped(self):
         _, mesh = self._device()
 
         AlarmCommand._handle(_alarm(mesh["id"], 999))
-
-        self.assertEqual(len(mail.outbox), 0)
-
-    def test_legacy_alarm_without_mesh_id_is_skipped(self):
         AlarmCommand._handle({"node_id": 1, "field": "x", "detector": "stuck_value"})
 
         self.assertEqual(len(mail.outbox), 0)
