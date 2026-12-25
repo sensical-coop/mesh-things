@@ -157,6 +157,17 @@ class PlanGrantTests(PlanTestCase):
         self.assertIn("Readings kept: 180 days", email.body)
         self.assertIn(f"deleted from your meshes on {deletion.delete_after.date().isoformat()}", email.body)
 
+    @LIMITED
+    def test_a_superuser_is_told_plan_limits_do_not_hold_it_on_a_grant_and_a_revocation(self):
+        path = f"/owners/{self.admin['id']}/plan"
+        self.client.put(path, {"plan": "medium"}, format="json", **self.auth_headers(self.admin))
+        self.client.delete(path, **self.auth_headers(self.admin))
+
+        self.assertEqual(len(mail.outbox), 2)
+        for email in mail.outbox:
+            self.assertIn("it is not held to plan limits", email.body)
+            self.assertNotIn("switched on", email.body)
+
     def test_revoking_an_account_already_on_free_sends_nothing(self):
         self.assertEqual(self.revoke().status_code, 204)
 

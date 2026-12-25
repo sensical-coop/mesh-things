@@ -238,7 +238,7 @@ def send_plan_changed_email(
         deletion: The pending deletion of the readings the plan no longer keeps, if the move
             scheduled one.
         enforced: Whether the instance holds this account to its plan now; when not, the
-            email says the limits apply once it does.
+            email says the limits apply once it does. A superuser is told it is never held to them.
     """
     names = {"meshes": "Meshes", "active_devices": "Active devices", "sources": "Sources", "sinks": "Sinks"}
     details = [{"label": label, "value": "Unlimited" if limits[kind] is None else limits[kind]} for kind, label in names.items()]
@@ -258,6 +258,7 @@ def send_plan_changed_email(
             "plan": plan.name,
             "revoked": revoked,
             "enforced": enforced,
+            "exempt": owner.is_superuser,
             "details": details,
             "note": note,
             "retention_days": plan.retention_days,
