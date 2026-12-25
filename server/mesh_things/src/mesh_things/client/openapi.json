@@ -163,7 +163,7 @@
     "/devices": {
       "get": {
         "operationId": "devices_list",
-        "description": "List the devices the caller may read, or every device for a superuser.\n\nAlongside devices on their own meshes, this includes those on public\nmeshes. Rejected registrations are shown only to the mesh's owner.\n\nWithout `limit` the response is the whole list. With it, the response is\none page: `results`, the total `count` after the filters, and the `next`\nand `previous` page links. `limit` is capped at 500.",
+        "description": "List the devices the caller may read, or every device for a superuser.\n\nAlongside devices on their own meshes, this includes those on public\nmeshes. Rejected registrations are shown only to the mesh's owner.\n\nWithout `limit` the response is the whole list. With it, the response is\none page: `results`, the total `count` after the filters, and the `next`\nand `previous` page links. `limit` is capped at 500, and a `limit` that is\nnot a positive integer is ignored, returning the whole list.",
         "parameters": [
           {
             "in": "query",

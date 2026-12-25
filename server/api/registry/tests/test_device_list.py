@@ -77,7 +77,8 @@ class FilterTests(DeviceListTestCase):
             ({"search": "!19ba4462"}, [HEXED]),
             # Digits that are not a node number are searched as text only.
             ({"search": "²"}, []),
-            ({"search": "9" * 30}, []),
+            ({"search": "9" * 5000}, []),
+            ({"search": "!\u0661"}, []),
         ]
         for params, expected in cases:
             with self.subTest(params):

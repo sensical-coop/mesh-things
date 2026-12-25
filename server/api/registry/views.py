@@ -1461,7 +1461,8 @@ class DeviceListCreateView(generics.ListAPIView):
 
         Without `limit` the response is the whole list. With it, the response is
         one page: `results`, the total `count` after the filters, and the `next`
-        and `previous` page links. `limit` is capped at 500.
+        and `previous` page links. `limit` is capped at 500, and a `limit` that is
+        not a positive integer is ignored, returning the whole list.
         """
         return super().get(request, *args, **kwargs)
 

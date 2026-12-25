@@ -105,14 +105,15 @@ class DeviceFilterSet(TelemetryVariantFilterSet):
 
     def _search(self, queryset, name, value):
         q = Q(name__icontains=value) | Q(label__icontains=value) | Q(short_name__icontains=value)
-        number = node_ids.to_num(value) if value.startswith("!") else _decimal(value)
+        number = node_ids.to_num(value) if value.startswith("!") and value.isascii() else _decimal(value)
         if number is not None and 0 <= number <= NODE_NUM_MAX:
             q |= Q(device_id=number)
         return queryset.filter(q)
 
 
 def _decimal(value):
-    return int(value) if value.isascii() and value.isdigit() else None
+    # Ten digits hold any 32-bit node number; longer strings never reach int(), which refuses very long ones.
+    return int(value) if value.isascii() and value.isdigit() and len(value) <= 10 else None
 
 
 class OptInLimitOffsetPagination(LimitOffsetPagination):

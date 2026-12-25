@@ -85,7 +85,8 @@ class Devices:
 
         Without `limit` the response is the whole list. With it, the response is
         one page: `results`, the total `count` after the filters, and the `next`
-        and `previous` page links. `limit` is capped at 500.
+        and `previous` page links. `limit` is capped at 500, and a `limit` that is
+        not a positive integer is ignored, returning the whole list.
         """
 
     def measurements_get(self, device_uuid: str, measurement_id: str) -> Any:
@@ -1351,7 +1352,8 @@ class AsyncDevices:
 
         Without `limit` the response is the whole list. With it, the response is
         one page: `results`, the total `count` after the filters, and the `next`
-        and `previous` page links. `limit` is capped at 500.
+        and `previous` page links. `limit` is capped at 500, and a `limit` that is
+        not a positive integer is ignored, returning the whole list.
         """
 
     async def measurements_get(self, device_uuid: str, measurement_id: str) -> Any:
