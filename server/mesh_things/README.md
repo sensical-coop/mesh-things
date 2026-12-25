@@ -96,7 +96,16 @@ api.download_partition(mesh["id"], "2026-10-24", 13, "13.parquet")
 # Go through every traceroute, page after page
 for traceroute in api.traceroutes(mesh["id"], node_id="!19ba4462"):
     print(traceroute["heard_at"])
+
+# Go through your gateways whose name contains "hill", most recently heard first
+for device in api.all_devices(is_gateway="is:true", search="contains:hill", ordering="-last_seen"):
+    print(device["node_id"], device["name"])
+
+# Or fetch one page yourself: `results` holds the devices and `count` the total
+page = api.devices.list(limit=50, offset=100, mesh_id=f"is_not:{mesh['id']}")
 ```
+
+Filters on the device list take an operator, a `:` and values separated by `|`, such as `mesh_id=is_any_of:<id>|<id>`. A bare value uses the default operator, so `is_gateway="true"` works too. Without `limit`, `api.devices.list()` returns the whole list.
 
 Download links are signed on their own, so your API key is never sent with them.
 

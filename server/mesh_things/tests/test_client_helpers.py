@@ -120,9 +120,29 @@ def test_traceroutes_follow_the_cursor():
         list(api.traceroutes(MESH, page_size=501))
 
 
+def _device_pages(request):
+    devices = [{"node_id": n} for n in range(1, 6)]
+    limit, offset = int(request.url.params["limit"]), int(request.url.params["offset"])
+    return httpx.Response(200, json={"results": devices[offset:offset + limit], "count": len(devices)})
+
+
+def test_devices_page_by_offset_and_pass_the_filters_on():
+    api, seen = _client(_device_pages)
+
+    assert [d["node_id"] for d in api.all_devices(page_size=2, is_gateway="is:true", ordering="-last_seen")] == [1, 2, 3, 4, 5]
+
+    assert [r.url.params["offset"] for r in seen] == ["0", "2", "4"]
+    assert {(r.url.params["is_gateway"], r.url.params["ordering"]) for r in seen} == {("is:true", "-last_seen")}
+    with pytest.raises(ValueError, match="ordering"):
+        list(api.all_devices(ordering="firmware"))
+
+
 def test_async_helpers():
     async def run():
         api, _ = _client(_traceroute_pages, cls=AsyncMeshThings)
-        return [t async for t in api.traceroutes(MESH, page_size=2)]
+        traceroutes = [t async for t in api.traceroutes(MESH, page_size=2)]
+        api, _ = _client(_device_pages, cls=AsyncMeshThings)
+        return traceroutes, [d async for d in api.all_devices(page_size=2)]
 
-    assert len(asyncio.run(run())) == 5
+    traceroutes, devices = asyncio.run(run())
+    assert (len(traceroutes), len(devices)) == (5, 5)

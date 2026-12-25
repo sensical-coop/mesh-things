@@ -16,9 +16,10 @@ PARTITION = "readings_archive_meshes_partitions_retrieve"
 ARCHIVE_CREDENTIALS = "readings_archive_meshes_credentials_create"
 TRACEROUTES = "meshes_traceroutes_list"
 TRACEROUTES_MAX_PAGE = 500
+DEVICES = "devices_list"
 
 # Every operationId named in hand-written code, checked against the snapshot by the tests.
-REFERENCED = frozenset({EXPORT_CREATE, EXPORT_GET, PARTITION, ARCHIVE_CREDENTIALS, TRACEROUTES, *TERMS.values()})
+REFERENCED = frozenset({EXPORT_CREATE, EXPORT_GET, PARTITION, ARCHIVE_CREDENTIALS, TRACEROUTES, DEVICES, *TERMS.values()})
 
 
 def terms_fields(terms: dict | None) -> dict:
@@ -57,6 +58,12 @@ def page_size(size: int) -> int:
     if not 1 <= size <= TRACEROUTES_MAX_PAGE:
         raise ValueError(f"page_size must be between 1 and {TRACEROUTES_MAX_PAGE}")
     return size
+
+
+def next_offset(page: dict, offset: int) -> int | None:
+    """The offset of the page after `page`, or None when it was the last."""
+    offset += len(page["results"])
+    return offset if page["results"] and offset < page["count"] else None
 
 
 def next_before(page: list[dict], size: int) -> str | None:
