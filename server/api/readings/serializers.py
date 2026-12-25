@@ -180,6 +180,18 @@ class MeshActivitySerializer(serializers.Serializer):
     gateways = PointSerializer(many=True, help_text="Gateways that heard at least one packet, per `activity_window`.")
 
 
+class MeshUptimeDaySerializer(serializers.Serializer):
+    date = serializers.DateField(help_text="UTC day.")
+    hours_heard = serializers.IntegerField(help_text="Hours in which a gateway received at least one packet.")
+    hours = serializers.IntegerField(help_text="Hours that count: 24, or fewer on the first day and today.")
+
+
+class MeshUptimeResponseSerializer(serializers.Serializer):
+    mesh_id = serializers.CharField()
+    generated_at = serializers.DateTimeField()
+    days = MeshUptimeDaySerializer(many=True, help_text="Oldest first.")
+
+
 class MeshStatsResponseSerializer(serializers.Serializer):
     mesh_id = serializers.CharField()
     range = serializers.CharField()
