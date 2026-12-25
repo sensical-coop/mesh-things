@@ -143,3 +143,5 @@ class RouteAccessTests(RegistryTestCase):
                 self.assertNotEqual(self.call(method, path, self.caller(role)), 403)
                 if role == OPERATOR:
                     self.assertNotEqual(self.call(method, path, self.caller(SUPERUSER)), 403)
+                else:
+                    self.assertEqual(self.call(method, path, self.caller(OPERATOR)), 403)

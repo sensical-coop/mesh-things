@@ -192,13 +192,16 @@ class DeviceChannelEndpointTests(SeededCatalogTestCase):
         _seed_discovery(self.mesh, 1, "telemetry:device_metrics", ["voltage"])
 
         variants = self.get(self.variants_url).json()
+        measurements = self.get(self.measurements_url).json()
+        # One row each, so a duplicate would show here before the sets below hide it.
+        self.assertEqual((len(variants), len(measurements)), (2, 3))
         self.assertEqual(
             {r["telemetry_variant"]["payload_kind"] for r in variants},
             {"telemetry:environment_metrics", "telemetry:device_metrics"},
         )
         # Channels are their own resource, not nested in the variants.
         self.assertNotIn("measurements", variants[0])
-        rows = {r["measurement_type"]["channel"]: r["measurement_type"] for r in self.get(self.measurements_url).json()}
+        rows = {r["measurement_type"]["channel"]: r["measurement_type"] for r in measurements}
         self.assertEqual(
             set(rows), {"environment_metrics.temperature", "environment_metrics.relative_humidity", "device_metrics.voltage"}
         )
@@ -308,10 +311,12 @@ class CatalogTests(SeededCatalogTestCase):
             dup = call("post", "/measurements", {"payload_kind": "telemetry:environment_metrics", "field_name": "temperature"})
         self.assertEqual(dup.status_code, 409)
 
-        resp = call("put", url, {"vocabulary_uri": "https://example.org/w", "payload_kind": "telemetry:hijacked", "field_name": "x"})
+        resp = call("put", url, {
+            "vocabulary_uri": "https://example.org/w", "native_unit": "pieces", "payload_kind": "telemetry:hijacked", "field_name": "x",
+        })
         self.assertEqual(resp.json()["vocabulary_uri"], "https://example.org/w")
         row = MeasurementType.objects.get(pk=uuid.UUID(created.json()["id"]))
-        self.assertEqual((row.payload_kind, row.field_name), ("telemetry:custom", "widget_count"))
+        self.assertEqual((row.payload_kind, row.field_name, row.native_unit), ("telemetry:custom", "widget_count", "pieces"))
         self.assertEqual(call("delete", url).status_code, 204)
         self.assertFalse(MeasurementType.objects.filter(pk=row.pk).exists())
 

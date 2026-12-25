@@ -61,6 +61,8 @@ class OwnerDirectoryTests(RegistryTestCase):
             with self.subTest(label):
                 body = self.client.get(url, **headers).json()
                 rows = body if isinstance(body, list) else [body]
+                if isinstance(body, list):
+                    self.assertEqual({r["id"] for r in rows}, {owner["id"], other["id"], admin["id"]})
                 for row in rows:
                     self.assertEqual(sorted(row), fields)
 
@@ -145,8 +147,8 @@ class OwnerDeletionTests(RegistryTestCase):
             with self.subTest(label):
                 owner = self.create_owner(name="Bob", email=f"bob{n}@example.com")
                 mesh = self.create_mesh(owner)
-                allowed = self.create_gateway(owner, mesh, device_id=1)
-                rejected = self.create_gateway(owner, mesh, device_id=2)
+                allowed = [self.create_gateway(owner, mesh, device_id=10 * n + i) for i in (1, 3)]
+                rejected = self.create_gateway(owner, mesh, device_id=10 * n + 2)
                 node = self.create_node(owner, mesh, device_id=5, admin_keys_b64=["AAAA"])
                 for device in (rejected, node):
                     self.client.put(f"/devices/{device['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner))
@@ -155,10 +157,11 @@ class OwnerDeletionTests(RegistryTestCase):
 
                 self.assertEqual(self.client.delete(url, **headers).status_code, 204)
 
-                # Only the allowed gateway has a key to remove, and the rejected node a rejection to lift.
-                self.assertEqual(self.fake_publisher.publish_gateway_delete.call_count, 1)
+                # Every allowed gateway has a key to remove, and the rejected node a rejection to lift.
+                self.assertEqual(self.fake_publisher.publish_gateway_delete.call_count, 2)
                 self.assertEqual(self.fake_publisher.publish_node_unreject.call_count, 1)
-                self.assertFalse(Device.objects.filter(pk__in=[allowed["uuid"], rejected["uuid"], node["uuid"]]).exists())
+                devices = [*allowed, rejected, node]
+                self.assertFalse(Device.objects.filter(pk__in=[d["uuid"] for d in devices]).exists())
                 self.assertEqual(self.client.get(f"/owners/{owner['id']}").status_code, 404)
                 self.assertEqual(self.client.get("/owners/me", **self.auth_headers(owner)).status_code, 401)
 

@@ -23,4 +23,6 @@ class SuperuserBypassTests(RegistryTestCase):
         )
         self.assertEqual(created.json()["mesh_id"], mesh["id"])
         self.assertEqual(len(self.client.get("/devices", **headers).json()), 3)
+        # The list includes other owners' private meshes, not only public or owned ones.
+        self.assertIn(mesh["id"], {m["id"] for m in self.client.get("/meshes", **headers).json()})
         self.assertEqual(self.client.delete(f"/devices/{node['uuid']}", **headers).status_code, 204)

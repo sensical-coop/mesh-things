@@ -52,7 +52,9 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         return owner, mesh
 
     def test_the_first_alarm_emails_the_owner_what_happened_and_where(self):
-        _, mesh = self._device(label="Garden mesh")
+        owner, mesh = self._device(label="Garden mesh")
+        # No cooldown, so no case is held in a window the one before opened.
+        Owner.objects.filter(pk=owner["id"]).update(alarm_email_cooldown_seconds=0)
         device = Device.objects.get(mesh_id=mesh["id"], device_id=1)
         cases = [
             # detector, channel, message, words in the subject, words in the body
@@ -67,7 +69,7 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         for n, (detector, channel, message, subject, body) in enumerate(cases):
             with self.subTest(detector), self.settings(PUBLIC_FRONTEND_URL="https://app.example.org", FRONTEND_CONSOLE_PATH="/console"):
                 mail.outbox.clear()
-                AlarmCommand._handle(_alarm(mesh["id"], 1, detector=detector, channel=channel, message=message), now=NOW + n * 10**6)
+                AlarmCommand._handle(_alarm(mesh["id"], 1, detector=detector, channel=channel, message=message), now=NOW + n)
                 [sent] = mail.outbox
                 self.assertEqual(sent.to, ["alarm-owner@example.com"])
                 for words in subject:

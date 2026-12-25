@@ -231,7 +231,10 @@ class DeviceRoleChangeTests(DeviceTestCase):
                     self.put(device, {"is_allowed": False})
                 self.fake_publisher.reset_mock()
 
-                self.assertEqual(self.put(device, body).status_code, 200)
+                resp = self.put(device, body).json()
+
+                self.assertEqual(resp["is_gateway"], body["is_gateway"])
+                self.assertEqual(resp["is_allowed"], body.get("is_allowed", allowed))
 
                 calls = {name for name in ("publish_gateway_upsert", "publish_gateway_delete", "publish_node_reject",
                                            "publish_node_unreject") if getattr(self.fake_publisher, name).called}
@@ -307,7 +310,9 @@ class DeviceSightingTests(DeviceTestCase):
                 node = self.create_node(self.owner, self.mesh, device_id=20 + n)
                 self.assertTrue(self.put(node, manual).json()[flag])
                 _sighting(self.mesh, 20 + n, **telemetry)
-                self.assertEqual({k: getattr(self.device(node), k) for k in manual}, manual)
+                # The whole group stays as set by hand, the fields not given included.
+                pinned = {k: manual.get(k) for k in telemetry}
+                self.assertEqual({k: getattr(self.device(node), k) for k in telemetry}, pinned)
 
                 self.assertFalse(self.put(node, cleared).json()[flag])
                 _sighting(self.mesh, 20 + n, **telemetry)

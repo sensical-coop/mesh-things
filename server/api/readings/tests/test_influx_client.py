@@ -39,6 +39,7 @@ class TimeseriesFluxTests(SimpleTestCase):
         cases = [
             # parameters, fragments present, fragments absent
             ({}, ['from(bucket: "telemetry")', bookkeeping], ["aggregateWindow", "types.isType", 'import "types"']),
+            ({"window": "6h"}, ["aggregateWindow(every: 6h, fn: mean, createEmpty: false)"], []),
             ({"window": "1h", "agg": "max"}, ["aggregateWindow(every: 1h, fn: max, createEmpty: false)"], []),
             ({"field": "temperature"}, ['r._field == "temperature"'], []),
             # A bookkeeping field can still be asked for by name.
@@ -55,8 +56,11 @@ class TimeseriesFluxTests(SimpleTestCase):
                 for fragment in absent:
                     self.assertNotIn(fragment, flux)
 
+        # An invalid aggregate is refused before any query is sent.
+        self.client._query_api.query.reset_mock()
         with self.assertRaises(ValueError):
             self._flux(window="1h", agg="drop")
+        self.client._query_api.query.assert_not_called()
 
     def test_a_windowed_query_aggregates_numeric_fields_only(self):
         # Guards Flux's 'unsupported input type for mean aggregate: string'.
@@ -71,6 +75,8 @@ class TimeseriesFluxTests(SimpleTestCase):
         for flux in (self._flux(), self._flux(window="1h")):
             # Merged per field, then deduplicated by time, and only then sorted or aggregated.
             group = flux.index('group(columns: ["_measurement", "_field"])')
+            # Deduplicated by time: equal values at different times are separate readings.
+            self.assertIn('|> unique(column: "_time")', flux)
             self.assertLess(group, flux.index("unique("))
             self.assertLess(group, flux.index('sort(columns: ["_time"])'))
             if "aggregateWindow" in flux:
