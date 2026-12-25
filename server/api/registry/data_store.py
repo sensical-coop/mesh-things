@@ -84,14 +84,23 @@ class DataStore:
     def _delete_archive(self, mesh_id: str, partition_is_due) -> None:
         if not self.archive_bucket:
             return
+        from botocore.exceptions import EndpointConnectionError
+
         s3 = self._s3_client()
         prefix = f"{self.archive_prefix}/mesh_id={mesh_id}/"
         due = []
-        for page in s3.get_paginator("list_objects_v2").paginate(Bucket=self.archive_bucket, Prefix=prefix):
-            for obj in page.get("Contents", []):
-                start = partition_start(obj["Key"])
-                if start is not None and partition_is_due(start):
-                    due.append({"Key": obj["Key"]})
+        try:
+            for page in s3.get_paginator("list_objects_v2").paginate(Bucket=self.archive_bucket, Prefix=prefix):
+                for obj in page.get("Contents", []):
+                    start = partition_start(obj["Key"])
+                    if start is not None and partition_is_due(start):
+                        due.append({"Key": obj["Key"]})
+        except EndpointConnectionError as e:
+            # Not skipped: on the full profile an outage must leave the deletion pending, not half done.
+            raise RuntimeError(
+                f"The archive cannot be reached ({e}). Without the full profile there is no archive: "
+                "leave S3_WRITER__BUCKET blank so deletions skip it."
+            ) from e
         # delete_objects takes at most 1000 keys per call.
         for i in range(0, len(due), 1000):
             resp = s3.delete_objects(Bucket=self.archive_bucket, Delete={"Objects": due[i : i + 1000], "Quiet": True})
