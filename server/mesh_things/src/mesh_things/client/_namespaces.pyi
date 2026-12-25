@@ -77,7 +77,7 @@ class Devices:
         Rejected registrations are visible only to the mesh's owner.
         """
 
-    def list(self, *, archive_enabled: bool | None = None, has_postprocessing: bool | None = None, is_allowed: bool | None = None, is_gateway: bool | None = None, limit: int | None = None, mesh_id: str | None = None, mesh_id__in: str | list[str] | None = None, mesh_id__not_in: str | list[str] | None = None, offset: int | None = None, ordering: Literal['-created_at', '-last_seen', '-name', '-node_id', 'created_at', 'last_seen', 'name', 'node_id'] | list[Literal['-created_at', '-last_seen', '-name', '-node_id', 'created_at', 'last_seen', 'name', 'node_id']] | None = None, search: str | None = None, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
+    def list(self, *, archive_enabled: bool | None = None, has_postprocessing: bool | None = None, is_allowed: bool | None = None, is_gateway: bool | None = None, limit: int | None = None, mesh_id: str | None = None, mesh_id__in: str | list[str] | None = None, mesh_id__not_in: str | list[str] | None = None, offset: int | None = None, ordering: str | list[Literal['-created_at', '-last_seen', '-name', '-node_id', 'created_at', 'last_seen', 'name', 'node_id']] | None = None, search: str | None = None, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
         """List the devices the caller may read, or every device for a superuser.
 
         Alongside devices on their own meshes, this includes those on public
@@ -1343,7 +1343,7 @@ class AsyncDevices:
         Rejected registrations are visible only to the mesh's owner.
         """
 
-    async def list(self, *, archive_enabled: bool | None = None, has_postprocessing: bool | None = None, is_allowed: bool | None = None, is_gateway: bool | None = None, limit: int | None = None, mesh_id: str | None = None, mesh_id__in: str | list[str] | None = None, mesh_id__not_in: str | list[str] | None = None, offset: int | None = None, ordering: Literal['-created_at', '-last_seen', '-name', '-node_id', 'created_at', 'last_seen', 'name', 'node_id'] | list[Literal['-created_at', '-last_seen', '-name', '-node_id', 'created_at', 'last_seen', 'name', 'node_id']] | None = None, search: str | None = None, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
+    async def list(self, *, archive_enabled: bool | None = None, has_postprocessing: bool | None = None, is_allowed: bool | None = None, is_gateway: bool | None = None, limit: int | None = None, mesh_id: str | None = None, mesh_id__in: str | list[str] | None = None, mesh_id__not_in: str | list[str] | None = None, offset: int | None = None, ordering: str | list[Literal['-created_at', '-last_seen', '-name', '-node_id', 'created_at', 'last_seen', 'name', 'node_id']] | None = None, search: str | None = None, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
         """List the devices the caller may read, or every device for a superuser.
 
         Alongside devices on their own meshes, this includes those on public

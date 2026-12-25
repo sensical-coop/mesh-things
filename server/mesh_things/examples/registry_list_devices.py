@@ -32,6 +32,10 @@ def main():
     args = parser.parse_args()
     if not args.api_key:
         sys.exit("Please pass --api-key or set MESH_THINGS_API_KEY.")
+    if args.page is not None and args.page < 1:
+        sys.exit("--page counts from 1.")
+    if not 1 <= args.page_size <= 500:
+        sys.exit("--page-size must be between 1 and 500.")
     api = MeshThings(API_URL, args.api_key)
     filters = {
         "mesh_id__in": args.mesh_id, "mesh_id__not_in": args.not_mesh_id,
@@ -39,7 +43,7 @@ def main():
     }
     filters = {name: value for name, value in filters.items() if value is not None}
 
-    if args.page:
+    if args.page is not None:
         page = api.devices.list(limit=args.page_size, offset=(args.page - 1) * args.page_size, **filters)
         devices = page["results"]
         print(f"Page {args.page} of {-(-page['count'] // args.page_size)}, {page['count']} device(s) in all")

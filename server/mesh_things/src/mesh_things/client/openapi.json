@@ -171,7 +171,7 @@
             "schema": {
               "type": "boolean"
             },
-            "description": "`true` for archived devices."
+            "description": "`true` for archived devices. Matches only devices on the caller's own meshes, unless the caller is a superuser."
           },
           {
             "in": "query",
@@ -271,7 +271,7 @@
                 ]
               }
             },
-            "description": "`name` (the name, else the label, ignoring case), `last_seen` (else when it was discovered), `node_id` or `created_at`, comma-separated, `-` for descending. Defaults to `name`.\n\n* `name` - Name\n* `-name` - Name (descending)\n* `last_seen` - Last seen\n* `-last_seen` - Last seen (descending)\n* `node_id` - Node id\n* `-node_id` - Node id (descending)\n* `created_at` - Created at\n* `-created_at` - Created at (descending)",
+            "description": "`name` (the name, else the label, ignoring case), `last_seen` (else when it was discovered), `node_id` or `created_at`, comma-separated, `-` for descending. Devices without a value come last either way. Defaults to `name`.\n\n* `name` - Name\n* `-name` - Name (descending)\n* `last_seen` - Last seen\n* `-last_seen` - Last seen (descending)\n* `node_id` - Node id\n* `-node_id` - Node id (descending)\n* `created_at` - Created at\n* `-created_at` - Created at (descending)",
             "explode": false,
             "style": "form"
           },
@@ -9306,35 +9306,45 @@
         ]
       },
       "PaginatedDeviceReadList": {
-        "type": "object",
-        "required": [
-          "count",
-          "results"
-        ],
-        "properties": {
-          "count": {
-            "type": "integer",
-            "example": 123
-          },
-          "next": {
-            "type": "string",
-            "nullable": true,
-            "format": "uri",
-            "example": "http://api.example.org/accounts/?offset=400&limit=100"
-          },
-          "previous": {
-            "type": "string",
-            "nullable": true,
-            "format": "uri",
-            "example": "http://api.example.org/accounts/?offset=200&limit=100"
-          },
-          "results": {
+        "oneOf": [
+          {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DeviceRead"
             }
+          },
+          {
+            "type": "object",
+            "required": [
+              "count",
+              "results"
+            ],
+            "properties": {
+              "count": {
+                "type": "integer",
+                "example": 123
+              },
+              "next": {
+                "type": "string",
+                "nullable": true,
+                "format": "uri",
+                "example": "http://api.example.org/accounts/?offset=400&limit=100"
+              },
+              "previous": {
+                "type": "string",
+                "nullable": true,
+                "format": "uri",
+                "example": "http://api.example.org/accounts/?offset=200&limit=100"
+              },
+              "results": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DeviceRead"
+                }
+              }
+            }
           }
-        }
+        ]
       },
       "Point": {
         "type": "object",

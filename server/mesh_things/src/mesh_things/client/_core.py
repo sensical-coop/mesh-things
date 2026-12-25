@@ -3,6 +3,7 @@ import inspect
 import ipaddress
 import os
 import warnings
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Literal
@@ -111,7 +112,7 @@ def _annotation(param) -> Any:
     if param.type == "array":
         item = Literal[param.enum] if param.enum is not None else _PYTHON_TYPES.get(param.item_type, Any)
         # One value, a comma-separated string of them, or a list.
-        python_type = item | list[item]
+        python_type = str | list[item]
         return python_type if param.required else python_type | None
     python_type = _PYTHON_TYPES.get(param.type, Any)
     if param.enum is not None:
@@ -135,7 +136,12 @@ def _path_value(name: str, value: Any) -> str:
 def _query_value(param: Parameter, value: Any) -> Any:
     """Dates and datetimes as ISO 8601 in UTC, after checking the value the way the API will."""
     if param.type == "array":
-        items = value.split(",") if isinstance(value, str) else [str(item) for item in value]
+        if isinstance(value, str):
+            items = value.split(",")
+        elif isinstance(value, Iterable):
+            items = [str(item) for item in value]
+        else:
+            items = [str(value)]
         if param.enum is not None:
             for item in items:
                 if item not in param.enum:

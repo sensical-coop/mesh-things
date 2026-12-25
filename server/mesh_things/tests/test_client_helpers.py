@@ -1,4 +1,5 @@
 import asyncio
+import uuid
 from datetime import date, datetime, timezone
 
 import httpx
@@ -144,13 +145,15 @@ def test_list_parameters_are_sent_comma_separated_and_checked_item_by_item():
 
     api.devices.list(mesh_id__in=ids, ordering="-name")
     api.devices.list(mesh_id__not_in=",".join(ids))
+    api.devices.list(mesh_id__in=uuid.UUID(ids[0]))
 
     assert seen[0].url.params["mesh_id__in"] == ",".join(ids)
     assert seen[0].url.params["ordering"] == "-name"
     assert seen[1].url.params["mesh_id__not_in"] == ",".join(ids)
+    assert seen[2].url.params["mesh_id__in"] == ids[0]
     with pytest.raises(ValueError, match="firmware"):
         api.devices.list(ordering=["name", "firmware"])
-    assert len(seen) == 2
+    assert len(seen) == 3
 
 
 def test_async_helpers():

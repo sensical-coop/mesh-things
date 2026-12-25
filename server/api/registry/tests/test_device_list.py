@@ -2,6 +2,10 @@
 from datetime import timedelta
 
 from django.utils import timezone
+from rest_framework.request import Request
+from rest_framework.test import APIRequestFactory
+
+from registry.filters import OptInLimitOffsetPagination
 
 from registry.models import BlueprintVersion, Device, DevicePostprocessing, Mesh, PostprocessingBlueprint
 
@@ -71,6 +75,9 @@ class FilterTests(DeviceListTestCase):
             ({"search": "barn"}, [2]),
             ({"search": "3"}, [3]),
             ({"search": "!19ba4462"}, [HEXED]),
+            # Digits that are not a node number are searched as text only.
+            ({"search": "²"}, []),
+            ({"search": "9" * 30}, []),
         ]
         for params, expected in cases:
             with self.subTest(params):
@@ -88,13 +95,14 @@ class OrderingTests(DeviceListTestCase):
     def test_each_ordering_in_both_directions(self):
         cases = [
             ("name", [2, 1, HEXED, 3]),
-            ("-name", [3, HEXED, 1, 2]),
+            # Unnamed devices come last in either direction.
+            ("-name", [HEXED, 1, 2, 3]),
             # A device never heard since its discovery sorts by when it was discovered.
             ("last_seen", [2, HEXED, 1, 3]),
             ("-last_seen", [3, 1, HEXED, 2]),
             ("node_id", [1, 2, 3, HEXED]),
             ("-node_id", [HEXED, 3, 2, 1]),
-            ("-name,node_id", [3, HEXED, 1, 2]),
+            ("-name,node_id", [HEXED, 1, 2, 3]),
         ]
         for ordering, expected in cases:
             with self.subTest(ordering):
@@ -119,6 +127,8 @@ class PageTests(DeviceListTestCase):
         self.assertEqual(len(self.get().json()), 4)
         # A limit above 500 is capped rather than refused.
         self.assertEqual(len(self.get(limit=10_000).json()["results"]), 4)
+        request = Request(APIRequestFactory().get("/", {"limit": 10_000}))
+        self.assertEqual(OptInLimitOffsetPagination().get_limit(request), 500)
 
     def test_the_count_leaves_out_what_a_viewer_may_not_see(self):
         Mesh.objects.filter(pk=self.mesh["id"]).update(is_public=True)
@@ -128,3 +138,6 @@ class PageTests(DeviceListTestCase):
         page = self.client.get("/devices", {"limit": 10}, **self.auth_headers(viewer)).json()
 
         self.assertEqual((page["count"], sorted(d["node_id"] for d in page["results"])), (2, [1, 3]))
+        # Filtering on the archive does not reveal whether another owner's devices are archived.
+        archived = self.client.get("/devices", {"archive_enabled": "false"}, **self.auth_headers(viewer)).json()
+        self.assertEqual(archived, [])

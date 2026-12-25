@@ -21,7 +21,7 @@ def _type(param: Parameter) -> str:
             item = f"Literal[{', '.join(map(repr, param.enum))}]"
         else:
             item = _TYPES.get(param.item_type, "Any")
-        text = f"{item} | list[{item}]"
+        text = f"str | list[{item}]"
     elif param.enum is not None:
         text = f"Literal[{', '.join(map(repr, param.enum))}]"
     elif param.name == "node_id":
