@@ -135,7 +135,7 @@ python3 registry_add_admin_key.py --node-id 111222333 --admin-key-b64 QUFBQQ==
 python3 registry_list_owners_meshes_and_gateways.py
 
 #    Or search and sort your devices on the server, a page at a time
-python3 registry_list_devices.py --search contains:hill --ordering=-last_seen
+python3 registry_list_devices.py --search hill --ordering=-last_seen
 
 # 7. Make the mesh public, then private again. Anyone can then read the mesh, its devices
 #    and their latest readings, but nobody else can change them or see the channel key.

@@ -195,7 +195,7 @@ class MeshThings(_Client, SyncNamespaces):
     def all_devices(self, *, page_size: int = 100, **filters: Any) -> Iterator[dict]:
         """Every device the caller may read, fetched a page at a time.
 
-        Takes the filters and `ordering` of `devices.list`, in their `operator:value` form.
+        Takes the filters and `ordering` of `devices.list`; a list goes out comma-separated.
         A device added or removed while paging can be skipped or repeated.
         """
         size = _helpers.page_size(page_size)
@@ -316,7 +316,7 @@ class AsyncMeshThings(_Client, AsyncNamespaces):
     async def all_devices(self, *, page_size: int = 100, **filters: Any) -> AsyncIterator[dict]:
         """Every device the caller may read, fetched a page at a time.
 
-        Takes the filters and `ordering` of `devices.list`, in their `operator:value` form.
+        Takes the filters and `ordering` of `devices.list`; a list goes out comma-separated.
         A device added or removed while paging can be skipped or repeated.
         """
         size = _helpers.page_size(page_size)

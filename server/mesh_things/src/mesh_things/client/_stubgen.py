@@ -16,7 +16,13 @@ def _class_name(namespace: str, is_async: bool) -> str:
 
 
 def _type(param: Parameter) -> str:
-    if param.enum is not None:
+    if param.type == "array":
+        if param.enum is not None:
+            item = f"Literal[{', '.join(map(repr, param.enum))}]"
+        else:
+            item = _TYPES.get(param.item_type, "Any")
+        text = f"{item} | list[{item}]"
+    elif param.enum is not None:
         text = f"Literal[{', '.join(map(repr, param.enum))}]"
     elif param.name == "node_id":
         text = "int | str"
