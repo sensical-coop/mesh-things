@@ -7,8 +7,8 @@ receptions fall on both sides of an hour. Each hour's direct links are published
 mesh.links.v1 once that hour closes.
 
 The offsets committed to Kafka stay behind every bucket still open. They are only
-used when the saved state is gone: the writer then replays and rebuilds the open
-buckets, as close to exact as a replay allows.
+used when the saved state is gone, was read from another topic, or is behind them: the
+writer then replays and rebuilds the open buckets, as close to exact as a replay allows.
 """
 import argparse
 import asyncio
@@ -50,6 +50,28 @@ class _ResumeWhereRead(ConsumerRebalanceListener):
                 self.writer.kafka_consumer.seek(tp, read_to[tp.partition])
 
 
+def usable_snapshot(saved: str | None, topic: str, committed) -> dict | None:
+    """The saved state, unless it was read from another topic or Kafka has committed past it.
+
+    `committed` returns the committed offset of a partition of `topic`, or None. A commit past
+    the saved offsets means another writer, such as an older version after a rollback, went on
+    without saving, so the state would bring back counters for hours it has since written.
+    """
+    if not saved:
+        return None
+    state = json.loads(saved)
+    if state.get("topic") != topic:
+        log.info("Mesh stats state saved for another topic, not used", saved_topic=state.get("topic"), topic=topic)
+        return None
+    for partition, offset in state["read_to"]:
+        done = committed(partition)
+        if done is not None and done > offset:
+            log.warning("Mesh stats state older than the committed offsets, not used", partition=partition,
+                        saved=offset, committed=done)
+            return None
+    return state
+
+
 class MeshStatsWriter:
     def __init__(self, kafka_bootstrap_server: str, influx_url: str, store=None):
         self.topic = os.environ.get("PROTO_DECODE__TRAFFIC_KAFKA_TOPIC") or "mesh.traffic.v1"
@@ -61,9 +83,13 @@ class MeshStatsWriter:
         )
         self.store = store
         self.aggregator = MeshStatsAggregator()
-        saved = store.get(STATE_KEY) if store is not None else None
-        if saved:
-            self.aggregator.restore(json.loads(saved))
+        state = usable_snapshot(
+            store.get(STATE_KEY) if store is not None else None,
+            self.topic,
+            lambda partition: self.kafka_consumer.committed(TopicPartition(self.topic, partition)),
+        )
+        if state:
+            self.aggregator.restore(state)
             log.info("Mesh stats state restored", read_to=self.aggregator.read_to())
         self.kafka_consumer.subscribe(topics=[self.topic], listener=_ResumeWhereRead(self))
         self.links_topic = os.environ.get("MESH_STATS_WRITER__LINKS_KAFKA_TOPIC") or "mesh.links.v1"
@@ -131,8 +157,8 @@ class MeshStatsWriter:
             return
         if self.store is not None:
             try:
-                self.store.set(STATE_KEY, json.dumps(self.aggregator.snapshot()))
-            except (redis.ConnectionError, redis.TimeoutError) as e:
+                self.store.set(STATE_KEY, json.dumps({"topic": self.topic, **self.aggregator.snapshot()}))
+            except redis.RedisError as e:
                 # Nothing is committed either; the next flush saves the state again.
                 log.warning("Mesh stats state not saved", error=str(e))
                 return
