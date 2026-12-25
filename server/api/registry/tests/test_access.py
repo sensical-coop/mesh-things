@@ -5,7 +5,9 @@ here: it must refuse anonymous callers unless it is listed as public, and a rout
 operators or superusers must refuse a plain owner. What each role then sees is tested with the
 feature.
 """
+import os
 import re
+from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import override_settings
@@ -91,6 +93,13 @@ def api_routes(urlconf="api_project.urls_all"):
 
 @override_settings(ROOT_URLCONF="api_project.urls_all")
 class RouteAccessTests(RegistryTestCase):
+    def setUp(self):
+        super().setUp()
+        # Sink routes exist only with a broker to serve them.
+        broker = patch.dict(os.environ, {"REGISTRY__EMQX_API_URL": "https://emqx.test/api/v5"})
+        broker.start()
+        self.addCleanup(broker.stop)
+
     def call(self, method, path, key=None):
         # Every call starts unthrottled, as the only one from its caller.
         cache.clear()

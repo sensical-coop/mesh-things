@@ -21,95 +21,51 @@ _EXPECTED_VARIANTS = {
 }
 
 
-class SeedMeasurementCatalogTests(TestCase):
-    def test_seeds_a_telemetry_variant_per_protobuf_variant(self):
+class FreshSeedTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
         call_command("seed_measurement_catalog", stdout=StringIO())
 
-        seeded = set(TelemetryVariant.objects.values_list("payload_kind", flat=True))
+    def test_a_fresh_seed_catalogues_every_numeric_protobuf_field_and_the_quality_metrics(self):
+        variants = set(TelemetryVariant.objects.values_list("payload_kind", flat=True))
+        self.assertEqual(variants, _EXPECTED_VARIANTS | {"computed:quality"})
 
-        self.assertEqual(seeded, _EXPECTED_VARIANTS | {"computed:quality"})
-
-    def test_seeds_the_quality_namespace_with_units(self):
-        call_command("seed_measurement_catalog", stdout=StringIO())
-
-        rows = {
-            m.field_name: m for m in MeasurementType.objects.filter(payload_kind="computed:quality")
-        }
-        self.assertEqual(
-            set(rows), {"completeness_ratio", "observed", "expected", "largest_gap_seconds"}
-        )
-        self.assertEqual(rows["completeness_ratio"].native_unit, "ratio")
-        self.assertEqual(rows["largest_gap_seconds"].quantity_kind, "physical_property")
-
-    def test_alarms_are_not_seeded(self):
-        call_command("seed_measurement_catalog", stdout=StringIO())
-
+        quality = {m.field_name: m for m in MeasurementType.objects.filter(payload_kind="computed:quality")}
+        self.assertEqual(set(quality), {"completeness_ratio", "observed", "expected", "largest_gap_seconds"})
+        self.assertEqual((quality["completeness_ratio"].native_unit, quality["largest_gap_seconds"].quantity_kind),
+                         ("ratio", "physical_property"))
         self.assertFalse(MeasurementType.objects.filter(payload_kind__startswith="alarms").exists())
 
-    def test_skips_non_numeric_fields(self):
-        call_command("seed_measurement_catalog", stdout=StringIO())
+        def seeded(payload_kind, field_name):
+            return MeasurementType.objects.filter(payload_kind=payload_kind, field_name=field_name).exists()
 
-        self.assertFalse(
-            MeasurementType.objects.filter(payload_kind="telemetry:host_metrics", field_name="user_string").exists()
-        )
-        self.assertTrue(
-            MeasurementType.objects.filter(payload_kind="telemetry:host_metrics", field_name="uptime_seconds").exists()
-        )
+        # Strings and repeated fields are not channels.
+        self.assertTrue(seeded("telemetry:host_metrics", "uptime_seconds"))
+        self.assertFalse(seeded("telemetry:host_metrics", "user_string"))
+        self.assertFalse(seeded("telemetry:environment_metrics", "one_wire_temperature"))
 
-    def test_links_every_measurement_type_to_its_telemetry_variant(self):
-        call_command("seed_measurement_catalog", stdout=StringIO())
+        environment = TelemetryVariant.objects.get(payload_kind="telemetry:environment_metrics")
+        linked = set(TelemetryVariantMeasurement.objects.filter(telemetry_variant=environment).values_list(
+            "measurement_type__field_name", flat=True))
+        self.assertLessEqual({"temperature", "relative_humidity"}, linked)
+        self.assertEqual(MeasurementType.objects.filter(payload_kind="telemetry:environment_metrics").count(), len(linked))
 
-        telemetry_variant = TelemetryVariant.objects.get(payload_kind="telemetry:environment_metrics")
-        linked_fields = set(
-            TelemetryVariantMeasurement.objects.filter(telemetry_variant=telemetry_variant).values_list(
-                "measurement_type__field_name", flat=True
-            )
-        )
-        self.assertIn("temperature", linked_fields)
-        self.assertIn("relative_humidity", linked_fields)
-        self.assertEqual(
-            MeasurementType.objects.filter(payload_kind="telemetry:environment_metrics").count(), len(linked_fields)
-        )
-
-    def test_telemetry_rows_get_their_curated_unit_and_description(self):
-        call_command("seed_measurement_catalog", stdout=StringIO())
-
-        row = MeasurementType.objects.get(payload_kind="telemetry:environment_metrics", field_name="temperature")
-        self.assertEqual(row.native_unit, "degC")
-        self.assertEqual(row.quantity_kind, "physical_property")
-        self.assertEqual(row.description, "Temperature measured")
-
-    def test_seeds_readable_display_names(self):
-        call_command("seed_measurement_catalog", stdout=StringIO())
-
-        names = dict(
-            MeasurementType.objects.filter(payload_kind="telemetry:air_quality_metrics").values_list(
-                "field_name", "display_name"
-            )
-        )
-        self.assertEqual(names["pm25_standard"], "PM2.5 standard")
-        self.assertEqual(names["particles_03um"], "Particles 0.3 µm")
-        self.assertEqual(names["pm_voc_idx"], "PM VOC index")
-        uptime = MeasurementType.objects.get(payload_kind="telemetry:device_metrics", field_name="uptime_seconds")
-        self.assertEqual(uptime.display_name, "Uptime")
-
-    def test_every_catalogued_protobuf_field_has_curated_data(self):
-        call_command("seed_measurement_catalog", stdout=StringIO())
-
+    def test_every_seeded_field_carries_its_curated_unit_description_and_name(self):
         uncurated = MeasurementType.objects.filter(
             payload_kind__startswith="telemetry:", native_unit__isnull=True, quantity_kind__isnull=True
         ).values_list("payload_kind", "field_name")
         self.assertEqual(list(uncurated), [])
 
-    def test_skips_repeated_numeric_fields(self):
-        call_command("seed_measurement_catalog", stdout=StringIO())
-
-        self.assertFalse(
-            MeasurementType.objects.filter(
-                payload_kind="telemetry:environment_metrics", field_name="one_wire_temperature"
-            ).exists()
+        row = MeasurementType.objects.get(payload_kind="telemetry:environment_metrics", field_name="temperature")
+        self.assertEqual((row.native_unit, row.quantity_kind, row.description), ("degC", "physical_property", "Temperature measured"))
+        names = dict(MeasurementType.objects.filter(payload_kind="telemetry:air_quality_metrics").values_list("field_name", "display_name"))
+        self.assertEqual(
+            (names["pm25_standard"], names["particles_03um"], names["pm_voc_idx"]), ("PM2.5 standard", "Particles 0.3 µm", "PM VOC index")
         )
+        self.assertEqual(MeasurementType.objects.get(payload_kind="telemetry:device_metrics", field_name="uptime_seconds").display_name, "Uptime")
 
+
+class SeedMeasurementCatalogTests(TestCase):
     def test_backfills_a_row_discovery_created_without_units(self):
         # consume_sensor_discovery creates empty rows from live traffic
         MeasurementType.objects.create(payload_kind="telemetry:environment_metrics", field_name="temperature")

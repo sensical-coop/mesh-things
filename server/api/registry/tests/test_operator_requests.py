@@ -59,25 +59,23 @@ class FilingTests(OperatorRequestTestCase):
         self.assertEqual(resp.json()["id"], filed["id"])
         self.assertNotIn("decided_by_id", resp.json())
 
-    def test_a_second_pending_request_is_refused(self):
+    def test_who_cannot_file_and_why(self):
+        operator = self.create_owner(name="Operator", email="opreq-op@example.com")
+        self.promote_to_operator(operator)
+        unverified = self.create_owner(name="Unverified", email="opreq-unverified@example.com")
+        Owner.objects.filter(pk=unverified["id"]).update(is_active=False)
         self.file(self.member)
-
-        self.assertEqual(self.file(self.member).status_code, 409)
+        cases = [
+            ("a second pending request", self.member, "I run the regional broker", 409),
+            ("an operator already", operator, "I run the regional broker", 409),
+            ("a superuser", self.admin, "I run the regional broker", 409),
+            ("an unverified owner", unverified, "I run the regional broker", 403),
+            ("no reason", self.create_owner(name="Other", email="opreq-other@example.com"), "", 400),
+        ]
+        for label, owner, reason, status in cases:
+            with self.subTest(label):
+                self.assertEqual(self.file(owner, reason=reason).status_code, status)
         self.assertEqual(OperatorRequest.objects.count(), 1)
-
-    def test_operators_and_superusers_cannot_file(self):
-        self.promote_to_operator(self.member)
-
-        self.assertEqual(self.file(self.member).status_code, 409)
-        self.assertEqual(self.file(self.admin).status_code, 409)
-
-    def test_a_reason_is_required(self):
-        self.assertEqual(self.file(self.member, reason="").status_code, 400)
-
-    def test_an_unverified_owner_cannot_file(self):
-        Owner.objects.filter(pk=self.member["id"]).update(is_active=False)
-
-        self.assertEqual(self.file(self.member).status_code, 403)
 
     def test_filing_is_throttled(self):
         for _ in range(3):
@@ -124,14 +122,12 @@ class DecisionTests(OperatorRequestTestCase):
         self.assertEqual(Owner.objects.get(pk=self.member["id"]).role, "member")
         self.assertIn("rejected", mail.outbox[0].body)
 
-    def test_a_decided_request_cannot_be_decided_again(self):
+    def test_a_decided_request_or_an_unknown_decision_is_refused(self):
+        self.assertEqual(self.decide(self.request_id, "maybe").status_code, 400)
         self.decide(self.request_id, "reject")
 
         self.assertEqual(self.decide(self.request_id, "approve").status_code, 409)
         self.assertEqual(Owner.objects.get(pk=self.member["id"]).role, "member")
-
-    def test_an_unknown_decision_is_rejected(self):
-        self.assertEqual(self.decide(self.request_id, "maybe").status_code, 400)
 
     def test_a_failed_decision_email_keeps_the_decision(self):
         with patch("registry.views.send_operator_request_decided_email", side_effect=RuntimeError("smtp down")):
@@ -139,18 +135,6 @@ class DecisionTests(OperatorRequestTestCase):
 
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(Owner.objects.get(pk=self.member["id"]).role, "operator")
-
-    def test_only_superusers_list_read_and_decide(self):
-        operator = self.create_owner(name="Operator", email="opreq-op@example.com")
-        self.promote_to_operator(operator)
-
-        for caller in (self.member, operator):
-            self.assertEqual(self.client.get("/operator-requests", **self.auth_headers(caller)).status_code, 403)
-            self.assertEqual(
-                self.client.get(f"/operator-requests/{self.request_id}", **self.auth_headers(caller)).status_code,
-                403,
-            )
-            self.assertEqual(self.decide(self.request_id, "approve", caller=caller).status_code, 403)
 
     def test_the_list_shows_pending_requests_by_default(self):
         other = self.create_owner(name="Other", email="opreq-other@example.com")
