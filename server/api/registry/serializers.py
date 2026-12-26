@@ -37,6 +37,7 @@ from .models import (
     MeasurementType,
     Mesh,
     OperatorRequest,
+    PLAN_MONTHS_MAX,
     Plan,
     PlanLimitHit,
     PlanLimitKind,
@@ -361,7 +362,10 @@ class OwnerPlanSerializer(serializers.Serializer):
     )
     unlimited = serializers.BooleanField(help_text="True for superusers, who are never limited.")
     granted = serializers.BooleanField(help_text="Whether a superuser granted the plan. Without a grant it is Free.")
-    granted_at = serializers.DateTimeField(allow_null=True)
+    granted_at = serializers.DateTimeField(allow_null=True, help_text="When the plan was granted or started.")
+    ends_at = serializers.DateTimeField(
+        allow_null=True, help_text="When the account returns to Free. Null while the plan has no end."
+    )
     note = serializers.CharField(allow_blank=True, help_text="The superuser's note on the grant.")
     limit_hits = PlanLimitHitSerializer(
         many=True, help_text="The limits of the current plan the account was held to, most recent first."
@@ -375,6 +379,17 @@ class PlanGrantSerializer(serializers.Serializer):
     max_sources = serializers.IntegerField(allow_null=True, min_value=0, required=False, default=None)
     max_sinks = serializers.IntegerField(allow_null=True, min_value=0, required=False, default=None)
     note = serializers.CharField(required=False, allow_blank=True, default="", max_length=2000)
+    months = serializers.IntegerField(
+        min_value=1, max_value=PLAN_MONTHS_MAX, required=False, allow_null=True, default=None,
+        help_text="Months the plan lasts from now, after which the account returns to Free. Null has no end.",
+    )
+
+
+class PlanRequestDecisionSerializer(OperatorRequestDecisionSerializer):
+    months = serializers.IntegerField(
+        min_value=1, max_value=PLAN_MONTHS_MAX, required=False, allow_null=True, default=None,
+        help_text="Months to approve, in place of those asked for. Null keeps them.",
+    )
 
 
 class PlanRequestCreateSerializer(serializers.ModelSerializer):
@@ -384,8 +399,11 @@ class PlanRequestCreateSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = PlanRequest
-        fields = ["plan", "reason"]
-        extra_kwargs = {"reason": {"help_text": "What the higher plan is for. Shown to superusers."}}
+        fields = ["plan", "reason", "months"]
+        extra_kwargs = {
+            "reason": {"help_text": "What the higher plan is for. Shown to superusers."},
+            "months": {"help_text": f"How long the plan is wanted for, from 1 to {PLAN_MONTHS_MAX} months."},
+        }
 
 
 class PlanRequestSerializer(serializers.ModelSerializer):
@@ -393,10 +411,16 @@ class PlanRequestSerializer(serializers.ModelSerializer):
 
     plan = serializers.SlugRelatedField(slug_field="code", read_only=True)
     plan_name = serializers.CharField(source="plan.name", read_only=True)
+    awaiting_start = serializers.BooleanField(
+        read_only=True, help_text="Approved and not started yet: its owner starts it, and its months count from then."
+    )
 
     class Meta:
         model = PlanRequest
-        fields = ["id", "plan", "plan_name", "reason", "status", "decision_note", "decided_at", "created_at"]
+        fields = [
+            "id", "plan", "plan_name", "reason", "months", "status", "decision_note", "decided_at",
+            "awaiting_start", "started_at", "created_at",
+        ]
         read_only_fields = fields
 
 

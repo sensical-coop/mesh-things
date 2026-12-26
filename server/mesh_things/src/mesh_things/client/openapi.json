@@ -2348,7 +2348,7 @@
       },
       "put": {
         "operationId": "owners_plan_update",
-        "description": "Put an owner on a plan, with limits of their own where agreed. Superusers only.\n\nReplaces any earlier grant, including its limits. The owner is emailed\nthe plan, its limits and the note, and the date of any deletion the move\nschedules. Nothing the account already holds is removed if the new limits\nare lower; only new meshes, devices, sources and sinks are refused. A\nplan that keeps readings for less time schedules the older ones for\ndeletion after the grace period, while plans are enforced; one that\nkeeps them longer cancels any such deletion still pending.\n\nArgs:\n    plan: Code of the plan. Required.\n    max_meshes: Meshes for this account, in place of the plan's. Null\n        keeps the plan's.\n    max_active_devices: Active devices for this account. Null keeps the\n        plan's.\n    max_sources: Sources for this account. Null keeps the plan's.\n    max_sinks: Sinks for this account. Null keeps the plan's.\n    note: Why the plan was granted, for example the agreement it comes\n        from. Shown to the owner.",
+        "description": "Put an owner on a plan from now, with limits of their own where agreed. Superusers only.\n\nReplaces any earlier grant, including its limits and end. The owner is emailed\nthe plan, its limits and the note, and the date of any deletion the move\nschedules. Nothing the account already holds is removed if the new limits\nare lower; only new meshes, devices, sources and sinks are refused. A\nplan that keeps readings for less time schedules the older ones for\ndeletion after the grace period, while plans are enforced; one that\nkeeps them longer cancels any such deletion still pending.\n\nArgs:\n    plan: Code of the plan. Required.\n    max_meshes: Meshes for this account, in place of the plan's. Null\n        keeps the plan's.\n    max_active_devices: Active devices for this account. Null keeps the\n        plan's.\n    max_sources: Sources for this account. Null keeps the plan's.\n    max_sinks: Sinks for this account. Null keeps the plan's.\n    note: Why the plan was granted, for example the agreement it comes\n        from. Shown to the owner.\n    months: Months the plan lasts, from 1 to 36, after which the account\n        returns to Free. Null, the default, keeps it until revoked.",
         "parameters": [
           {
             "in": "path",
@@ -2874,7 +2874,7 @@
       },
       "post": {
         "operationId": "owners_me_plan_request_create",
-        "description": "Ask for a plan, which a superuser approves or rejects.\n\nEvery superuser is emailed. Billing, where the plan has a price, is\narranged with the cooperative directly. Only one request can be pending\nat a time, and the plan cannot be the one the caller is already on.\nLimited to 3 requests a day.\n\nArgs:\n    plan: Code of a plan from the plan list. Required.\n    reason: What the plan is for. Shown to superusers. Required.",
+        "description": "Ask for a plan for some months, which a superuser approves or rejects.\n\nEvery superuser is emailed. Billing, where the plan has a price, is\narranged with the cooperative directly. Once approved, the caller starts\nthe plan when they are ready, and its months count from then. Only one\nrequest can be open at a time, pending or approved and not started. The\nplan cannot be the one the caller is already on, unless that plan has an\nend: asking for it again renews it. Limited to 3 requests a day.\n\nArgs:\n    plan: Code of a plan from the plan list. Required.\n    reason: What the plan is for. Shown to superusers. Required.\n    months: How long the plan is wanted for, from 1 to 36 months. Required.",
         "tags": [
           "owners"
         ],
@@ -2912,6 +2912,35 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PlanRequest"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/owners/me/plan-request/start": {
+      "post": {
+        "operationId": "owners_me_plan_request_start_create",
+        "description": "Start the caller's approved plan request, and return the plan it puts them on.\n\nThe account moves to the plan now, replacing any earlier one, and the\napproved months count from now: a started plan cannot be paused or\nstarted again. When they run out, the account returns to Free. Answers\n`409` when no approved request is waiting to start.",
+        "tags": [
+          "owners"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerPlan"
                 }
               }
             },
@@ -3309,7 +3338,7 @@
       },
       "put": {
         "operationId": "plan_requests_update",
-        "description": "Approve or reject a pending plan request. Superusers only.\n\nApproving puts the requester on the plan, replacing any earlier grant\nand its limits. The requester is emailed the decision, and the decision\nstands even if that email fails.\n\nArgs:\n    decision: `approve` or `reject`. Required.\n    note: Message to the requester, included in the email and kept on\n        the grant. Optional.",
+        "description": "Approve or reject a pending plan request. Superusers only.\n\nApproving does not change the requester's plan yet: they are emailed to\nstart it from their plan page, and its months count from then. The\ndecision stands even if that email fails.\n\nArgs:\n    decision: `approve` or `reject`. Required.\n    note: Message to the requester, included in the email and kept on\n        the grant. Optional.\n    months: Months to approve, from 1 to 36, in place of those asked\n        for. Defaults to the requested months.",
         "parameters": [
           {
             "in": "path",
@@ -3328,17 +3357,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/OperatorRequestDecision"
+                "$ref": "#/components/schemas/PlanRequestDecision"
               }
             },
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/OperatorRequestDecision"
+                "$ref": "#/components/schemas/PlanRequestDecision"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/OperatorRequestDecision"
+                "$ref": "#/components/schemas/PlanRequestDecision"
               }
             }
           },
@@ -9098,7 +9127,14 @@
           "granted_at": {
             "type": "string",
             "format": "date-time",
-            "nullable": true
+            "nullable": true,
+            "description": "When the plan was granted or started."
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When the account returns to Free. Null while the plan has no end."
           },
           "note": {
             "type": "string",
@@ -9113,6 +9149,7 @@
           }
         },
         "required": [
+          "ends_at",
           "granted",
           "granted_at",
           "limit_hits",
@@ -9587,6 +9624,13 @@
             "type": "string",
             "default": "",
             "maxLength": 2000
+          },
+          "months": {
+            "type": "integer",
+            "maximum": 36,
+            "minimum": 1,
+            "nullable": true,
+            "description": "Months the plan lasts from now, after which the account returns to Free. Null has no end."
           }
         },
         "required": [
@@ -9738,6 +9782,10 @@
             "type": "string",
             "readOnly": true
           },
+          "months": {
+            "type": "integer",
+            "readOnly": true
+          },
           "status": {
             "allOf": [
               {
@@ -9756,6 +9804,17 @@
             "readOnly": true,
             "nullable": true
           },
+          "awaiting_start": {
+            "type": "boolean",
+            "readOnly": true,
+            "description": "Approved and not started yet: its owner starts it, and its months count from then."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -9763,13 +9822,16 @@
           }
         },
         "required": [
+          "awaiting_start",
           "created_at",
           "decided_at",
           "decision_note",
           "id",
+          "months",
           "plan",
           "plan_name",
           "reason",
+          "started_at",
           "status"
         ]
       },
@@ -9794,6 +9856,10 @@
             "type": "string",
             "readOnly": true
           },
+          "months": {
+            "type": "integer",
+            "readOnly": true
+          },
           "status": {
             "allOf": [
               {
@@ -9807,6 +9873,17 @@
             "readOnly": true
           },
           "decided_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true
+          },
+          "awaiting_start": {
+            "type": "boolean",
+            "readOnly": true,
+            "description": "Approved and not started yet: its owner starts it, and its months count from then."
+          },
+          "started_at": {
             "type": "string",
             "format": "date-time",
             "readOnly": true,
@@ -9839,17 +9916,20 @@
           }
         },
         "required": [
+          "awaiting_start",
           "created_at",
           "decided_at",
           "decided_by_id",
           "decision_note",
           "id",
+          "months",
           "owner_email",
           "owner_id",
           "owner_name",
           "plan",
           "plan_name",
           "reason",
+          "started_at",
           "status"
         ]
       },
@@ -9864,11 +9944,41 @@
             "type": "string",
             "description": "What the higher plan is for. Shown to superusers.",
             "maxLength": 2000
+          },
+          "months": {
+            "type": "integer",
+            "maximum": 36,
+            "minimum": 1,
+            "description": "How long the plan is wanted for, from 1 to 36 months."
           }
         },
         "required": [
+          "months",
           "plan",
           "reason"
+        ]
+      },
+      "PlanRequestDecision": {
+        "type": "object",
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/DecisionEnum"
+          },
+          "note": {
+            "type": "string",
+            "default": "",
+            "maxLength": 2000
+          },
+          "months": {
+            "type": "integer",
+            "maximum": 36,
+            "minimum": 1,
+            "nullable": true,
+            "description": "Months to approve, in place of those asked for. Null keeps them."
+          }
+        },
+        "required": [
+          "decision"
         ]
       },
       "PlanUsage": {

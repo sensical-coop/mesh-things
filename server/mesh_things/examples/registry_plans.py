@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""See the plans, your own plan and usage, and ask for a higher plan.
+"""See the plans, your own plan and usage, ask for a higher plan for some months, and start it once approved.
 
 With a superuser's key, also list and decide plan requests, grant or revoke an owner's
 plan, with limits of their own where agreed, and list the accounts held to a limit. Prices are agreed and billed with
@@ -19,6 +19,8 @@ def show_plan(plan: dict) -> None:
     print(f"Plan: {plan['plan']['name']}" + ("  (unlimited: superuser)" if plan["unlimited"] else ""))
     if not plan["limits_enabled"]:
         print("This instance does not limit accounts.")
+    if plan["ends_at"]:
+        print(f"Ends on {plan['ends_at'][:10]}, when the account returns to Free")
     for kind in ("meshes", "active_devices", "sources", "sinks"):
         limit = "unlimited" if limits[kind] is None else limits[kind]
         print(f"  {kind.replace('_', ' '):15} {usage[kind]} of {limit}")
@@ -30,8 +32,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--api-key", default=os.environ.get("MESH_THINGS_API_KEY"))
     parser.add_argument("--list", action="store_true", help="list the plans and their limits")
-    parser.add_argument("--request", metavar="PLAN", help="ask for this plan (with --reason)")
+    parser.add_argument("--request", metavar="PLAN", help="ask for this plan (with --reason and --months)")
     parser.add_argument("--reason", help="what the plan is for, shown to superusers")
+    parser.add_argument("--months", type=int, help="how long the plan lasts, 1 to 36; for --request, --approve or --grant")
+    parser.add_argument("--start", action="store_true", help="start your approved request; its months count from now")
     parser.add_argument("--requests", action="store_true", help="superusers: list pending plan requests")
     parser.add_argument("--limit-hits", action="store_true", help="superusers: list accounts held to their plan's limits")
     parser.add_argument("--approve", metavar="REQUEST_ID", help="superusers: approve a request")
@@ -54,22 +58,27 @@ def main():
             print(f"{plan['code']:8} {plan['name']:8} meshes {shown[0]}, devices {shown[1]}, "
                   f"sources {shown[2]}, sinks {shown[3]}, readings kept {kept}")
     elif args.request:
-        if not args.reason:
-            sys.exit("Pass --reason with --request")
-        made = api.owners.me_plan_request_create(body={"plan": args.request, "reason": args.reason})
-        print(f"Asked for {made['plan_name']}: {made['status']}")
+        if not args.reason or not args.months:
+            sys.exit("Pass --reason and --months with --request")
+        made = api.owners.me_plan_request_create(
+            body={"plan": args.request, "reason": args.reason, "months": args.months}
+        )
+        print(f"Asked for {made['plan_name']} for {made['months']} month(s): {made['status']}")
+    elif args.start:
+        show_plan(api.owners.me_plan_request_start_create())
     elif args.requests:
         for req in api.plan_requests.list():
-            print(f"{req['id']}  {req['owner_email']} wants {req['plan']}: {req['reason']}")
+            print(f"{req['id']}  {req['owner_email']} wants {req['plan']} for {req['months']} month(s): {req['reason']}")
     elif args.limit_hits:
         for hit in api.plan_limit_hits.list():
             offered = "offered" if hit["offer_sent_at"] else "not offered yet"
             print(f"{hit['owner_email']} on {hit['plan']}: {hit['kind']} x{hit['count']}, last {hit['last_at']} ({offered})")
     elif args.approve or args.reject:
         decided = api.plan_requests.update(
-            args.approve or args.reject, body={"decision": "approve" if args.approve else "reject", "note": args.note}
+            args.approve or args.reject,
+            body={"decision": "approve" if args.approve else "reject", "note": args.note, "months": args.months},
         )
-        print(f"{decided['owner_email']}: {decided['plan']} {decided['status']}")
+        print(f"{decided['owner_email']}: {decided['plan']} for {decided['months']} month(s) {decided['status']}")
     elif args.grant or args.revoke:
         if not args.owner_id:
             sys.exit("Pass --owner-id with --grant or --revoke")
@@ -78,7 +87,8 @@ def main():
             print("Revoked: the account is on Free")
         else:
             show_plan(api.owners.plan_update(
-                args.owner_id, body={"plan": args.grant, "max_active_devices": args.max_devices, "note": args.note}
+                args.owner_id,
+                body={"plan": args.grant, "max_active_devices": args.max_devices, "note": args.note, "months": args.months},
             ))
     else:
         show_plan(api.owners.me_plan_get())

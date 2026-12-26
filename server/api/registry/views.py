@@ -25,7 +25,6 @@ from .auth import generate_api_key, hash_api_key
 from .emailing import (
     send_operator_request_decided_email,
     send_operator_request_email,
-    send_plan_changed_email,
     send_plan_request_decided_email,
     send_plan_request_email,
     send_password_reset_email,
@@ -33,9 +32,10 @@ from .emailing import (
 )
 from .data_lifecycle import (
     cancel_mesh_deletions,
-    pending_plan_deletion,
+    email_plan_change,
+    grant_plan,
+    revoke_plan,
     record_acceptance,
-    reschedule_plan_retention,
     reschedule_plan_retention_for,
     restart_source,
     resume_mesh,
@@ -70,7 +70,6 @@ from .models import (
     MeasurementType,
     Mesh,
     MeshSink,
-    AccountPlan,
     OperatorRequest,
     OperatorRequestStatus,
     Plan,
@@ -123,6 +122,7 @@ from .serializers import (
     PlanLimitHitListSerializer,
     PlanRequestAdminSerializer,
     PlanRequestCreateSerializer,
+    PlanRequestDecisionSerializer,
     PlanRequestSerializer,
     PlanSerializer,
     OperatorRequestSerializer,
@@ -677,6 +677,7 @@ def _owner_plan(owner) -> dict:
         "unlimited": owner.is_superuser,
         "granted": granted is not None,
         "granted_at": granted.granted_at if granted else None,
+        "ends_at": granted.ends_at if granted else None,
         "note": granted.note if granted else "",
         "limit_hits": PlanLimitHit.objects.filter(owner=owner, plan=plan),
     }
@@ -715,9 +716,9 @@ class OwnerPlanGrantView(APIView):
 
     @extend_schema(request=PlanGrantSerializer, responses=OwnerPlanSerializer)
     def put(self, request, owner_id):
-        """Put an owner on a plan, with limits of their own where agreed. Superusers only.
+        """Put an owner on a plan from now, with limits of their own where agreed. Superusers only.
 
-        Replaces any earlier grant, including its limits. The owner is emailed
+        Replaces any earlier grant, including its limits and end. The owner is emailed
         the plan, its limits and the note, and the date of any deletion the move
         schedules. Nothing the account already holds is removed if the new limits
         are lower; only new meshes, devices, sources and sinks are refused. A
@@ -735,34 +736,19 @@ class OwnerPlanGrantView(APIView):
             max_sinks: Sinks for this account. Null keeps the plan's.
             note: Why the plan was granted, for example the agreement it comes
                 from. Shown to the owner.
+            months: Months the plan lasts, from 1 to 36, after which the account
+                returns to Free. Null, the default, keeps it until revoked.
         """
         owner = self._owner(request, owner_id)
         serializer = PlanGrantSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        # One transaction, so a plan change never stands without the deletions it schedules.
-        with transaction.atomic():
-            # Locked first, as the retention pass and other grants lock it, so each reads the
-            # retention the last of them left; the plan is reloaded under the lock plan edits take.
-            Owner.objects.select_for_update().filter(pk=owner.pk).first()
-            plan = Plan.objects.select_for_update().get(pk=data["plan"].pk)
-            old_retention = plans.plan_of(owner)[0].retention_days
-            AccountPlan.objects.update_or_create(
-                owner=owner,
-                defaults={
-                    "plan": plan,
-                    "max_meshes": data["max_meshes"],
-                    "max_active_devices": data["max_active_devices"],
-                    "max_sources": data["max_sources"],
-                    "max_sinks": data["max_sinks"],
-                    "note": data["note"],
-                    "granted_by": request.user,
-                },
-            )
-            reschedule_plan_retention(owner, old_retention, plan.retention_days)
-            change = _plan_change(owner)
+        limits = {kind: data[kind] for kind in ("max_meshes", "max_active_devices", "max_sources", "max_sinks")}
+        change = grant_plan(
+            owner, data["plan"], by=request.user, note=data["note"], months=data["months"], limits=limits
+        )
         log.info("Plan granted", owner_id=str(owner.id), plan=data["plan"].code, by=str(request.user.id))
-        _email_plan_change(owner, change, revoked=False, note=data["note"])
+        email_plan_change(owner, change, "granted", note=data["note"])
         return Response(OwnerPlanSerializer(_owner_plan(owner)).data)
 
     @extend_schema(responses={204: None})
@@ -778,39 +764,12 @@ class OwnerPlanGrantView(APIView):
         account already on Free is left as it is and not emailed.
         """
         owner = self._owner(request, owner_id)
-        with transaction.atomic():
-            Owner.objects.select_for_update().filter(pk=owner.pk).first()
-            old_retention = plans.plan_of(owner)[0].retention_days
-            revoked, _ = AccountPlan.objects.filter(owner=owner).delete()
-            reschedule_plan_retention(owner, old_retention, plans.plan_of(owner)[0].retention_days)
-            change = _plan_change(owner)
+        change = revoke_plan(owner)
         log.info("Plan revoked", owner_id=str(owner.id), by=str(request.user.id))
         # An account that was already on Free has nothing to be told.
-        if revoked:
-            _email_plan_change(owner, change, revoked=True, note="")
+        if change is not None:
+            email_plan_change(owner, change, "revoked")
         return Response(status=status.HTTP_204_NO_CONTENT)
-
-
-def _plan_change(owner) -> dict:
-    """What the owner is told about a change of plan, read inside the change's own transaction."""
-    plan, granted = plans.plan_of(owner)
-    return {
-        "plan": plan,
-        "limits": plans.limits_for(owner, plan, granted),
-        "deletion": pending_plan_deletion(owner),
-        "enforced": plans.is_limited(owner),
-    }
-
-
-def _email_plan_change(owner, change: dict, revoked: bool, note: str) -> None:
-    """Email the owner the plan a superuser granted or revoked, once the change has committed."""
-    try:
-        send_plan_changed_email(
-            owner, change["plan"], change["limits"], note, revoked, change["deletion"], change["enforced"]
-        )
-    except Exception as e:
-        # The change stands; the owner sees it on their plan page.
-        log.warning("plan_changed_email_failed", owner_id=str(owner.id), error=str(e))
 
 
 class OwnerPlanRequestView(APIView):
@@ -826,33 +785,66 @@ class OwnerPlanRequestView(APIView):
 
     @extend_schema(request=PlanRequestCreateSerializer, responses={201: PlanRequestSerializer})
     def post(self, request):
-        """Ask for a plan, which a superuser approves or rejects.
+        """Ask for a plan for some months, which a superuser approves or rejects.
 
         Every superuser is emailed. Billing, where the plan has a price, is
-        arranged with the cooperative directly. Only one request can be pending
-        at a time, and the plan cannot be the one the caller is already on.
-        Limited to 3 requests a day.
+        arranged with the cooperative directly. Once approved, the caller starts
+        the plan when they are ready, and its months count from then. Only one
+        request can be open at a time, pending or approved and not started. The
+        plan cannot be the one the caller is already on, unless that plan has an
+        end: asking for it again renews it. Limited to 3 requests a day.
 
         Args:
             plan: Code of a plan from the plan list. Required.
             reason: What the plan is for. Shown to superusers. Required.
+            months: How long the plan is wanted for, from 1 to 36 months. Required.
         """
         serializer = PlanRequestCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        current, _ = plans.plan_of(request.user)
-        if serializer.validated_data["plan"] == current:
+        current, granted = plans.plan_of(request.user)
+        if serializer.validated_data["plan"] == current and (granted is None or granted.ends_at is None):
             raise Conflict(f"You are already on the {current.name} plan")
         try:
             with transaction.atomic():
                 plan_request = serializer.save(owner=request.user)
         except IntegrityError:
-            raise Conflict("You already have a pending plan request")
+            raise Conflict("You already have an open plan request")
         try:
             send_plan_request_email(plan_request)
         except Exception as e:
             # Superusers still find the request in the list.
             log.warning("plan_request_email_failed", request_id=str(plan_request.id), error=str(e))
         return Response(PlanRequestSerializer(plan_request).data, status=status.HTTP_201_CREATED)
+
+
+class OwnerPlanRequestStartView(APIView):
+    permission_classes = [IsVerifiedOwner]
+
+    @extend_schema(request=None, responses=OwnerPlanSerializer)
+    def post(self, request):
+        """Start the caller's approved plan request, and return the plan it puts them on.
+
+        The account moves to the plan now, replacing any earlier one, and the
+        approved months count from now: a started plan cannot be paused or
+        started again. When they run out, the account returns to Free. Answers
+        `409` when no approved request is waiting to start.
+        """
+        with transaction.atomic():
+            plan_request = (
+                request.user.plan_requests.select_for_update().select_related("plan")
+                .filter(status=OperatorRequestStatus.APPROVED, started_at__isnull=True).first()
+            )
+            if plan_request is None:
+                raise Conflict("No approved plan request is waiting to start")
+            plan_request.started_at = timezone.now()
+            plan_request.save(update_fields=["started_at"])
+            change = grant_plan(
+                request.user, plan_request.plan, by=plan_request.decided_by, note=plan_request.decision_note,
+                months=plan_request.months,
+            )
+        log.info("Plan started", owner_id=str(request.user.id), plan=plan_request.plan_id, months=plan_request.months)
+        email_plan_change(request.user, change, "started", note=plan_request.decision_note)
+        return Response(OwnerPlanSerializer(_owner_plan(request.user)).data)
 
 
 class PlanRequestListView(APIView):
@@ -933,21 +925,23 @@ class PlanRequestDetailView(APIView):
             raise NotFound("Plan request not found")
         return Response(PlanRequestAdminSerializer(plan_request).data)
 
-    @extend_schema(request=OperatorRequestDecisionSerializer, responses=PlanRequestAdminSerializer)
+    @extend_schema(request=PlanRequestDecisionSerializer, responses=PlanRequestAdminSerializer)
     def put(self, request, request_id):
         """Approve or reject a pending plan request. Superusers only.
 
-        Approving puts the requester on the plan, replacing any earlier grant
-        and its limits. The requester is emailed the decision, and the decision
-        stands even if that email fails.
+        Approving does not change the requester's plan yet: they are emailed to
+        start it from their plan page, and its months count from then. The
+        decision stands even if that email fails.
 
         Args:
             decision: `approve` or `reject`. Required.
             note: Message to the requester, included in the email and kept on
                 the grant. Optional.
+            months: Months to approve, from 1 to 36, in place of those asked
+                for. Defaults to the requested months.
         """
         _require_superuser(request)
-        serializer = OperatorRequestDecisionSerializer(data=request.data)
+        serializer = PlanRequestDecisionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         approve = serializer.validated_data["decision"] == "approve"
         with transaction.atomic():
@@ -962,20 +956,9 @@ class PlanRequestDetailView(APIView):
             plan_request.decision_note = serializer.validated_data["note"]
             plan_request.decided_by = request.user
             plan_request.decided_at = timezone.now()
-            plan_request.save(update_fields=["status", "decision_note", "decided_by", "decided_at"])
-            if approve:
-                Owner.objects.select_for_update().filter(pk=plan_request.owner_id).first()
-                plan_request.plan = Plan.objects.select_for_update().get(pk=plan_request.plan_id)
-                old_retention = plans.plan_of(plan_request.owner)[0].retention_days
-                AccountPlan.objects.update_or_create(
-                    owner=plan_request.owner,
-                    defaults={
-                        "plan": plan_request.plan, "max_meshes": None, "max_active_devices": None,
-                        "max_sources": None, "max_sinks": None, "note": plan_request.decision_note,
-                        "granted_by": request.user,
-                    },
-                )
-                reschedule_plan_retention(plan_request.owner, old_retention, plan_request.plan.retention_days)
+            if approve and serializer.validated_data["months"]:
+                plan_request.months = serializer.validated_data["months"]
+            plan_request.save(update_fields=["status", "decision_note", "decided_by", "decided_at", "months"])
         try:
             send_plan_request_decided_email(plan_request)
         except Exception as e:

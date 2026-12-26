@@ -263,7 +263,7 @@ Each row keeps its decoded content in a `payload_json` column, since that conten
 
 ## Plans
 
-An instance can hold each account to a plan: how many meshes, active devices, sources and sinks it may have. Accounts start on Free, and you ask for a higher plan the way you ask for the operator role. Any price is agreed with the cooperative directly.
+An instance can hold each account to a plan: how many meshes, active devices, sources and sinks it may have. Accounts start on Free, and you ask for a higher plan for a number of months, the way you ask for the operator role. Once a superuser approves it, you start it when you are ready: the months count from then, a started plan cannot be paused, and the account returns to Free when they run out. Any price is agreed with the cooperative directly.
 
 ```bash
 # The plans and their limits
@@ -272,11 +272,14 @@ python3 registry_plans.py --list
 # Your plan, and how much of each limit you use
 python3 registry_plans.py
 
-# Ask for a higher plan; superusers are emailed
-python3 registry_plans.py --request medium --reason "Three sites for our community network"
+# Ask for a higher plan for six months; superusers are emailed
+python3 registry_plans.py --request medium --months 6 --reason "Three sites for our community network"
+
+# Once it is approved, start it
+python3 registry_plans.py --start
 ```
 
-Superusers decide the requests, and grant or revoke plans directly, with limits of an account's own where agreed:
+Superusers decide the requests, and may approve fewer or more months than asked for. They also grant or revoke plans directly, with limits of an account's own where agreed; a direct grant starts at once, and lasts `--months` or, without it, until revoked:
 
 ```bash
 python3 registry_plans.py --api-key $SUPERUSER_API_KEY --requests

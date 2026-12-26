@@ -22,6 +22,7 @@ accounts' meshes.
 from datetime import datetime, timedelta
 
 import structlog
+from dateutil.relativedelta import relativedelta
 from django.db.models import F
 from django.conf import settings
 from django.core.cache import cache
@@ -35,6 +36,8 @@ from .data_store import get_data_store
 from .disk_alert import check_disk
 from .emailing import (
     send_mesh_terms_lapsed_email,
+    send_plan_changed_email,
+    send_plan_ending_email,
     send_protocol_retiring_email,
     send_mesh_terms_renewal_email,
     send_sink_terms_lapsed_email,
@@ -45,6 +48,7 @@ from .emailing import (
 from .emqx_client import get_emqx_client
 from .kafka_publisher import get_publisher
 from .models import (
+    AccountPlan,
     DataDeletion,
     DataDeletionReason,
     DataDeletionStatus,
@@ -618,6 +622,110 @@ def pending_plan_deletion(owner: Owner) -> DataDeletion | None:
     )
 
 
+NO_OVERRIDES = {"max_meshes": None, "max_active_devices": None, "max_sources": None, "max_sinks": None}
+
+
+def plan_change(owner: Owner) -> dict:
+    """What the owner is told about a change of plan, read inside the change's own transaction."""
+    plan, granted = plans.plan_of(owner)
+    return {
+        "plan": plan,
+        "limits": plans.limits_for(owner, plan, granted),
+        "deletion": pending_plan_deletion(owner),
+        "enforced": plans.is_limited(owner),
+        "ends_at": granted.ends_at if granted else None,
+    }
+
+
+def grant_plan(owner: Owner, plan: Plan, *, by: Owner | None, note: str = "", months: int | None = None,
+               limits: dict | None = None) -> dict:
+    """Put the owner on `plan` from now, for `months` or until revoked, replacing any earlier grant.
+
+    Returns:
+        What the owner is told, from plan_change().
+    """
+    # One transaction, so a plan change never stands without the deletions it schedules.
+    with transaction.atomic():
+        # Locked first, as the retention pass and other grants lock it, so each reads the
+        # retention the last of them left; the plan is reloaded under the lock plan edits take.
+        Owner.objects.select_for_update().filter(pk=owner.pk).first()
+        plan = Plan.objects.select_for_update().get(pk=plan.pk)
+        old_retention = plans.plan_of(owner)[0].retention_days
+        AccountPlan.objects.update_or_create(
+            owner=owner,
+            defaults={
+                **NO_OVERRIDES,
+                **(limits or {}),
+                "plan": plan,
+                "note": note,
+                "granted_by": by,
+                "ends_at": timezone.now() + relativedelta(months=months) if months else None,
+                "end_notice_sent_at": None,
+            },
+        )
+        reschedule_plan_retention(owner, old_retention, plan.retention_days)
+        return plan_change(owner)
+
+
+def revoke_plan(owner: Owner, ended_by: datetime | None = None) -> dict | None:
+    """Return the owner to Free, or only when their plan ends by `ended_by`.
+
+    Returns:
+        What the owner is told, or None when there was no grant to revoke.
+    """
+    with transaction.atomic():
+        Owner.objects.select_for_update().filter(pk=owner.pk).first()
+        grants = AccountPlan.objects.filter(owner=owner)
+        if ended_by is not None:
+            # Read again under the lock: a superuser may have granted a new plan since.
+            grants = grants.filter(ends_at__lte=ended_by)
+        old_retention = plans.plan_of(owner)[0].retention_days
+        revoked, _ = grants.delete()
+        if not revoked:
+            return None
+        reschedule_plan_retention(owner, old_retention, plans.plan_of(owner)[0].retention_days)
+        return plan_change(owner)
+
+
+def email_plan_change(owner: Owner, change: dict, cause: str, note: str = "", ended_plan: str | None = None) -> None:
+    """Email the owner a change of plan once it has committed; `cause` is granted, started, revoked or ended."""
+    try:
+        send_plan_changed_email(
+            owner, change["plan"], change["limits"], note, cause, change["deletion"], change["enforced"],
+            change["ends_at"], ended_plan,
+        )
+    except Exception as e:
+        # The change stands; the owner sees it on their plan page.
+        log.warning("plan_changed_email_failed", owner_id=str(owner.id), error=str(e))
+
+
+def send_plan_end_notices(now: datetime) -> int:
+    """Email every owner whose plan ends within the notice window, once per grant."""
+    notice = timedelta(days=settings.PLAN_END_NOTICE_DAYS)
+    sent = 0
+    due = AccountPlan.objects.filter(ends_at__gt=now, ends_at__lte=now + notice, end_notice_sent_at__isnull=True)
+    for granted in due.select_related("owner", "plan"):
+        if _notify(send_plan_ending_email, granted.owner, granted.plan, granted.ends_at):
+            granted.end_notice_sent_at = now
+            granted.save(update_fields=["end_notice_sent_at"])
+            sent += 1
+    return sent
+
+
+def expire_plans(now: datetime) -> int:
+    """Return every account whose plan has ended to Free, as a revocation does, and email its owner."""
+    expired = 0
+    for granted in AccountPlan.objects.filter(ends_at__lte=now).select_related("owner", "plan"):
+        ended = granted.plan.name
+        change = revoke_plan(granted.owner, ended_by=now)
+        if change is None:
+            continue
+        log.info("Plan ended", owner_id=str(granted.owner_id), plan=granted.plan_id)
+        email_plan_change(granted.owner, change, "ended", ended_plan=ended)
+        expired += 1
+    return expired
+
+
 def reschedule_plan_retention_for(plan: Plan, old_days: int | None) -> int:
     """`reschedule_plan_retention` for every account on `plan`, after its `retention_days` changed."""
     return sum(reschedule_plan_retention(owner, old_days, plan.retention_days) for owner in plans.owners_on(plan))
@@ -633,6 +741,8 @@ def run_pass(now: datetime | None = None) -> dict:
         "paused_sinks": pause_lapsed_sinks(now),
         "resumed": resume_paused(),
         "deletions_done": purge_due_deletions(now),
+        "plan_end_notices": send_plan_end_notices(now),
+        "plans_expired": expire_plans(now),
         "plan_retention_trimmed": enforce_plan_retention(now),
         "sink_sessions_discarded": discard_stale_sink_sessions(now),
         "sink_rules_restored": restore_sink_rules(),

@@ -592,20 +592,32 @@ class Owners:
         """
 
     def me_plan_request_create(self, *, body: dict[str, Any]) -> Any:
-        """Ask for a plan, which a superuser approves or rejects.
+        """Ask for a plan for some months, which a superuser approves or rejects.
 
         Every superuser is emailed. Billing, where the plan has a price, is
-        arranged with the cooperative directly. Only one request can be pending
-        at a time, and the plan cannot be the one the caller is already on.
-        Limited to 3 requests a day.
+        arranged with the cooperative directly. Once approved, the caller starts
+        the plan when they are ready, and its months count from then. Only one
+        request can be open at a time, pending or approved and not started. The
+        plan cannot be the one the caller is already on, unless that plan has an
+        end: asking for it again renews it. Limited to 3 requests a day.
 
         Args:
             plan: Code of a plan from the plan list. Required.
             reason: What the plan is for. Shown to superusers. Required.
+            months: How long the plan is wanted for, from 1 to 36 months. Required.
         """
 
     def me_plan_request_get(self) -> Any:
         """Return the caller's most recent plan request and its status."""
+
+    def me_plan_request_start_create(self) -> Any:
+        """Start the caller's approved plan request, and return the plan it puts them on.
+
+        The account moves to the plan now, replacing any earlier one, and the
+        approved months count from now: a started plan cannot be paused or
+        started again. When they run out, the account returns to Free. Answers
+        `409` when no approved request is waiting to start.
+        """
 
     def me_resend_verification_create(self, *, body: dict[str, Any] | None = None) -> Any:
         """Send a fresh verification email to the authenticated owner.
@@ -675,9 +687,9 @@ class Owners:
         """Return an owner's plan, limits and usage. Superusers only."""
 
     def plan_update(self, owner_id: str, *, body: dict[str, Any]) -> Any:
-        """Put an owner on a plan, with limits of their own where agreed. Superusers only.
+        """Put an owner on a plan from now, with limits of their own where agreed. Superusers only.
 
-        Replaces any earlier grant, including its limits. The owner is emailed
+        Replaces any earlier grant, including its limits and end. The owner is emailed
         the plan, its limits and the note, and the date of any deletion the move
         schedules. Nothing the account already holds is removed if the new limits
         are lower; only new meshes, devices, sources and sinks are refused. A
@@ -695,6 +707,8 @@ class Owners:
             max_sinks: Sinks for this account. Null keeps the plan's.
             note: Why the plan was granted, for example the agreement it comes
                 from. Shown to the owner.
+            months: Months the plan lasts, from 1 to 36, after which the account
+                returns to Free. Null, the default, keeps it until revoked.
         """
 
     def request_password_reset_create(self, *, body: dict[str, Any]) -> Any:
@@ -759,14 +773,16 @@ class PlanRequests:
     def update(self, request_id: str, *, body: dict[str, Any]) -> Any:
         """Approve or reject a pending plan request. Superusers only.
 
-        Approving puts the requester on the plan, replacing any earlier grant
-        and its limits. The requester is emailed the decision, and the decision
-        stands even if that email fails.
+        Approving does not change the requester's plan yet: they are emailed to
+        start it from their plan page, and its months count from then. The
+        decision stands even if that email fails.
 
         Args:
             decision: `approve` or `reject`. Required.
             note: Message to the requester, included in the email and kept on
                 the grant. Optional.
+            months: Months to approve, from 1 to 36, in place of those asked
+                for. Defaults to the requested months.
         """
 
 class Plans:
@@ -1957,20 +1973,32 @@ class AsyncOwners:
         """
 
     async def me_plan_request_create(self, *, body: dict[str, Any]) -> Any:
-        """Ask for a plan, which a superuser approves or rejects.
+        """Ask for a plan for some months, which a superuser approves or rejects.
 
         Every superuser is emailed. Billing, where the plan has a price, is
-        arranged with the cooperative directly. Only one request can be pending
-        at a time, and the plan cannot be the one the caller is already on.
-        Limited to 3 requests a day.
+        arranged with the cooperative directly. Once approved, the caller starts
+        the plan when they are ready, and its months count from then. Only one
+        request can be open at a time, pending or approved and not started. The
+        plan cannot be the one the caller is already on, unless that plan has an
+        end: asking for it again renews it. Limited to 3 requests a day.
 
         Args:
             plan: Code of a plan from the plan list. Required.
             reason: What the plan is for. Shown to superusers. Required.
+            months: How long the plan is wanted for, from 1 to 36 months. Required.
         """
 
     async def me_plan_request_get(self) -> Any:
         """Return the caller's most recent plan request and its status."""
+
+    async def me_plan_request_start_create(self) -> Any:
+        """Start the caller's approved plan request, and return the plan it puts them on.
+
+        The account moves to the plan now, replacing any earlier one, and the
+        approved months count from now: a started plan cannot be paused or
+        started again. When they run out, the account returns to Free. Answers
+        `409` when no approved request is waiting to start.
+        """
 
     async def me_resend_verification_create(self, *, body: dict[str, Any] | None = None) -> Any:
         """Send a fresh verification email to the authenticated owner.
@@ -2040,9 +2068,9 @@ class AsyncOwners:
         """Return an owner's plan, limits and usage. Superusers only."""
 
     async def plan_update(self, owner_id: str, *, body: dict[str, Any]) -> Any:
-        """Put an owner on a plan, with limits of their own where agreed. Superusers only.
+        """Put an owner on a plan from now, with limits of their own where agreed. Superusers only.
 
-        Replaces any earlier grant, including its limits. The owner is emailed
+        Replaces any earlier grant, including its limits and end. The owner is emailed
         the plan, its limits and the note, and the date of any deletion the move
         schedules. Nothing the account already holds is removed if the new limits
         are lower; only new meshes, devices, sources and sinks are refused. A
@@ -2060,6 +2088,8 @@ class AsyncOwners:
             max_sinks: Sinks for this account. Null keeps the plan's.
             note: Why the plan was granted, for example the agreement it comes
                 from. Shown to the owner.
+            months: Months the plan lasts, from 1 to 36, after which the account
+                returns to Free. Null, the default, keeps it until revoked.
         """
 
     async def request_password_reset_create(self, *, body: dict[str, Any]) -> Any:
@@ -2124,14 +2154,16 @@ class AsyncPlanRequests:
     async def update(self, request_id: str, *, body: dict[str, Any]) -> Any:
         """Approve or reject a pending plan request. Superusers only.
 
-        Approving puts the requester on the plan, replacing any earlier grant
-        and its limits. The requester is emailed the decision, and the decision
-        stands even if that email fails.
+        Approving does not change the requester's plan yet: they are emailed to
+        start it from their plan page, and its months count from then. The
+        decision stands even if that email fails.
 
         Args:
             decision: `approve` or `reject`. Required.
             note: Message to the requester, included in the email and kept on
                 the grant. Optional.
+            months: Months to approve, from 1 to 36, in place of those asked
+                for. Defaults to the requested months.
         """
 
 class AsyncPlans:

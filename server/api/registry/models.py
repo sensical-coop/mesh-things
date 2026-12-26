@@ -2,6 +2,7 @@ import uuid
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
@@ -228,18 +229,26 @@ class AccountPlan(models.Model):
         Owner, on_delete=models.SET_NULL, null=True, blank=True, related_name="granted_account_plans"
     )
     granted_at = models.DateTimeField(auto_now=True)
+    # When the account returns to Free; null keeps the plan until a superuser revokes it.
+    ends_at = models.DateTimeField(null=True, blank=True)
+    end_notice_sent_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "account_plans"
 
 
+PLAN_MONTHS_MAX = 36
+
+
 class PlanRequest(models.Model):
-    """An owner's request for a higher plan, decided by a superuser."""
+    """An owner's request for a plan for some months, decided by a superuser and started by the owner."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(Owner, on_delete=models.CASCADE, related_name="plan_requests")
     plan = models.ForeignKey(Plan, on_delete=models.CASCADE, related_name="requests")
     reason = models.TextField(max_length=2000)
+    # Asked for by the owner; the superuser approving it may change it.
+    months = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(PLAN_MONTHS_MAX)])
     status = models.CharField(
         max_length=16, choices=OperatorRequestStatus.choices, default=OperatorRequestStatus.PENDING
     )
@@ -248,17 +257,24 @@ class PlanRequest(models.Model):
     )
     decision_note = models.TextField(blank=True, default="")
     decided_at = models.DateTimeField(null=True, blank=True)
+    # Set once the owner starts an approved request; its months count from then and cannot be paused.
+    started_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         db_table = "plan_requests"
         constraints = [
+            # One open request per owner: pending, or approved and not started yet.
             models.UniqueConstraint(
                 fields=["owner"],
-                condition=models.Q(status="pending"),
-                name="uq_plan_request_pending_per_owner",
+                condition=models.Q(status="pending") | models.Q(status="approved", started_at__isnull=True),
+                name="uq_plan_request_open_per_owner",
             )
         ]
+
+    @property
+    def awaiting_start(self) -> bool:
+        return self.status == OperatorRequestStatus.APPROVED and self.started_at is None
 
 
 class PlanLimitKind(models.TextChoices):

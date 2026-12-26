@@ -1,8 +1,9 @@
-"""Plans hold each account to its limits, owners ask for higher ones, and superusers grant them."""
+"""Plans hold each account to its limits, owners ask for higher ones for some months, and superusers grant them."""
 from datetime import timedelta
 from unittest.mock import patch
 
 import redis
+from dateutil.relativedelta import relativedelta
 from django.conf import settings
 from django.core import mail
 from django.core.cache import cache
@@ -174,7 +175,7 @@ class PlanGrantTests(PlanTestCase):
         self.assertEqual(mail.outbox, [])
 
     def test_a_grant_stands_when_its_email_fails(self):
-        with patch("registry.views.send_plan_changed_email", side_effect=RuntimeError("smtp down")):
+        with patch("registry.data_lifecycle.send_plan_changed_email", side_effect=RuntimeError("smtp down")):
             self.assertEqual(self.grant({"plan": "medium"}).status_code, 200)
 
         self.assertEqual(AccountPlan.objects.get(owner_id=self.owner["id"]).plan_id, "medium")
@@ -251,10 +252,19 @@ class PlanListTests(PlanTestCase):
 
 
 class PlanRequestTests(PlanTestCase):
-    def ask(self, plan="medium", reason="A community network in our town"):
+    def ask(self, plan="medium", reason="A community network in our town", months=6):
         return self.client.post(
-            "/owners/me/plan-request", {"plan": plan, "reason": reason}, format="json", **self.auth_headers(self.owner)
+            "/owners/me/plan-request", {"plan": plan, "reason": reason, "months": months}, format="json",
+            **self.auth_headers(self.owner),
         )
+
+    def approve(self, request_id, **body):
+        return self.client.put(
+            f"/plan-requests/{request_id}", {"decision": "approve", **body}, format="json", **self.auth_headers(self.admin)
+        )
+
+    def start(self):
+        return self.client.post("/owners/me/plan-request/start", **self.auth_headers(self.owner))
 
     def test_a_request_emails_the_superusers(self):
         resp = self.ask()
@@ -281,13 +291,35 @@ class PlanRequestTests(PlanTestCase):
         self.assertEqual(resp.status_code, 201)
         self.assertEqual([m.to for m in mail.outbox], [["plan-admin2@example.com"]])
 
-    def test_one_pending_request_at_a_time(self):
-        self.ask()
+    def test_months_run_from_one_to_thirty_six(self):
+        for months in (0, 37, None):
+            with self.subTest(months=months):
+                resp = self.ask(months=months)
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn("months", resp.json())
 
+    def test_one_open_request_at_a_time_pending_or_waiting_to_start(self):
+        request_id = self.ask().json()["id"]
         self.assertEqual(self.ask(plan="large").status_code, 409)
 
-    def test_the_current_plan_cannot_be_requested(self):
+        self.approve(request_id)
+        self.assertEqual(self.ask(plan="large").status_code, 409)
+
+        self.start()
+        # A fourth request in a day would be throttled.
+        cache.clear()
+        self.assertEqual(self.ask(plan="large").status_code, 201)
+
+    def test_the_current_plan_can_only_be_asked_for_again_to_renew_it(self):
         self.assertEqual(self.ask(plan="free").status_code, 409)
+        self.client.put(f"/owners/{self.owner['id']}/plan", {"plan": "medium"}, format="json", **self.auth_headers(self.admin))
+        self.assertEqual(self.ask().status_code, 409)
+
+        # A plan with an end can be asked for again before it runs out.
+        self.client.put(
+            f"/owners/{self.owner['id']}/plan", {"plan": "medium", "months": 2}, format="json", **self.auth_headers(self.admin)
+        )
+        self.assertEqual(self.ask().status_code, 201)
 
     def test_a_plan_kept_for_grants_cannot_be_requested(self):
         Plan.objects.filter(code="custom").update(is_public=False)
@@ -295,22 +327,44 @@ class PlanRequestTests(PlanTestCase):
         self.assertEqual(self.ask(plan="custom").status_code, 400)
 
     @LIMITED
-    def test_approving_grants_the_plan_and_emails_the_owner(self):
-        request_id = self.ask().json()["id"]
+    def test_an_approved_request_waits_for_its_owner_to_start_it(self):
+        request_id = self.ask(months=6).json()["id"]
         mail.outbox.clear()
 
-        resp = self.client.put(
-            f"/plan-requests/{request_id}", {"decision": "approve", "note": "Invoice sent"}, format="json",
-            **self.auth_headers(self.admin),
-        )
+        resp = self.approve(request_id, note="Invoice sent", months=3)
 
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(plans.plan_of(self.owner_row())[0].code, "medium")
-        self.assertEqual(AccountPlan.objects.get(owner_id=self.owner["id"]).note, "Invoice sent")
+        self.assertEqual((resp.json()["months"], resp.json()["awaiting_start"]), (3, True))
+        # Nothing changes until the owner starts it.
+        self.assertEqual(plans.plan_of(self.owner_row())[0].code, "free")
         self.assertEqual([m.to for m in mail.outbox], [["plan-owner@example.com"]])
-        self.assertIn("approved", mail.outbox[0].body)
+        self.assertIn("for 3 months", mail.outbox[0].body)
+        self.assertIn("Start it from your plan page", mail.outbox[0].body)
+        mail.outbox.clear()
+
+        before = timezone.now()
+        resp = self.start()
+
+        self.assertEqual(resp.status_code, 200, resp.content)
+        granted = AccountPlan.objects.get(owner_id=self.owner["id"])
+        self.assertEqual((granted.plan_id, granted.note), ("medium", "Invoice sent"))
+        self.assertEqual(granted.ends_at.date(), (before + relativedelta(months=3)).date())
+        self.assertEqual(resp.json()["ends_at"][:10], granted.ends_at.date().isoformat())
+        self.assertIsNotNone(PlanRequest.objects.get(pk=request_id).started_at)
+        self.assertEqual(mail.outbox[0].subject, "Your Medium plan has started - Mesh Things")
+        self.assertIn(f"It runs until {granted.ends_at.date().isoformat()}", mail.outbox[0].body)
         self.assertEqual(self.new_mesh(channel_id="A").status_code, 201)
         self.assertEqual(self.new_mesh(channel_id="B").status_code, 201)
+        # A started plan cannot be started again, nor is there anything else to start.
+        self.assertEqual(self.start().status_code, 409)
+
+    def test_only_an_approved_request_can_be_started(self):
+        self.assertEqual(self.start().status_code, 409)
+        request_id = self.ask().json()["id"]
+        self.assertEqual(self.start().status_code, 409)
+        self.client.put(f"/plan-requests/{request_id}", {"decision": "reject"}, format="json", **self.auth_headers(self.admin))
+        self.assertEqual(self.start().status_code, 409)
+        self.assertEqual(plans.plan_of(self.owner_row())[0].code, "free")
 
     def test_rejecting_leaves_the_plan_and_cannot_be_decided_twice(self):
         request_id = self.ask().json()["id"]
@@ -479,7 +533,7 @@ class PlanRetentionTests(PlanTestCase):
 
     @LIMITED
     def test_a_plan_change_whose_deletions_cannot_be_scheduled_is_rolled_back(self):
-        with patch("registry.views.reschedule_plan_retention", side_effect=RuntimeError("database gone")):
+        with patch("registry.data_lifecycle.reschedule_plan_retention", side_effect=RuntimeError("database gone")):
             with self.assertRaises(RuntimeError):
                 self.revoke(self.paying)
 
@@ -703,3 +757,55 @@ class LimitHitTests(PlanTestCase):
         self.assertEqual(len(every), 2)
         self.assertEqual(self.client.get("/plan-limit-hits?kind=devices", **self.auth_headers(self.admin)).status_code, 400)
         self.assertEqual(self.client.get("/plan-limit-hits", **self.auth_headers(self.owner)).status_code, 403)
+
+
+class PlanEndTests(PlanTestCase):
+    def grant(self, months=None, plan="medium"):
+        body = {"plan": plan, **({"months": months} if months else {})}
+        return self.client.put(f"/owners/{self.owner['id']}/plan", body, format="json", **self.auth_headers(self.admin))
+
+    def granted(self):
+        return AccountPlan.objects.filter(owner_id=self.owner["id"]).first()
+
+    def test_a_grant_without_months_has_no_end(self):
+        self.grant()
+
+        self.assertIsNone(self.granted().ends_at)
+        self.assertEqual(data_lifecycle.expire_plans(timezone.now() + timedelta(days=3650)), 0)
+
+    def test_the_owner_is_told_once_before_the_end(self):
+        self.grant(months=1)
+        ends_at = self.granted().ends_at
+        mail.outbox.clear()
+
+        self.assertEqual(data_lifecycle.send_plan_end_notices(ends_at - timedelta(days=settings.PLAN_END_NOTICE_DAYS + 1)), 0)
+        self.assertEqual(data_lifecycle.send_plan_end_notices(ends_at - timedelta(days=10)), 1)
+        self.assertEqual(data_lifecycle.send_plan_end_notices(ends_at - timedelta(days=9)), 0)
+
+        [email] = mail.outbox
+        self.assertEqual(email.subject, f"Your Medium plan ends on {ends_at.date().isoformat()} - Mesh Things")
+
+    @LIMITED
+    def test_an_ended_plan_returns_the_account_to_free_as_a_revocation_does(self):
+        mesh = self.new_mesh().json()
+        self.grant(months=1)
+        ends_at = self.granted().ends_at
+        mail.outbox.clear()
+
+        self.assertEqual(data_lifecycle.expire_plans(ends_at - timedelta(seconds=1)), 0)
+        self.assertEqual(data_lifecycle.expire_plans(ends_at), 1)
+
+        self.assertIsNone(self.granted())
+        [email] = mail.outbox
+        self.assertEqual(email.subject, "Your Medium plan has ended - Mesh Things")
+        self.assertIn("back on the Free plan", email.body)
+        # Free keeps less than Medium, so the older readings are scheduled as after a revocation.
+        self.assertTrue(DataDeletion.objects.filter(mesh_id=mesh["id"], status="pending").exists())
+
+    def test_a_plan_granted_again_before_the_end_is_kept(self):
+        self.grant(months=1)
+        ends_at = self.granted().ends_at
+        self.grant()
+
+        self.assertEqual(data_lifecycle.expire_plans(ends_at + timedelta(days=1)), 0)
+        self.assertEqual(self.granted().plan_id, "medium")

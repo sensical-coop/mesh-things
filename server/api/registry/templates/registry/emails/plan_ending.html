@@ -1,0 +1,8 @@
+{% extends "emails/base.html" %}
+{% block content %}
+{% include "emails/_chip.html" with label="Plan" tone="accent" %}{% include "emails/_title.html" with title="Your "|add:plan|add:" plan ends on "|add:ends_on %}
+<p style="margin:12px 0 0 0;font-size:15px;line-height:22px;color:#1b1c1f;">Hi {{ name }}, your {{ plan }} plan on Mesh Things ends on {{ ends_on }}. Your account then returns to the Free plan: nothing you have is removed, but new meshes, devices, sources and sinks beyond the Free limits are refused, and readings older than Free keeps are scheduled for deletion after the grace period, if this plan keeps them longer.</p>
+<p style="margin:12px 0 0 0;font-size:15px;line-height:22px;color:#1b1c1f;">To keep the plan, request it again from your plan page before then.</p>
+{% include "emails/_button.html" with href=plan_link label="See your plan" %}
+{% endblock %}
+{% block footer %}You are receiving this because of your Mesh Things account.{% endblock %}

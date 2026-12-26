@@ -270,6 +270,8 @@ TERMS_ENFORCED = env_bool("REGISTRY__TERMS_ENFORCED", True)
 PLAN_LIMITS_ENABLED = env_bool("REGISTRY__PLAN_LIMITS_ENABLED", False)
 # A device counts against its owner's plan while allowed and heard within this many days.
 ACTIVE_DEVICE_DAYS = env_int("REGISTRY__ACTIVE_DEVICE_DAYS", 30)
+# Owners are emailed this many days before a plan granted for some months ends.
+PLAN_END_NOTICE_DAYS = env_int("REGISTRY__PLAN_END_NOTICE_DAYS", 14)
 
 # Blank keeps data indefinitely. When set, a terms acceptance (platform or source) lapses
 # after this long unless renewed, which pauses ingestion and schedules its readings for deletion.

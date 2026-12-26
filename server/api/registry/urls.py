@@ -27,6 +27,7 @@ urlpatterns = [
     path("plans/<slug:plan_code>", views.PlanDetailView.as_view()),
     path("owners/me/plan", views.OwnerPlanView.as_view()),
     path("owners/me/plan-request", views.OwnerPlanRequestView.as_view()),
+    path("owners/me/plan-request/start", views.OwnerPlanRequestStartView.as_view()),
     path("owners/<uuid:owner_id>/plan", views.OwnerPlanGrantView.as_view()),
     path("plan-requests", views.PlanRequestListView.as_view()),
     path("plan-limit-hits", views.PlanLimitHitListView.as_view()),

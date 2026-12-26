@@ -222,23 +222,36 @@ def send_plan_request_decided_email(plan_request) -> None:
             "name": owner.name,
             "plan": plan_request.plan.name,
             "approved": plan_request.status == OperatorRequestStatus.APPROVED,
+            "months": plan_request.months,
             "note": plan_request.decision_note,
             "plan_link": console_url("plan"),
         },
     )
 
 
+PLAN_CHANGE_SUBJECTS = {
+    "granted": "You are now on the {plan} plan - Mesh Things",
+    "started": "Your {plan} plan has started - Mesh Things",
+    "revoked": "Your account is back on the Free plan - Mesh Things",
+    "ended": "Your {ended_plan} plan has ended - Mesh Things",
+}
+
+
 def send_plan_changed_email(
-    owner, plan, limits: dict, note: str, revoked: bool, deletion=None, enforced: bool = True
+    owner, plan, limits: dict, note: str, cause: str, deletion=None, enforced: bool = True, ends_at=None,
+    ended_plan: str | None = None,
 ) -> None:
-    """Tell an owner a superuser put their account on `plan`, or returned it to Free when `revoked`.
+    """Tell an owner their account is now on `plan`.
 
     Args:
         limits: The account's limits on the plan, None for unlimited.
+        cause: `granted` or `revoked` by a superuser, `started` by the owner from an approved
+            request, or `ended` when the months of `ended_plan` ran out, which returns it to Free.
         deletion: The pending deletion of the readings the plan no longer keeps, if the move
             scheduled one.
         enforced: Whether the instance holds this account to its plan now; when not, the
             email says the limits apply once it does. A superuser is told it is never held to them.
+        ends_at: When the plan ends and the account returns to Free; None while it has no end.
     """
     names = {"meshes": "Meshes", "active_devices": "Active devices", "sources": "Sources", "sinks": "Sinks"}
     details = [{"label": label, "value": "Unlimited" if limits[kind] is None else limits[kind]} for kind, label in names.items()]
@@ -248,21 +261,36 @@ def send_plan_changed_email(
     })
     send_templated_email(
         to_email=owner.email,
-        subject=(
-            "Your account is back on the Free plan - Mesh Things" if revoked
-            else f"You are now on the {plan.name} plan - Mesh Things"
-        ),
+        subject=PLAN_CHANGE_SUBJECTS[cause].format(plan=plan.name, ended_plan=ended_plan),
         template_name="plan_changed",
         context={
             "name": owner.name,
             "plan": plan.name,
-            "revoked": revoked,
+            "cause": cause,
+            "revoked": cause in ("revoked", "ended"),
+            "ended_plan": ended_plan,
+            "ends_on": ends_at.date().isoformat() if ends_at else None,
             "enforced": enforced,
             "exempt": owner.is_superuser,
             "details": details,
             "note": note,
             "retention_days": plan.retention_days,
             "deletion_date": deletion.delete_after.date().isoformat() if deletion else None,
+            "plan_link": console_url("plan"),
+        },
+    )
+
+
+def send_plan_ending_email(owner, plan, ends_at) -> None:
+    """Tell an owner their plan ends soon, and their account returns to Free then."""
+    send_templated_email(
+        to_email=owner.email,
+        subject=f"Your {plan.name} plan ends on {ends_at.date().isoformat()} - Mesh Things",
+        template_name="plan_ending",
+        context={
+            "name": owner.name,
+            "plan": plan.name,
+            "ends_on": ends_at.date().isoformat(),
             "plan_link": console_url("plan"),
         },
     )

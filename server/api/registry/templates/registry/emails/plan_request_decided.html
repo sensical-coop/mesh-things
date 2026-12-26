@@ -1,8 +1,8 @@
 {% extends "emails/base.html" %}
 {% block content %}
-{% if approved %}{% include "emails/_chip.html" with label="Approved" tone="accent" %}{% include "emails/_title.html" with title="You are now on the "|add:plan|add:" plan" %}{% else %}{% include "emails/_chip.html" with label="Rejected" tone="neutral" %}{% include "emails/_title.html" with title="Your plan request was rejected" %}{% endif %}
-<p style="margin:12px 0 0 0;font-size:15px;line-height:22px;color:#1b1c1f;">Hi {{ name }}, your request for the {{ plan }} plan on Mesh Things has been {% if approved %}approved. Your new limits apply from now on.{% else %}rejected.{% endif %}</p>
+{% if approved %}{% include "emails/_chip.html" with label="Approved" tone="accent" %}{% include "emails/_title.html" with title="Your "|add:plan|add:" plan is ready to start" %}{% else %}{% include "emails/_chip.html" with label="Rejected" tone="neutral" %}{% include "emails/_title.html" with title="Your plan request was rejected" %}{% endif %}
+<p style="margin:12px 0 0 0;font-size:15px;line-height:22px;color:#1b1c1f;">Hi {{ name }}, your request for the {{ plan }} plan on Mesh Things has been {% if approved %}approved, for {{ months }} month{{ months|pluralize }}. Start it from your plan page whenever you are ready: the months count from then, and a started plan cannot be paused.{% else %}rejected.{% endif %}</p>
 {% if note %}<p style="margin:20px 0 0 0;font-size:13px;line-height:20px;color:#6d6d6d;">Note from the reviewer</p>{% include "emails/_quote.html" with text=note %}{% endif %}
-{% if approved %}{% include "emails/_button.html" with href=plan_link label="See your plan" %}{% endif %}
+{% if approved %}{% include "emails/_button.html" with href=plan_link label="Start your plan" %}{% endif %}
 {% endblock %}
 {% block footer %}You are receiving this because of your Mesh Things account.{% endblock %}
