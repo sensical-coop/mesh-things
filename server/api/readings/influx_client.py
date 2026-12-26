@@ -393,6 +393,14 @@ from(bucket: "{MESH_STATS_BUCKET}")
             "airtime": self._airtime(mesh_id, start, window),
         }
 
+    def heard_hours(self, mesh_id: str, since: str) -> list[str]:
+        """Start of each hour since `since` in which any gateway of the mesh received a packet, oldest first."""
+        mesh_id = _validate_mesh_id(mesh_id)
+        since = _validate_range_bound(since, "since")
+        return [
+            point["time"] for point in self._active(mesh_id, MESH_GATEWAY_TRAFFIC, "receptions", "gateway_id", since, "1h")
+        ]
+
     def node_traffic(self, mesh_id: str, node_id: int, hourly_start: str, window: str) -> dict:
         """One node's packets by portnum and over time, and the gateways that heard it, from the hourly mesh stats.
 

@@ -81,10 +81,11 @@ Individual alarms are kept for 30 days. Totals per detector for longer periods c
 
 ### Mesh traffic and topology
 
-`mesh_stats.py` summarises a mesh's radio traffic: totals, packets by type, the busiest nodes, each gateway's share and signal, and how many hops packets took. `registry_mesh_topology.py` shows the radio links between nodes, longest first, followed by the newest traceroutes. A public mesh can be read without an API key.
+`mesh_stats.py` summarises a mesh's radio traffic: totals, packets by type, the busiest nodes, each gateway's share and signal, and how many hops packets took. `mesh_uptime.py` prints how many hours of each of the last 90 days the mesh was heard. `registry_mesh_topology.py` shows the radio links between nodes, longest first, followed by the newest traceroutes. A public mesh can be read without an API key.
 
 ```bash
 python3 mesh_stats.py --mesh-id <mesh id> --range 7d
+python3 mesh_uptime.py --mesh-id <mesh id>
 python3 registry_mesh_topology.py --mesh-id <mesh id> --since 7d
 python3 registry_mesh_topology.py --mesh-id <mesh id> --node-id '!334af480'
 ```
