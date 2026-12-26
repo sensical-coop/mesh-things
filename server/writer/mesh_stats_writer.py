@@ -1,9 +1,14 @@
 """Aggregate mesh.traffic.v1 into per-mesh statistics in InfluxDB, and direct links for the registry.
 
-Counters live in memory and are written every minute. Offsets are committed only
-once every bucket holding a record has closed, so a restart replays and rebuilds
-the open buckets rather than overwriting them with partial counts. Each hour's
-direct links are published to mesh.links.v1 once that hour closes.
+Counters live in memory and are written every minute. After each write, everything
+in memory is saved to Redis with the offsets it was read up to, and a restart takes
+it back and reads on from there, so each packet is counted once even when its
+receptions fall on both sides of an hour. Each hour's direct links are published to
+mesh.links.v1 once that hour closes.
+
+The offsets committed to Kafka stay behind every bucket still open. They are only
+used when the saved state is gone, was read from another topic, or is behind them: the
+writer then replays and rebuilds the open buckets, as close to exact as a replay allows.
 """
 import argparse
 import asyncio
@@ -12,12 +17,13 @@ import os
 import sys
 import time
 
+import redis
 import structlog
 from aiohttp import web
 from influxdb_client import Point
 from influxdb_client.client.influxdb_client_async import InfluxDBClientAsync
-from kafka import KafkaConsumer, KafkaProducer
-from kafka.structs import OffsetAndMetadata
+from kafka import ConsumerRebalanceListener, KafkaConsumer, KafkaProducer
+from kafka.structs import OffsetAndMetadata, TopicPartition
 
 from common.mesh_stats import MESH_STATS_BUCKET, MeshStatsAggregator
 from tools.healthcheck import HealthState, KafkaConsumerHealth
@@ -25,10 +31,49 @@ from tools.healthcheck import HealthState, KafkaConsumerHealth
 log = structlog.get_logger()
 
 FLUSH_SECONDS = int(os.environ.get("MESH_STATS_WRITER__FLUSH_SECONDS") or 60)
+STATE_KEY = "mesh_stats:state"
+
+
+class _ResumeWhereRead(ConsumerRebalanceListener):
+    """Seeks each assigned partition to where the in-memory state was read up to, past the committed offset."""
+
+    def __init__(self, writer: "MeshStatsWriter"):
+        self.writer = writer
+
+    def on_partitions_revoked(self, revoked):
+        pass
+
+    def on_partitions_assigned(self, assigned):
+        read_to = self.writer.aggregator.read_to()
+        for tp in assigned:
+            if tp.partition in read_to:
+                self.writer.kafka_consumer.seek(tp, read_to[tp.partition])
+
+
+def usable_snapshot(saved: str | None, topic: str, committed) -> dict | None:
+    """The saved state, unless it was read from another topic or Kafka has committed past it.
+
+    `committed` returns the committed offset of a partition of `topic`, or None. A commit past
+    the saved offsets means another writer, such as an older version after a rollback, went on
+    without saving, so the state would bring back counters for hours it has since written.
+    """
+    if not saved:
+        return None
+    state = json.loads(saved)
+    if state.get("topic") != topic:
+        log.info("Mesh stats state saved for another topic, not used", saved_topic=state.get("topic"), topic=topic)
+        return None
+    for partition, offset in state["read_to"]:
+        done = committed(partition)
+        if done is not None and done > offset:
+            log.warning("Mesh stats state older than the committed offsets, not used", partition=partition,
+                        saved=offset, committed=done)
+            return None
+    return state
 
 
 class MeshStatsWriter:
-    def __init__(self, kafka_bootstrap_server: str, influx_url: str):
+    def __init__(self, kafka_bootstrap_server: str, influx_url: str, store=None):
         self.topic = os.environ.get("PROTO_DECODE__TRAFFIC_KAFKA_TOPIC") or "mesh.traffic.v1"
         self.kafka_consumer = KafkaConsumer(
             bootstrap_servers=kafka_bootstrap_server,
@@ -36,7 +81,17 @@ class MeshStatsWriter:
             enable_auto_commit=False,
             auto_offset_reset="earliest",
         )
-        self.kafka_consumer.subscribe(topics=[self.topic])
+        self.store = store
+        self.aggregator = MeshStatsAggregator()
+        state = usable_snapshot(
+            store.get(STATE_KEY) if store is not None else None,
+            self.topic,
+            lambda partition: self.kafka_consumer.committed(TopicPartition(self.topic, partition)),
+        )
+        if state:
+            self.aggregator.restore(state)
+            log.info("Mesh stats state restored", read_to=self.aggregator.read_to())
+        self.kafka_consumer.subscribe(topics=[self.topic], listener=_ResumeWhereRead(self))
         self.links_topic = os.environ.get("MESH_STATS_WRITER__LINKS_KAFKA_TOPIC") or "mesh.links.v1"
         self.producer = KafkaProducer(
             bootstrap_servers=kafka_bootstrap_server,
@@ -44,7 +99,6 @@ class MeshStatsWriter:
         )
         self._pending_links: list[dict] = []
         self.influx_url = influx_url
-        self.aggregator = MeshStatsAggregator()
         self.health_state = HealthState()
         self.consumer_health = KafkaConsumerHealth(consumer=self.kafka_consumer, topic=self.topic)
         self._last_flush = time.monotonic()
@@ -66,7 +120,7 @@ class MeshStatsWriter:
                     self.aggregator.add(
                         event,
                         event.get("received_at") or record.timestamp,
-                        partition=topic_partition,
+                        partition=topic_partition.partition,
                         offset=record.offset,
                     )
                     self._last_record = time.time()
@@ -101,10 +155,19 @@ class MeshStatsWriter:
             # Offsets stay uncommitted until the links are out; the next flush retries.
             log.exception("Publishing direct links failed", exc_info=e, pending=len(self._pending_links))
             return
+        if self.store is not None:
+            try:
+                self.store.set(STATE_KEY, json.dumps({"topic": self.topic, **self.aggregator.snapshot()}))
+            except redis.RedisError as e:
+                # Nothing is committed either; the next flush saves the state again.
+                log.warning("Mesh stats state not saved", error=str(e))
+                return
         offsets = self.aggregator.committable()
         if offsets:
-            self.kafka_consumer.commit({tp: OffsetAndMetadata(offset, "", -1) for tp, offset in offsets.items()})
-        log.info("Mesh stats flushed", rows=len(rows), committed={tp.partition: o for tp, o in offsets.items()})
+            self.kafka_consumer.commit(
+                {TopicPartition(self.topic, p): OffsetAndMetadata(offset, "", -1) for p, offset in offsets.items()}
+            )
+        log.info("Mesh stats flushed", rows=len(rows), committed=offsets)
 
     async def health_handler(self, request):
         self.health_state.kafka_connected = self.consumer_health.is_healthy()
@@ -152,7 +215,14 @@ def main():
         kafka_bootstrap_server = os.environ["KAFKA_BOOTSTRAP"]
         influx_url = os.environ["INFLUX__URL"]
 
-    writer = MeshStatsWriter(kafka_bootstrap_server=kafka_bootstrap_server, influx_url=influx_url)
+    store = redis.Redis.from_url(
+        os.environ.get("PIPELINE__REDIS_URL") or "redis://redis:6379/3",
+        decode_responses=True,
+        # A frozen Redis fails the call rather than hanging the writer.
+        socket_timeout=10,
+        socket_connect_timeout=10,
+    )
+    writer = MeshStatsWriter(kafka_bootstrap_server=kafka_bootstrap_server, influx_url=influx_url, store=store)
     log.info("Starting mesh stats writer...")
     try:
         asyncio.run(create_tasks(writer))
