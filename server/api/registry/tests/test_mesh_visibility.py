@@ -116,6 +116,12 @@ class WriteTests(MeshVisibilityTestCase):
             with self.subTest(f"{method} {path}"):
                 resp = getattr(self.client, method)(path, body, format="json", **self.auth_headers(self.outsider))
                 self.assertEqual(resp.status_code, 403)
+        # A private mesh refuses an outsider's writes the same way.
+        self.set_public(False)
+        for method, path, body in cases[:2]:
+            with self.subTest(f"private {method} {path}"):
+                resp = getattr(self.client, method)(path, body, format="json", **self.auth_headers(self.outsider))
+                self.assertEqual(resp.status_code, 403)
 
     def test_a_new_mesh_is_private_and_publishing_emails_nobody_nor_touches_the_key(self):
         self.assertFalse(self.get(f"/meshes/{self.mesh['id']}", "owner").json()["is_public"])

@@ -128,6 +128,7 @@ class SourceBridgeTests(SourceTestCase):
         self.assertEqual(resp.status_code, 502)
         self.assertEqual(Source.objects.get().topic, "msh/old/#")
         # The old bridge is applied again.
+        self.assertEqual(self.fake_emqx.apply_source.call_count, 2)
         self.assertEqual(self.fake_emqx.apply_source.call_args.args[0].topic, "msh/old/#")
 
         self.fake_emqx.delete_source.side_effect = RuntimeError("emqx down")

@@ -321,6 +321,8 @@ class DeviceSightingTests(DeviceTestCase):
                 # Set on creation, it is pinned from the start.
                 resp = self.post({"node_id": 30 + n, "mesh_id": self.mesh["id"], "is_gateway": False, **manual})
                 self.assertTrue(resp.json()[flag])
+                _sighting(self.mesh, 30 + n, **telemetry)
+                self.assertEqual({k: getattr(self.device(resp.json()), k) for k in telemetry}, pinned)
 
 
 class OwnerDevicesTests(DeviceTestCase):

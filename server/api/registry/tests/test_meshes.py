@@ -44,7 +44,9 @@ class MeshTests(RegistryTestCase):
         for label, body, published, check in cases:
             with self.subTest(label):
                 self.fake_publisher.publish_gateway_upsert.reset_mock()
-                self.assertEqual(self.put(mesh, body).status_code, 200)
+                resp = self.put(mesh, body)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual({k: resp.json()[k] for k in body}, body)
                 calls = self.fake_publisher.publish_gateway_upsert.call_args_list
                 self.assertEqual(len(calls), published)
                 self.assertTrue(all(check(c.args[1]) for c in calls))

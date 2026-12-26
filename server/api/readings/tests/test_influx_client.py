@@ -93,6 +93,7 @@ class TimeseriesFluxTests(SimpleTestCase):
         self.assertIn("last()", flux[group:])
         # Bookkeeping fields are dropped after last(), so InfluxDB can still push last() down to storage.
         self.assertLess(flux.index("last()"), flux.index("not contains"))
+        self.assertIn('not contains(value: r._field, set: ["packet_id", "timestamp_quality", "rx_time", "received_at"])', flux)
 
         self.client.latest(MESH_ID, 123, "alarms")
         self.assertIn(f'from(bucket: "{ALARMS_BUCKET}")', self.client._query_api.query.call_args.args[0])

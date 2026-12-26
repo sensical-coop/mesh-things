@@ -154,6 +154,9 @@ class DeviceScopingTests(ReadingsTestCase):
         for label, url, headers, status in cases:
             with self.subTest(label):
                 self.assertEqual(self.client.get(url, **headers).status_code, status)
+        # An anonymous uuid lookup resolves to the public device's own address.
+        body = self.client.get(by_uuid(shared.id)).json()
+        self.assertEqual((body["mesh_id"], body["node_id"]), (str(public.id), 888))
 
     def test_uuid_and_node_addresses_agree(self):
         by_uuid = self.client.get(self.uuid_url("latest"), **self.auth_headers()).json()
@@ -166,6 +169,7 @@ class ReadingsViewTests(ReadingsTestCase):
     def test_readings_shape_and_bad_input(self):
         resp = self.client.get(self.node_url(), {"payload_kind": "telemetry:device_metrics"}, **self.auth_headers())
 
+        self.assertEqual(resp.status_code, 200)
         body = resp.json()
         self.assertEqual((body["mesh_id"], body["node_id"]), (self.mesh_id, self.NODE_ID))
         self.assertEqual(body["series"][0]["channel"], "device_metrics.battery_level")
@@ -174,7 +178,10 @@ class ReadingsViewTests(ReadingsTestCase):
         self.assertEqual(self.client.get(self.node_url(), {"measurement": "whatever"}, **self.auth_headers()).status_code, 400)
 
     def test_quality_shape_over_the_last_hour_by_default(self):
-        body = self.client.get(self.node_url("quality"), **self.auth_headers()).json()
+        resp = self.client.get(self.node_url("quality"), **self.auth_headers())
+
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
 
         self.assertEqual((body["points_ingested"], body["alarms_by_detector"]), (190.0, {"range": 2}))
         self.assertEqual(body["channels"][0]["channel"], "device_metrics.battery_level")
@@ -211,7 +218,10 @@ class LatestAllTests(ReadingsTestCase):
         MeasurementType.objects.all().delete()
 
         reading = self.latest()
-        self.assertEqual((reading["value"], reading["unit"], reading["payload_kind"]), (87.0, None, "telemetry:device_metrics"))
+        self.assertEqual(
+            (reading["value"], reading["unit"], reading["payload_kind"], reading["field_name"]),
+            (87.0, None, "telemetry:device_metrics", "battery_level"),
+        )
 
     def test_asking_for_one_kind_or_channel_uses_the_series_shape(self):
         resp = self.client.get(self.node_url("latest"), {"payload_kind": "telemetry:device_metrics"}, **self.auth_headers())

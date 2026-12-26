@@ -135,6 +135,14 @@ class RouteAccessTests(RegistryTestCase):
                 else:
                     self.assertEqual(status, 401)
 
+    def test_every_route_a_plain_owner_is_refused_is_in_the_staff_table(self):
+        # Otherwise a new staff-only route would pass the anonymous check and never reach the role check.
+        for method, route, path in api_routes():
+            if (method, route) in PUBLIC or (method, route) in STAFF:
+                continue
+            with self.subTest(f"{method} {route}"):
+                self.assertNotEqual(self.call(method, path, self.caller()), 403)
+
     def test_staff_routes_refuse_a_plain_owner_and_let_their_role_through(self):
         for (method, route), role in STAFF.items():
             path = next(p for m, r, p in api_routes() if (m, r) == (method, route))
