@@ -33,13 +33,10 @@ class StatusAlertTestCase(RegistryTestCase):
 
 
 class OptInTests(StatusAlertTestCase):
-    def test_alerts_are_off_by_default(self):
+    def test_alerts_are_off_by_default_and_an_operator_who_did_not_opt_in_is_not_emailed(self):
         other = self.create_owner(name="Other", email="alerts-other@example.com")
-
         self.assertFalse(self.client.get("/owners/me", **self.auth_headers(other)).json()["status_alerts_enabled"])
-        self.assertTrue(Owner.objects.get(pk=self.operator["id"]).status_alerts_enabled)
-
-    def test_an_operator_who_did_not_opt_in_is_not_emailed(self):
+        mail.outbox.clear()
         self.opt_in(False)
         source = self.create_source(self.operator)
         self.create_sink(self.operator, mesh_ids=[self.create_mesh(self.operator)["id"]])
@@ -101,12 +98,10 @@ class SourceAlertTests(StatusAlertTestCase):
 
         self.assertEqual(status_alerts.check_sources(NOW + timedelta(hours=3)), 1)
 
-    @override_settings(SOURCE_ALERT_HOURS=0)
-    def test_zero_turns_it_off(self):
-        self.assertEqual(status_alerts.check_sources(NOW), 0)
+    def test_the_check_is_off_at_zero_and_skipped_when_the_broker_is_unreachable(self):
+        with override_settings(SOURCE_ALERT_HOURS=0):
+            self.assertEqual(status_alerts.check_sources(NOW), 0)
         self.fake_emqx.source_statuses.assert_not_called()
-
-    def test_an_unreachable_broker_skips_the_check(self):
         self.fake_emqx.source_statuses.side_effect = RuntimeError("emqx down")
 
         self.assertEqual(status_alerts.check_sources(NOW), 0)
@@ -149,11 +144,10 @@ class SinkAlertTests(StatusAlertTestCase):
 
         self.assertEqual(status_alerts.check_sinks(NOW + timedelta(hours=24)), 0)
 
-    @override_settings(SINK_ALERT_HOURS=0)
-    def test_zero_turns_it_off(self):
+        Sink.objects.update(paused_at=None)
         self.fake_emqx.sink_connections.reset_mock()
-
-        self.assertEqual(status_alerts.check_sinks(NOW), 0)
+        with override_settings(SINK_ALERT_HOURS=0):
+            self.assertEqual(status_alerts.check_sinks(NOW), 0)
         self.fake_emqx.sink_connections.assert_not_called()
 
 
@@ -195,7 +189,9 @@ class SourceRateAlertTests(StatusAlertTestCase):
         self.assertEqual(self._pass(NOW + timedelta(hours=3), 3600 * 51), 1)
         self.assertEqual(len(mail.outbox), 2)
 
-    def test_the_operator_is_emailed_only_when_opted_in(self):
+    def test_the_operator_is_emailed_only_once_opted_in(self):
+        me = self.client.get("/owners/me", **self.auth_headers(self.operator)).json()
+        self.assertFalse(me["source_rate_alerts_enabled"])
         resp = self.client.put(
             "/owners/me", {"source_rate_alerts_enabled": True}, format="json", **self.auth_headers(self.operator)
         )
@@ -206,22 +202,16 @@ class SourceRateAlertTests(StatusAlertTestCase):
 
         self.assertCountEqual([m.to[0] for m in mail.outbox], ["rate-admin@example.com", "alerts-op@example.com"])
 
-    def test_the_operator_opt_in_is_off_by_default(self):
-        me = self.client.get("/owners/me", **self.auth_headers(self.operator)).json()
-
-        self.assertFalse(me["source_rate_alerts_enabled"])
-
     def test_an_emqx_restart_skips_that_pass(self):
         self._pass(NOW, 3600 * 100)
 
         self.assertEqual(self._pass(NOW + timedelta(hours=1), 3600 * 30), 0)
         self.assertEqual(self._pass(NOW + timedelta(hours=2), 3600 * 60), 1)
 
-    @override_settings(SOURCE_RATE_ALERT_MSGS_PER_S=0)
     def test_zero_turns_it_off(self):
-        self._pass(NOW, 0)
-
-        self.assertEqual(self._pass(NOW + timedelta(hours=1), 3600 * 500), 0)
+        with override_settings(SOURCE_RATE_ALERT_MSGS_PER_S=0):
+            self._pass(NOW, 0)
+            self.assertEqual(self._pass(NOW + timedelta(hours=1), 3600 * 500), 0)
         self.fake_emqx.source_message_count.assert_not_called()
 
 
@@ -289,9 +279,9 @@ class SourceSilentAlertTests(StatusAlertTestCase):
         self.assertEqual(self._pass(12, 100), 0)
         self.fake_emqx.source_message_count.assert_not_called()
 
-    @override_settings(SOURCE_SILENT_ALERT_HOURS=0)
-    def test_zero_turns_it_off(self):
-        self._pass(0, 100)
-
-        self.assertEqual(self._pass(48, 100), 0)
+        Source.objects.update(paused_at=None)
+        self.fake_emqx.source_message_count.reset_mock()
+        with override_settings(SOURCE_SILENT_ALERT_HOURS=0):
+            self._pass(0, 100)
+            self.assertEqual(self._pass(48, 100), 0)
         self.fake_emqx.source_message_count.assert_not_called()
