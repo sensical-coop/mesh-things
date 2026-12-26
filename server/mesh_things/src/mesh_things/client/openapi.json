@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.9.10"
+    "version": "0.9.11"
   },
   "paths": {
     "/algorithms": {
