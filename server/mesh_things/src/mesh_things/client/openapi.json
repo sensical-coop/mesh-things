@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.9.9"
+    "version": "0.9.10"
   },
   "paths": {
     "/algorithms": {
@@ -2552,7 +2552,17 @@
     "/owners/me/devices": {
       "get": {
         "operationId": "owners_me_devices_retrieve",
-        "description": "List the devices the authenticated owner may access.",
+        "description": "List the devices the authenticated owner may access, across all their meshes.\n\nArgs:\n    owned: Restrict to devices on meshes the caller owns. Defaults to false,\n        which adds those on public meshes, or every device for a superuser.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "owned",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Restrict to devices on meshes the caller owns, excluding public ones."
+          }
+        ],
         "tags": [
           "owners"
         ],
@@ -4656,6 +4666,47 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MeshStatsResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/readings/meshes/{mesh_id}/uptime": {
+      "get": {
+        "operationId": "readings_meshes_uptime_retrieve",
+        "description": "Return how many hours of each of the last 90 days a mesh was heard.\n\nAn hour counts as heard when at least one of the mesh's gateways received a\npacket in it. Days are UTC. The figures start at the first hour heard within\nthe 90 days, and earlier days are left out: there is no telling a mesh that\nwas silent then from one that did not exist or whose history is no longer\nkept. The current hour counts only once it has been heard. A mesh not heard\nat all has no days.\n\nResults are computed at most once a minute per mesh. A public mesh is\nreadable without credentials.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mesh_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "readings"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {}
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeshUptimeResponse"
                 }
               }
             },
@@ -8420,6 +8471,53 @@
             "description": "Locale the terms were shown in.\n\n* `en` - en\n* `es` - es"
           }
         }
+      },
+      "MeshUptimeDay": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "description": "UTC day."
+          },
+          "hours_heard": {
+            "type": "integer",
+            "description": "Hours in which a gateway received at least one packet."
+          },
+          "hours": {
+            "type": "integer",
+            "description": "Hours that count: 24, or fewer on the first day and today."
+          }
+        },
+        "required": [
+          "date",
+          "hours",
+          "hours_heard"
+        ]
+      },
+      "MeshUptimeResponse": {
+        "type": "object",
+        "properties": {
+          "mesh_id": {
+            "type": "string"
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "days": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MeshUptimeDay"
+            },
+            "description": "Oldest first."
+          }
+        },
+        "required": [
+          "days",
+          "generated_at",
+          "mesh_id"
+        ]
       },
       "MetricsResponse": {
         "type": "object",

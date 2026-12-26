@@ -552,8 +552,13 @@ class Owners:
         editable by superusers only.
         """
 
-    def me_devices_get(self) -> Any:
-        """List the devices the authenticated owner may access."""
+    def me_devices_get(self, *, owned: bool | None = None) -> Any:
+        """List the devices the authenticated owner may access, across all their meshes.
+
+        Args:
+            owned: Restrict to devices on meshes the caller owns. Defaults to false,
+                which adds those on public meshes, or every device for a superuser.
+        """
 
     def me_gateway_broker_get(self) -> Any:
         """Return the MQTT broker and login a gateway uses to send its mesh's traffic here.
@@ -1038,6 +1043,20 @@ class Readings:
         Args:
             range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.
                 Defaults to `24h`.
+        """
+
+    def meshes_uptime_get(self, mesh_id: str) -> Any:
+        """Return how many hours of each of the last 90 days a mesh was heard.
+
+        An hour counts as heard when at least one of the mesh's gateways received a
+        packet in it. Days are UTC. The figures start at the first hour heard within
+        the 90 days, and earlier days are left out: there is no telling a mesh that
+        was silent then from one that did not exist or whose history is no longer
+        kept. The current hour counts only once it has been heard. A mesh not heard
+        at all has no days.
+
+        Results are computed at most once a minute per mesh. A public mesh is
+        readable without credentials.
         """
 
 class Sinks:
@@ -1829,8 +1848,13 @@ class AsyncOwners:
         editable by superusers only.
         """
 
-    async def me_devices_get(self) -> Any:
-        """List the devices the authenticated owner may access."""
+    async def me_devices_get(self, *, owned: bool | None = None) -> Any:
+        """List the devices the authenticated owner may access, across all their meshes.
+
+        Args:
+            owned: Restrict to devices on meshes the caller owns. Defaults to false,
+                which adds those on public meshes, or every device for a superuser.
+        """
 
     async def me_gateway_broker_get(self) -> Any:
         """Return the MQTT broker and login a gateway uses to send its mesh's traffic here.
@@ -2315,6 +2339,20 @@ class AsyncReadings:
         Args:
             range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.
                 Defaults to `24h`.
+        """
+
+    async def meshes_uptime_get(self, mesh_id: str) -> Any:
+        """Return how many hours of each of the last 90 days a mesh was heard.
+
+        An hour counts as heard when at least one of the mesh's gateways received a
+        packet in it. Days are UTC. The figures start at the first hour heard within
+        the 90 days, and earlier days are left out: there is no telling a mesh that
+        was silent then from one that did not exist or whose history is no longer
+        kept. The current hour counts only once it has been heard. A mesh not heard
+        at all has no days.
+
+        Results are computed at most once a minute per mesh. A public mesh is
+        readable without credentials.
         """
 
 class AsyncSinks:

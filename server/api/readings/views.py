@@ -27,6 +27,7 @@ from .serializers import (
     DeviceQualityResponseSerializer,
     LatestReadingsResponseSerializer,
     MeshStatsResponseSerializer,
+    MeshUptimeResponseSerializer,
     NodeTrafficResponseSerializer,
     ReadingsResponseSerializer,
 )
@@ -502,6 +503,53 @@ class MeshStatsView(ReadingsAPIView):
         body = cache.get(key)
         if body is None:
             body = MeshStatsResponseSerializer(_mesh_stats(str(mesh_id), range_, datetime.now(timezone.utc))).data
+            cache.set(key, body, MESH_STATS_CACHE_SECONDS)
+        return Response(body)
+
+
+UPTIME_DAYS = 90
+HOUR = timedelta(hours=1)
+# An hour is written a few minutes after it ends, so a missing one means nothing before then.
+UPTIME_WRITE_DELAY = timedelta(minutes=5)
+
+
+def _mesh_uptime(mesh_id: str, now: datetime) -> dict:
+    since = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=UPTIME_DAYS - 1)
+    heard = {datetime.fromisoformat(t) for t in get_client().heard_hours(mesh_id, since.strftime("%Y-%m-%dT%H:%M:%SZ"))}
+    days: dict = {}
+    hour = min(heard, default=now)
+    while hour < now:
+        if hour in heard or hour + HOUR + UPTIME_WRITE_DELAY <= now:
+            day = days.setdefault(hour.date(), {"date": hour.date(), "hours_heard": 0, "hours": 0})
+            day["hours"] += 1
+            day["hours_heard"] += hour in heard
+        hour += HOUR
+    return {"mesh_id": mesh_id, "generated_at": now, "days": list(days.values())}
+
+
+class MeshUptimeView(ReadingsAPIView):
+    """Return how many hours of each of the last 90 days a mesh was heard.
+
+    An hour counts as heard when at least one of the mesh's gateways received a
+    packet in it. Days are UTC. The figures start at the first hour heard within
+    the 90 days, and earlier days are left out: there is no telling a mesh that
+    was silent then from one that did not exist or whose history is no longer
+    kept. The current hour counts only once it has been heard. A mesh not heard
+    at all has no days.
+
+    Results are computed at most once a minute per mesh. A public mesh is
+    readable without credentials.
+    """
+
+    permission_classes = [AllowAny]
+
+    @extend_schema(responses=MeshUptimeResponseSerializer)
+    def get(self, request, mesh_id):
+        _require_visible_mesh(request, mesh_id)
+        key = f"mesh-uptime:{mesh_things.__version__}:{mesh_id}"
+        body = cache.get(key)
+        if body is None:
+            body = MeshUptimeResponseSerializer(_mesh_uptime(str(mesh_id), datetime.now(timezone.utc))).data
             cache.set(key, body, MESH_STATS_CACHE_SECONDS)
         return Response(body)
 

@@ -4,7 +4,7 @@ from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 
 from registry.management.commands.consume_device_sightings import Command as SightingsCommand
-from registry.models import Device, DeviceTelemetryVariant, TelemetryVariant
+from registry.models import Device, DeviceTelemetryVariant, Mesh, TelemetryVariant
 from registry.serializers import DeviceReadSerializer
 
 from .helpers import RegistryTestCase
@@ -349,6 +349,22 @@ class OwnerDevicesTests(DeviceTestCase):
             {(d["mesh_id"], d["node_id"]) for d in everyone},
             {(self.mesh["id"], n) for n in (111, 222, 333)} | {(other_mesh["id"], 222)},
         )
+
+    def test_owned_leaves_out_public_meshes_and_a_superusers_view_of_others(self):
+        self.create_gateway(self.owner, self.mesh, device_id=111)
+        other = self.create_owner(name="Other", email="devids-owned@example.com")
+        public = self.create_mesh(other, channel_id="OtherChan")
+        self.create_gateway(other, public, device_id=999)
+        Mesh.objects.filter(pk=public["id"]).update(is_public=True)
+
+        def seen(**params):
+            resp = self.client.get("/owners/me/devices", params, **self.auth_headers(self.owner))
+            return {d["node_id"] for d in resp.json()["devices"]}
+
+        self.assertEqual(seen(), {111, 999})
+        self.assertEqual(seen(owned="true"), {111})
+        self.promote_to_superuser(self.owner)
+        self.assertEqual(seen(owned="true"), {111})
 
 
 class DeviceTelemetryVariantIdsTests(DeviceTestCase):

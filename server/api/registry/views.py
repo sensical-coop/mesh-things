@@ -165,6 +165,10 @@ def _flag(name, description):
     return _query(name, description, OpenApiTypes.BOOL)
 
 
+def _owned(request) -> bool:
+    return request.query_params.get("owned", "").lower() in ("true", "1")
+
+
 MESH_FILTER_PARAMS = [
     _flag("owned", "Restrict to meshes the caller owns, excluding public ones."),
     _query(
@@ -955,23 +959,33 @@ class OwnerChangePasswordView(APIView):
         return Response({"detail": "Password changed"})
 
 
-def _devices_for_owner(owner: Owner) -> list[dict]:
-    """Return the devices the given owner may access, or all of them for a superuser."""
+def _devices_for_owner(owner: Owner, owned: bool) -> list[dict]:
+    """Return the devices the given owner may access, or only those on their own meshes."""
+    devices = owner.visible_devices
+    if owned:
+        devices = devices.filter(mesh__owner_id=owner.id)
     return DeviceReadSerializer(
-        owner.visible_devices.select_related("mesh").prefetch_related("telemetry_variants").order_by("mesh_id", "device_id"),
+        devices.select_related("mesh").prefetch_related("telemetry_variants").order_by("mesh_id", "device_id"),
         many=True,
         context={"viewer_id": owner.id, "viewer_is_superuser": owner.is_superuser},
     ).data
 
 
 class OwnerDevicesView(APIView):
-    """List the devices the authenticated owner may access."""
-
     permission_classes = [IsVerifiedOwner]
 
-    @extend_schema(responses=OwnerDevicesSerializer)
+    @extend_schema(
+        parameters=[_flag("owned", "Restrict to devices on meshes the caller owns, excluding public ones.")],
+        responses=OwnerDevicesSerializer,
+    )
     def get(self, request):
-        return Response({"devices": _devices_for_owner(request.user)})
+        """List the devices the authenticated owner may access, across all their meshes.
+
+        Args:
+            owned: Restrict to devices on meshes the caller owns. Defaults to false,
+                which adds those on public meshes, or every device for a superuser.
+        """
+        return Response({"devices": _devices_for_owner(request.user, _owned(request))})
 
 
 def _get_mesh_or_404(mesh_id) -> Mesh:
@@ -1024,7 +1038,7 @@ class MeshListCreateView(APIView):
                 only meshes the caller owns, or any mesh for a superuser.
         """
         qs = visible_meshes_for(request.user)
-        if request.query_params.get("owned", "").lower() in ("true", "1"):
+        if _owned(request):
             qs = qs.filter(owner_id=request.user.id)
         source_id = request.query_params.get("source_id")
         if source_id:
@@ -2109,7 +2123,7 @@ class PostprocessingBlueprintListCreateView(APIView):
             owned: Restrict to the caller's own blueprints, excluding public ones.
         """
         qs = postprocessing.visible_blueprints(request.user).distinct()
-        if request.query_params.get("owned", "").lower() in ("true", "1"):
+        if _owned(request):
             qs = qs.filter(owner_id=request.user.id)
         return Response(
             PostprocessingBlueprintSerializer(qs.order_by("name").prefetch_related("versions"), many=True).data
