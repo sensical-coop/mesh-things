@@ -398,23 +398,23 @@ class DeviceTelemetryVariantIdsTests(DeviceTestCase):
             DeviceTelemetryVariant.objects.create(device_id=node["uuid"], telemetry_variant=self.env)
         self.assertEqual(queries(), before)
 
-    def test_filter_operators_on_both_list_endpoints(self):
+    def test_variant_filters_on_both_list_endpoints(self):
         env, air, unknown = str(self.env.id), str(self.air.id), str(uuid.uuid4())
         cases = [
-            (env, {1, 2}),
-            (f"has_any_of:{air}|{unknown}", {1}),
-            (f"has_all_of:{env}|{air}", {1}),
-            (f"has_all_of:{env}|{unknown}", set()),
-            (f"has_none_of:{env}", {3}),
-            (f"has_none_of:{air}|{unknown}", {2, 3}),
+            ({"telemetry_variant": env}, {1, 2}),
+            ({"telemetry_variant": f"{air},{unknown}"}, {1}),
+            ({"telemetry_variant__all": f"{env},{air}"}, {1}),
+            ({"telemetry_variant__all": f"{env},{unknown}"}, set()),
+            ({"telemetry_variant__none": env}, {3}),
+            ({"telemetry_variant__none": f"{air},{unknown}"}, {2, 3}),
         ]
         for path in ("/devices", f"/meshes/{self.mesh['id']}/devices"):
-            for value, expected in cases:
-                with self.subTest(path=path, value=value):
-                    resp = self.client.get(path, {"telemetry_variant": value}, **self.auth_headers(self.owner))
+            for params, expected in cases:
+                with self.subTest(path=path, params=params):
+                    resp = self.client.get(path, params, **self.auth_headers(self.owner))
                     self.assertEqual({d["node_id"] for d in resp.json()}, expected)
-        for value in (f"has_some_of:{env}", "has_any_of:not-a-uuid", "has_any_of:"):
-            with self.subTest(malformed=value):
-                resp = self.client.get("/devices", {"telemetry_variant": value}, **self.auth_headers(self.owner))
+        for name in ("telemetry_variant", "telemetry_variant__all", "telemetry_variant__none"):
+            with self.subTest(malformed=name):
+                resp = self.client.get("/devices", {name: "not-a-uuid"}, **self.auth_headers(self.owner))
                 self.assertEqual(resp.status_code, 400)
-                self.assertIn("telemetry_variant", resp.json())
+                self.assertIn(name, resp.json())
