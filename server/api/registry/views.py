@@ -31,6 +31,7 @@ from .emailing import (
     send_verification_email,
 )
 from .data_lifecycle import (
+    bring_forward,
     cancel_mesh_deletions,
     email_plan_change,
     grant_plan,
@@ -830,8 +831,9 @@ class OwnerPlanRequestStartView(APIView):
         `409` when no approved request is waiting to start.
         """
         with transaction.atomic():
+            # Only the request row: grant_plan then locks the owner before the plan, as every plan change does.
             plan_request = (
-                request.user.plan_requests.select_for_update().select_related("plan")
+                request.user.plan_requests.select_for_update(of=("self",)).select_related("plan")
                 .filter(status=OperatorRequestStatus.APPROVED, started_at__isnull=True).first()
             )
             if plan_request is None:
@@ -3656,6 +3658,9 @@ class DataDeletionRunView(APIView):
         deletion can be run. Its `delete_after` becomes now, and the instance's
         lifecycle worker deletes the readings from the time-series store and the
         archive within about a minute; follow its `status` in the deletion list.
+        A deletion of readings older than the owner's plan keeps deletes only
+        those the plan already drops today; the daily trim takes the rest as they
+        age.
         If that fails, the deletion stays pending, with the error in
         `last_error`, and is tried again a minute later.
 
@@ -3674,8 +3679,7 @@ class DataDeletionRunView(APIView):
                 raise NotFound("No such data deletion")
             if deletion.status != DataDeletionStatus.PENDING:
                 raise Conflict(f"Only a pending deletion can be run; this one is {deletion.status}.")
-            deletion.delete_after = timezone.now()
-            deletion.save(update_fields=["delete_after"])
+            bring_forward(deletion, timezone.now())
         log.info("Data deletion brought forward", deletion_id=str(deletion.id), by=str(request.user.id))
         return Response(DataDeletionSerializer(deletion).data, status=status.HTTP_202_ACCEPTED)
 

@@ -281,8 +281,13 @@ def send_plan_changed_email(
     )
 
 
-def send_plan_ending_email(owner, plan, ends_at) -> None:
-    """Tell an owner their plan ends soon, and their account returns to Free then."""
+def send_plan_ending_email(owner, plan, ends_at, enforced: bool) -> None:
+    """Tell an owner their plan ends soon, and their account returns to Free then.
+
+    Args:
+        enforced: Whether the instance holds this account to its plan, so Free's limits and
+            retention will apply; otherwise the email only says when the plan ends.
+    """
     send_templated_email(
         to_email=owner.email,
         subject=f"Your {plan.name} plan ends on {ends_at.date().isoformat()} - Mesh Things",
@@ -291,6 +296,7 @@ def send_plan_ending_email(owner, plan, ends_at) -> None:
             "name": owner.name,
             "plan": plan.name,
             "ends_on": ends_at.date().isoformat(),
+            "enforced": enforced,
             "plan_link": console_url("plan"),
         },
     )

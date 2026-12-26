@@ -532,6 +532,21 @@ class PlanRetentionTests(PlanTestCase):
         self.assertEqual(list(DataDeletion.objects.values_list("id", "status")), [(first.id, "pending")])
 
     @LIMITED
+    def test_a_downgrade_deletion_brought_forward_deletes_only_what_the_plan_drops_today(self):
+        self.revoke(self.paying)
+        deletion = DataDeletion.objects.get(mesh_id=self.paying_mesh["id"])
+
+        resp = self.client.post(f"/data-deletions/{deletion.id}/run", **self.auth_headers(self.admin))
+
+        self.assertEqual(resp.status_code, 202, resp.content)
+        deletion.refresh_from_db()
+        self.assertEqual(deletion.data_until, data_lifecycle.retention_cutoff(deletion.delete_after, 180))
+        self.assertEqual(data_lifecycle.purge_due_deletions(timezone.now()), 1)
+        deletion.refresh_from_db()
+        self.assertEqual(deletion.status, "done")
+        self.assertEqual(self.trimmed(), {self.paying_mesh["id"]: deletion.data_until})
+
+    @LIMITED
     def test_a_plan_change_whose_deletions_cannot_be_scheduled_is_rolled_back(self):
         with patch("registry.data_lifecycle.reschedule_plan_retention", side_effect=RuntimeError("database gone")):
             with self.assertRaises(RuntimeError):
@@ -784,6 +799,30 @@ class PlanEndTests(PlanTestCase):
 
         [email] = mail.outbox
         self.assertEqual(email.subject, f"Your Medium plan ends on {ends_at.date().isoformat()} - Mesh Things")
+        # Limits are off here, so Free's limits and retention are not promised.
+        self.assertNotIn("refused", email.body)
+
+    @LIMITED
+    def test_the_notice_names_the_free_limits_while_plans_are_enforced(self):
+        self.grant(months=1)
+        mail.outbox.clear()
+
+        data_lifecycle.send_plan_end_notices(self.granted().ends_at - timedelta(days=10))
+
+        self.assertIn("beyond the Free limits are refused", mail.outbox[0].body)
+
+    def test_a_grant_replacing_the_one_being_noticed_keeps_its_own_notice(self):
+        self.grant(months=1)
+        ends_at = self.granted().ends_at
+
+        def regrant_meanwhile(*args):
+            self.grant(months=1, plan="large")
+
+        with patch("registry.data_lifecycle.send_plan_ending_email", side_effect=regrant_meanwhile):
+            data_lifecycle.send_plan_end_notices(ends_at - timedelta(days=10))
+
+        self.assertEqual(self.granted().plan_id, "large")
+        self.assertIsNone(self.granted().end_notice_sent_at)
 
     @LIMITED
     def test_an_ended_plan_returns_the_account_to_free_as_a_revocation_does(self):

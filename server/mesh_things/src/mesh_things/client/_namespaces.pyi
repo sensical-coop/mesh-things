@@ -32,6 +32,9 @@ class DataDeletions:
         deletion can be run. Its `delete_after` becomes now, and the instance's
         lifecycle worker deletes the readings from the time-series store and the
         archive within about a minute; follow its `status` in the deletion list.
+        A deletion of readings older than the owner's plan keeps deletes only
+        those the plan already drops today; the daily trim takes the rest as they
+        age.
         If that fails, the deletion stays pending, with the error in
         `last_error`, and is tried again a minute later.
 
@@ -1413,6 +1416,9 @@ class AsyncDataDeletions:
         deletion can be run. Its `delete_after` becomes now, and the instance's
         lifecycle worker deletes the readings from the time-series store and the
         archive within about a minute; follow its `status` in the deletion list.
+        A deletion of readings older than the owner's plan keeps deletes only
+        those the plan already drops today; the daily trim takes the rest as they
+        age.
         If that fails, the deletion stays pending, with the error in
         `last_error`, and is tried again a minute later.
 

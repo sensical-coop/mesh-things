@@ -419,8 +419,20 @@ def run_deletion(deletion: DataDeletion, now: datetime) -> bool:
 
     Only the lifecycle worker runs deletions, so two never run at once. A renewal can still
     cancel one in between, so its status is read again first, and the outcome is only
-    written while it is still pending.
+    written while it is still pending. A plan retention deletion runs under its owner's lock,
+    which plan changes take first, so no grant can land between the check that the plan
+    still drops the readings and their deletion.
     """
+    if deletion.reason != DataDeletionReason.PLAN_RETENTION:
+        return _run_deletion(deletion, now)
+    with transaction.atomic():
+        owner_id = Mesh.objects.filter(pk=deletion.mesh_id).values_list("owner_id", flat=True).first()
+        if owner_id is not None:
+            Owner.objects.select_for_update().filter(pk=owner_id).first()
+        return _run_deletion(deletion, now)
+
+
+def _run_deletion(deletion: DataDeletion, now: datetime) -> bool:
     deletion.refresh_from_db()
     if deletion.status != DataDeletionStatus.PENDING:
         return False
@@ -578,6 +590,24 @@ def _trim_mesh(store, mesh_id, owner_id, plan: Plan, now: datetime) -> bool:
     return True
 
 
+def bring_forward(deletion: DataDeletion, now: datetime) -> None:
+    """Make a pending deletion due now.
+
+    A plan retention deletion is cut to what the plan already drops today: its cutoff was
+    set for the end of the grace period, and readings between the two are still kept. The
+    daily trim deletes them once they age past it.
+    """
+    deletion.delete_after = now
+    fields = ["delete_after"]
+    if deletion.reason == DataDeletionReason.PLAN_RETENTION and deletion.data_until is not None:
+        mesh = Mesh.objects.select_related("owner").filter(pk=deletion.mesh_id).first()
+        days = plans.plan_of(mesh.owner)[0].retention_days if mesh else None
+        if days is not None:
+            deletion.data_until = min(deletion.data_until, retention_cutoff(now, days))
+            fields.append("data_until")
+    deletion.save(update_fields=fields)
+
+
 def retention_cutoff(at: datetime, days: int) -> datetime:
     """The start of the hour `days` before `at`: the archive is deleted by whole hours, so this
     keeps every reading still inside the period in both stores."""
@@ -705,9 +735,11 @@ def send_plan_end_notices(now: datetime) -> int:
     sent = 0
     due = AccountPlan.objects.filter(ends_at__gt=now, ends_at__lte=now + notice, end_notice_sent_at__isnull=True)
     for granted in due.select_related("owner", "plan"):
-        if _notify(send_plan_ending_email, granted.owner, granted.plan, granted.ends_at):
-            granted.end_notice_sent_at = now
-            granted.save(update_fields=["end_notice_sent_at"])
+        if _notify(send_plan_ending_email, granted.owner, granted.plan, granted.ends_at, plans.is_limited(granted.owner)):
+            # A grant replacing this one while the email went out keeps its own notice to come.
+            AccountPlan.objects.filter(
+                owner_id=granted.owner_id, granted_at=granted.granted_at, end_notice_sent_at__isnull=True
+            ).update(end_notice_sent_at=now)
             sent += 1
     return sent
 
