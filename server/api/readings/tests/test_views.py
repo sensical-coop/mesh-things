@@ -1,5 +1,6 @@
 """The readings views"""
 
+from datetime import datetime, timezone
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -7,7 +8,7 @@ from django.core.cache import cache
 from django.test import override_settings
 from rest_framework.test import APITestCase
 
-from readings import influx_client
+from readings import influx_client, views
 from registry.auth import hash_api_key
 from registry.models import Device, MeasurementType, Mesh, Owner
 
@@ -543,6 +544,53 @@ class MeshStatsTests(ReadingsTestCase):
 
         self.assertEqual(resp.status_code, 404)
         self.fake_client.mesh_stats.assert_not_called()
+
+
+class MeshUptimeTests(ReadingsTestCase):
+    NOW = datetime(2026, 10, 3, 2, 30, tzinfo=timezone.utc)
+
+    def days(self, *heard, now=NOW):
+        self.fake_client.heard_hours.return_value = [f"2026-{hour}:00:00+00:00" for hour in heard]
+        body = views._mesh_uptime(str(self.mesh.id), now)
+        return [(str(day["date"]), day["hours_heard"], day["hours"]) for day in body["days"]]
+
+    def uptime_url(self, mesh_id=None):
+        return f"/readings/meshes/{mesh_id or self.mesh.id}/uptime"
+
+    def test_counts_from_the_first_hour_heard_and_lists_the_silent_days_after_it(self):
+        self.assertEqual(
+            self.days("09-30T22", "10-02T00", "10-02T01"),
+            [("2026-09-30", 1, 2), ("2026-10-01", 0, 24), ("2026-10-02", 2, 24), ("2026-10-03", 0, 2)],
+        )
+        self.assertEqual(self.fake_client.heard_hours.call_args.args, (str(self.mesh.id), "2026-07-06T00:00:00Z"))
+
+    def test_the_current_hour_counts_only_once_heard(self):
+        self.assertEqual(self.days("10-03T00"), [("2026-10-03", 1, 2)])
+        self.assertEqual(self.days("10-03T00", "10-03T02"), [("2026-10-03", 2, 3)])
+
+    def test_an_hour_just_over_is_not_silent_until_it_can_have_been_written(self):
+        self.assertEqual(self.days("10-03T00", now=self.NOW.replace(minute=4)), [("2026-10-03", 1, 1)])
+        self.assertEqual(self.days("10-03T00", now=self.NOW.replace(minute=5)), [("2026-10-03", 1, 2)])
+
+    def test_today_is_left_out_while_none_of_its_hours_can_be_judged(self):
+        self.assertEqual(self.days("10-02T23", now=self.NOW.replace(hour=0)), [("2026-10-02", 1, 1)])
+
+    def test_a_mesh_never_heard_has_no_days(self):
+        self.assertEqual(self.days(), [])
+
+    def test_is_readable_as_the_mesh_is_and_cached(self):
+        self.fake_client.heard_hours.return_value = []
+        self.assertEqual(self.client.get(self.uptime_url()).status_code, 404)
+        self.fake_client.heard_hours.assert_not_called()
+
+        resp = self.client.get(self.uptime_url(), **self.auth_headers())
+        self.client.get(self.uptime_url(), **self.auth_headers())
+        self.assertEqual((resp.status_code, resp.json()["days"]), (200, []))
+        self.fake_client.heard_hours.assert_called_once()
+
+        self.mesh.is_public = True
+        self.mesh.save(update_fields=["is_public"])
+        self.assertEqual(self.client.get(self.uptime_url()).status_code, 200)
 
 
 class NodeTrafficTests(ReadingsTestCase):

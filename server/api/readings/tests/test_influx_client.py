@@ -389,6 +389,18 @@ class MeshStatsTests(SimpleTestCase):
         self.client._query_api.query.assert_not_called()
 
 
+class HeardHoursTests(MeshStatsTests):
+    def test_reads_the_hours_any_gateway_received_a_packet(self):
+        self.client._query_api.query.side_effect = [[self._table({"_value": 2})]]
+
+        self.assertEqual(self.client.heard_hours(MESH_ID, "2026-07-06T00:00:00Z"), [self.T0.isoformat()])
+        flux = self.client._query_api.query.call_args.args[0]
+        self.assertIn(f'from(bucket: "{MESH_STATS_BUCKET}")', flux)
+        self.assertIn(f'r._measurement == "mesh_gateway_traffic" and r.mesh_id == "{MESH_ID}"', flux)
+        self.assertIn("range(start: 2026-07-06T00:00:00Z)", flux)
+        self.assertIn('every: 1h, fn: sum, createEmpty: false, timeSrc: "_start"', flux)
+
+
 class NodeTrafficTests(MeshStatsTests):
     def test_filters_every_query_to_the_node(self):
         self.client._query_api.query.side_effect = [

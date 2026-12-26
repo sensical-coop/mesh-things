@@ -180,7 +180,7 @@ services:
         }
         ensure_bucket "$${INFLUX__ALARMS_BUCKET:-alarms}" "$${INFLUX__ALARMS_RETENTION_DAYS:-30}d"
         ensure_bucket "$${INFLUX__ALARM_COUNTS_BUCKET:-alarm_counts}" 0
-        ensure_bucket "$${INFLUX__MESH_STATS_BUCKET:-mesh_stats}" "$${INFLUX__MESH_STATS_RETENTION_DAYS:-30}d"
+        ensure_bucket "$${INFLUX__MESH_STATS_BUCKET:-mesh_stats}" "$${INFLUX__MESH_STATS_RETENTION_DAYS:-90}d"
 
   postgres:
     mem_limit: 512m
