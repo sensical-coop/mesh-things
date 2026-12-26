@@ -77,22 +77,16 @@ class Devices:
         Rejected registrations are visible only to the mesh's owner.
         """
 
-    def list(self, *, has_postprocessing: bool | None = None, is_allowed: bool | None = None, is_gateway: bool | None = None, mesh_id: str | None = None, telemetry_variant: str | None = None) -> Any:
+    def list(self, *, archive_enabled: bool | None = None, has_postprocessing: bool | None = None, is_allowed: bool | None = None, is_gateway: bool | None = None, limit: int | None = None, mesh_id: str | None = None, mesh_id__in: str | list[str] | None = None, mesh_id__not_in: str | list[str] | None = None, offset: int | None = None, ordering: str | list[Literal['-created_at', '-last_seen', '-name', '-node_id', 'created_at', 'last_seen', 'name', 'node_id']] | None = None, search: str | None = None, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
         """List the devices the caller may read, or every device for a superuser.
 
         Alongside devices on their own meshes, this includes those on public
         meshes. Rejected registrations are shown only to the mesh's owner.
 
-        Args:
-            mesh_id: Restrict to devices on one mesh.
-            is_gateway: Restrict to gateways, or to plain nodes when false.
-            is_allowed: Restrict to allowed registrations, or to rejected ones
-                when false.
-            has_postprocessing: Restrict to devices with a postprocessing
-                attached, or to those without one when false.
-            telemetry_variant: Restrict by reported telemetry variants, as
-                `has_any_of`, `has_all_of` or `has_none_of` followed by `:` and
-                variant ids separated by `|`. Bare ids mean `has_any_of`.
+        Without `limit` the response is the whole list. With it, the response is
+        one page: `results`, the total `count` after the filters, and the `next`
+        and `previous` page links. `limit` is capped at 500, and a `limit` that is
+        not a positive integer is ignored, returning the whole list.
         """
 
     def measurements_get(self, device_uuid: str, measurement_id: str) -> Any:
@@ -317,16 +311,12 @@ class Meshes:
         grace period, so export them first if they are needed.
         """
 
-    def devices_list(self, mesh_id: str, *, telemetry_variant: str | None = None) -> Any:
+    def devices_list(self, mesh_id: str, *, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
         """List every device registered on this mesh, gateways and nodes alike.
 
         A public mesh's devices are readable without credentials. Rejected
-        registrations and admin keys are shown only to the mesh's owner.
-
-        Args:
-            telemetry_variant: Restrict by reported telemetry variants, as
-                `has_any_of`, `has_all_of` or `has_none_of` followed by `:` and
-                variant ids separated by `|`. Bare ids mean `has_any_of`.
+        registrations and admin keys are shown only to the mesh's owner. The
+        list is always complete, for maps that need every device at once.
         """
 
     def get(self, mesh_id: str) -> Any:
@@ -1354,22 +1344,16 @@ class AsyncDevices:
         Rejected registrations are visible only to the mesh's owner.
         """
 
-    async def list(self, *, has_postprocessing: bool | None = None, is_allowed: bool | None = None, is_gateway: bool | None = None, mesh_id: str | None = None, telemetry_variant: str | None = None) -> Any:
+    async def list(self, *, archive_enabled: bool | None = None, has_postprocessing: bool | None = None, is_allowed: bool | None = None, is_gateway: bool | None = None, limit: int | None = None, mesh_id: str | None = None, mesh_id__in: str | list[str] | None = None, mesh_id__not_in: str | list[str] | None = None, offset: int | None = None, ordering: str | list[Literal['-created_at', '-last_seen', '-name', '-node_id', 'created_at', 'last_seen', 'name', 'node_id']] | None = None, search: str | None = None, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
         """List the devices the caller may read, or every device for a superuser.
 
         Alongside devices on their own meshes, this includes those on public
         meshes. Rejected registrations are shown only to the mesh's owner.
 
-        Args:
-            mesh_id: Restrict to devices on one mesh.
-            is_gateway: Restrict to gateways, or to plain nodes when false.
-            is_allowed: Restrict to allowed registrations, or to rejected ones
-                when false.
-            has_postprocessing: Restrict to devices with a postprocessing
-                attached, or to those without one when false.
-            telemetry_variant: Restrict by reported telemetry variants, as
-                `has_any_of`, `has_all_of` or `has_none_of` followed by `:` and
-                variant ids separated by `|`. Bare ids mean `has_any_of`.
+        Without `limit` the response is the whole list. With it, the response is
+        one page: `results`, the total `count` after the filters, and the `next`
+        and `previous` page links. `limit` is capped at 500, and a `limit` that is
+        not a positive integer is ignored, returning the whole list.
         """
 
     async def measurements_get(self, device_uuid: str, measurement_id: str) -> Any:
@@ -1594,16 +1578,12 @@ class AsyncMeshes:
         grace period, so export them first if they are needed.
         """
 
-    async def devices_list(self, mesh_id: str, *, telemetry_variant: str | None = None) -> Any:
+    async def devices_list(self, mesh_id: str, *, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
         """List every device registered on this mesh, gateways and nodes alike.
 
         A public mesh's devices are readable without credentials. Rejected
-        registrations and admin keys are shown only to the mesh's owner.
-
-        Args:
-            telemetry_variant: Restrict by reported telemetry variants, as
-                `has_any_of`, `has_all_of` or `has_none_of` followed by `:` and
-                variant ids separated by `|`. Bare ids mean `has_any_of`.
+        registrations and admin keys are shown only to the mesh's owner. The
+        list is always complete, for maps that need every device at once.
         """
 
     async def get(self, mesh_id: str) -> Any:

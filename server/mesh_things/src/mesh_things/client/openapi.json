@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.9.9"
+    "version": "0.9.10"
   },
   "paths": {
     "/algorithms": {
@@ -163,15 +163,23 @@
     "/devices": {
       "get": {
         "operationId": "devices_list",
-        "description": "List the devices the caller may read, or every device for a superuser.\n\nAlongside devices on their own meshes, this includes those on public\nmeshes. Rejected registrations are shown only to the mesh's owner.\n\nArgs:\n    mesh_id: Restrict to devices on one mesh.\n    is_gateway: Restrict to gateways, or to plain nodes when false.\n    is_allowed: Restrict to allowed registrations, or to rejected ones\n        when false.\n    has_postprocessing: Restrict to devices with a postprocessing\n        attached, or to those without one when false.\n    telemetry_variant: Restrict by reported telemetry variants, as\n        `has_any_of`, `has_all_of` or `has_none_of` followed by `:` and\n        variant ids separated by `|`. Bare ids mean `has_any_of`.",
+        "description": "List the devices the caller may read, or every device for a superuser.\n\nAlongside devices on their own meshes, this includes those on public\nmeshes. Rejected registrations are shown only to the mesh's owner.\n\nWithout `limit` the response is the whole list. With it, the response is\none page: `results`, the total `count` after the filters, and the `next`\nand `previous` page links. `limit` is capped at 500, and a `limit` that is\nnot a positive integer is ignored, returning the whole list.",
         "parameters": [
+          {
+            "in": "query",
+            "name": "archive_enabled",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "`true` for archived devices. Matches only devices on the caller's own meshes, unless the caller is a superuser."
+          },
           {
             "in": "query",
             "name": "has_postprocessing",
             "schema": {
               "type": "boolean"
             },
-            "description": "Restrict to devices with a postprocessing attached, or to those without one when false."
+            "description": "`true` for devices with a postprocessing attached, `false` for those without."
           },
           {
             "in": "query",
@@ -179,7 +187,7 @@
             "schema": {
               "type": "boolean"
             },
-            "description": "Restrict to allowed registrations, or to rejected ones when false."
+            "description": "`true` for allowed registrations, `false` for rejected ones."
           },
           {
             "in": "query",
@@ -187,7 +195,16 @@
             "schema": {
               "type": "boolean"
             },
-            "description": "Restrict to gateways, or to plain nodes when false."
+            "description": "`true` for gateways, `false` for plain nodes."
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "Number of results to return per page.",
+            "schema": {
+              "type": "integer"
+            }
           },
           {
             "in": "query",
@@ -196,15 +213,117 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Restrict to devices on one mesh."
+            "description": "Devices on this mesh."
+          },
+          {
+            "in": "query",
+            "name": "mesh_id__in",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "description": "Multiple values may be separated by commas.",
+            "explode": false,
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "mesh_id__not_in",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "description": "Multiple values may be separated by commas.",
+            "explode": false,
+            "style": "form"
+          },
+          {
+            "name": "offset",
+            "required": false,
+            "in": "query",
+            "description": "The initial index from which to return the results.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ordering",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "-created_at",
+                  "-last_seen",
+                  "-name",
+                  "-node_id",
+                  "created_at",
+                  "last_seen",
+                  "name",
+                  "node_id"
+                ]
+              }
+            },
+            "description": "`name` (the name, else the label, ignoring case), `last_seen` (else when it was discovered), `node_id` or `created_at`, comma-separated, `-` for descending. Devices without a value come last either way. Defaults to `name`.\n\n* `name` - Name\n* `-name` - Name (descending)\n* `last_seen` - Last seen\n* `-last_seen` - Last seen (descending)\n* `node_id` - Node id\n* `-node_id` - Node id (descending)\n* `created_at` - Created at\n* `-created_at` - Created at (descending)",
+            "explode": false,
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Text in the name, label or short name, or the node number as decimal or `!hex`."
           },
           {
             "in": "query",
             "name": "telemetry_variant",
             "schema": {
-              "type": "string"
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
             },
-            "description": "Restrict by the telemetry variants a device has reported. `has_any_of` matches devices that reported at least one of them, `has_all_of` those that reported every one, and `has_none_of` those that reported none. Bare ids mean `has_any_of`."
+            "description": "Multiple values may be separated by commas.",
+            "explode": false,
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "telemetry_variant__all",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "description": "Multiple values may be separated by commas.",
+            "explode": false,
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "telemetry_variant__none",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "description": "Multiple values may be separated by commas.",
+            "explode": false,
+            "style": "form"
           }
         ],
         "tags": [
@@ -223,10 +342,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/DeviceRead"
-                  }
+                  "$ref": "#/components/schemas/PaginatedDeviceReadList"
                 }
               }
             },
@@ -1642,7 +1758,7 @@
     "/meshes/{mesh_id}/devices": {
       "get": {
         "operationId": "meshes_devices_list",
-        "description": "List every device registered on this mesh, gateways and nodes alike.\n\nA public mesh's devices are readable without credentials. Rejected\nregistrations and admin keys are shown only to the mesh's owner.\n\nArgs:\n    telemetry_variant: Restrict by reported telemetry variants, as\n        `has_any_of`, `has_all_of` or `has_none_of` followed by `:` and\n        variant ids separated by `|`. Bare ids mean `has_any_of`.",
+        "description": "List every device registered on this mesh, gateways and nodes alike.\n\nA public mesh's devices are readable without credentials. Rejected\nregistrations and admin keys are shown only to the mesh's owner. The\nlist is always complete, for maps that need every device at once.",
         "parameters": [
           {
             "in": "path",
@@ -1657,9 +1773,43 @@
             "in": "query",
             "name": "telemetry_variant",
             "schema": {
-              "type": "string"
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
             },
-            "description": "Restrict by the telemetry variants a device has reported. `has_any_of` matches devices that reported at least one of them, `has_all_of` those that reported every one, and `has_none_of` those that reported none. Bare ids mean `has_any_of`."
+            "description": "Multiple values may be separated by commas.",
+            "explode": false,
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "telemetry_variant__all",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "description": "Multiple values may be separated by commas.",
+            "explode": false,
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "telemetry_variant__none",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "description": "Multiple values may be separated by commas.",
+            "explode": false,
+            "style": "form"
           }
         ],
         "tags": [
@@ -9153,6 +9303,47 @@
           "status_alerts_enabled",
           "terms_accepted_at",
           "terms_accepted_version"
+        ]
+      },
+      "PaginatedDeviceReadList": {
+        "oneOf": [
+          {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceRead"
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "count",
+              "results"
+            ],
+            "properties": {
+              "count": {
+                "type": "integer",
+                "example": 123
+              },
+              "next": {
+                "type": "string",
+                "nullable": true,
+                "format": "uri",
+                "example": "http://api.example.org/accounts/?offset=400&limit=100"
+              },
+              "previous": {
+                "type": "string",
+                "nullable": true,
+                "format": "uri",
+                "example": "http://api.example.org/accounts/?offset=200&limit=100"
+              },
+              "results": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DeviceRead"
+                }
+              }
+            }
+          }
         ]
       },
       "Point": {

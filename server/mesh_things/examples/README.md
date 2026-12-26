@@ -134,6 +134,9 @@ python3 registry_add_admin_key.py --node-id 111222333 --admin-key-b64 QUFBQQ==
 # 6. List the owners on the instance, and your own meshes and gateways
 python3 registry_list_owners_meshes_and_gateways.py
 
+#    Or search and sort your devices on the server, a page at a time
+python3 registry_list_devices.py --search hill --ordering=-last_seen
+
 # 7. Make the mesh public, then private again. Anyone can then read the mesh, its devices
 #    and their latest readings, but nobody else can change them or see the channel key.
 #    Pass --reader-api-key to see another owner's change being refused.

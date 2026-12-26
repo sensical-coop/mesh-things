@@ -10,11 +10,13 @@ from django.contrib.auth import login as auth_login, logout as auth_logout, upda
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Q, RestrictedError
+from django.db.models import Q, RestrictedError, Value
+from django.db.models.functions import Coalesce, Lower, NullIf
 from django.middleware.csrf import get_token as get_csrf_token
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, OpenApiTypes, extend_schema
-from rest_framework import status
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import generics, status
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.exceptions import AuthenticationFailed, NotFound, ParseError, PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -41,6 +43,7 @@ from . import email_health, postprocessing, sinks, topology
 from . import emqx_client
 from .emqx_client import get_emqx_client
 from .exceptions import BadGateway, Conflict
+from .filters import DeviceFilterSet, OptInLimitOffsetPagination, TelemetryVariantFilterSet
 from .gateways import save_gateway
 from .kafka_publisher import get_publisher, publish_gateway_state
 from mesh_things import node_ids, protocols
@@ -172,24 +175,6 @@ MESH_FILTER_PARAMS = [
         "Restrict to meshes bridged from one source. Matches only meshes the caller owns.",
         OpenApiTypes.UUID,
     ),
-]
-
-TELEMETRY_VARIANT_FILTER_PARAM = _query(
-    "telemetry_variant",
-    "Restrict by the telemetry variants a device has reported. "
-    "`has_any_of` matches devices that reported at least one of them, `has_all_of` those that reported "
-    "every one, and `has_none_of` those that reported none. Bare ids mean `has_any_of`.",
-)
-
-DEVICE_FILTER_PARAMS = [
-    _query("mesh_id", "Restrict to devices on one mesh.", OpenApiTypes.UUID),
-    _flag("is_gateway", "Restrict to gateways, or to plain nodes when false."),
-    _flag("is_allowed", "Restrict to allowed registrations, or to rejected ones when false."),
-    _flag(
-        "has_postprocessing",
-        "Restrict to devices with a postprocessing attached, or to those without one when false.",
-    ),
-    TELEMETRY_VARIANT_FILTER_PARAM,
 ]
 
 MEASUREMENT_FILTER_PARAMS = [
@@ -1233,55 +1218,42 @@ class MeshDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-def _filter_by_telemetry_variants(devices, raw: str | None):
-    """Apply the `telemetry_variant` query parameter, raising a 400 when it is malformed."""
-    if not raw:
-        return devices
-    operator, _, values = raw.rpartition(":")
-    operator = operator or "has_any_of"
-    if operator not in ("has_any_of", "has_all_of", "has_none_of"):
-        raise ValidationError({"telemetry_variant": "Operator must be has_any_of, has_all_of or has_none_of."})
-    try:
-        variant_ids = {uuid.UUID(value) for value in values.split("|")}
-    except ValueError:
-        raise ValidationError({"telemetry_variant": "Each value must be a telemetry variant id."})
-
-    def reporting(ids):
-        return DeviceTelemetryVariant.objects.filter(telemetry_variant_id__in=ids).values("device_id")
-
-    if operator == "has_any_of":
-        return devices.filter(id__in=reporting(variant_ids))
-    if operator == "has_none_of":
-        return devices.exclude(id__in=reporting(variant_ids))
-    for variant_id in variant_ids:
-        devices = devices.filter(id__in=reporting([variant_id]))
-    return devices
+def _with_sort_keys(devices):
+    """The keys the device orderings sort by, and the default order: by the name the console shows."""
+    return devices.annotate(
+        display_name=Lower(Coalesce(NullIf("name", Value("")), NullIf("label", Value("")))),
+        seen_at=Coalesce("last_seen", "discovered_at"),
+    ).order_by("display_name", "device_id")
 
 
-class MeshDevicesView(APIView):
+class MeshDevicesView(generics.ListAPIView):
     permission_classes = [AllowAny]
+    serializer_class = DeviceReadSerializer
+    filter_backends = [DjangoFilterBackend]
+    filterset_class = TelemetryVariantFilterSet
+    pagination_class = None
 
-    @extend_schema(parameters=[TELEMETRY_VARIANT_FILTER_PARAM], responses=DeviceReadSerializer(many=True))
-    def get(self, request, mesh_id):
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Device.objects.none()
+        mesh = _get_mesh_or_404(self.kwargs["mesh_id"])
+        _require_mesh_visible(mesh, self.request.user)
+        devices = mesh.devices.select_related("mesh").prefetch_related("telemetry_variants")
+        if not can_edit_mesh(self.request.user, mesh):
+            devices = devices.filter(is_allowed=True)
+        return devices
+
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), **_viewer_context(self.request)}
+
+    def get(self, request, *args, **kwargs):
         """List every device registered on this mesh, gateways and nodes alike.
 
         A public mesh's devices are readable without credentials. Rejected
-        registrations and admin keys are shown only to the mesh's owner.
-
-        Args:
-            telemetry_variant: Restrict by reported telemetry variants, as
-                `has_any_of`, `has_all_of` or `has_none_of` followed by `:` and
-                variant ids separated by `|`. Bare ids mean `has_any_of`.
+        registrations and admin keys are shown only to the mesh's owner. The
+        list is always complete, for maps that need every device at once.
         """
-        mesh = _get_mesh_or_404(mesh_id)
-        _require_mesh_visible(mesh, request.user)
-        devices = mesh.devices.select_related("mesh").prefetch_related("telemetry_variants")
-        if not can_edit_mesh(request.user, mesh):
-            devices = devices.filter(is_allowed=True)
-        devices = _filter_by_telemetry_variants(devices, request.query_params.get("telemetry_variant"))
-        return Response(
-            DeviceReadSerializer(devices, many=True, context=_viewer_context(request)).data
-        )
+        return super().get(request, *args, **kwargs)
 
 
 LINK_WINDOWS = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30)}
@@ -1457,43 +1429,42 @@ def _traceroute_row(traceroute: Traceroute, paths: dict, known: dict) -> dict:
     }
 
 
-class DeviceListCreateView(APIView):
+class DeviceListCreateView(generics.ListAPIView):
     permission_classes = [IsVerifiedOwner]
+    serializer_class = DeviceReadSerializer
+    filter_backends = [DjangoFilterBackend]
+    filterset_class = DeviceFilterSet
+    pagination_class = OptInLimitOffsetPagination
 
-    @extend_schema(parameters=DEVICE_FILTER_PARAMS, responses=DeviceReadSerializer(many=True))
-    def get(self, request):
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Device.objects.none()
+        devices = Device.objects.select_related("mesh").prefetch_related("telemetry_variants")
+        user = self.request.user
+        devices = devices.all() if user.is_superuser else devices.filter(mesh__in=user.visible_meshes)
+        return _with_sort_keys(_hide_rejected_from_viewers(devices, user))
+
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        # Ties break on the id, so pages never overlap where the sort key repeats.
+        return queryset.order_by(*queryset.query.order_by, "id")
+
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), **_viewer_context(self.request)}
+
+    @extend_schema(operation_id="devices_list")
+    def get(self, request, *args, **kwargs):
         """List the devices the caller may read, or every device for a superuser.
 
         Alongside devices on their own meshes, this includes those on public
         meshes. Rejected registrations are shown only to the mesh's owner.
 
-        Args:
-            mesh_id: Restrict to devices on one mesh.
-            is_gateway: Restrict to gateways, or to plain nodes when false.
-            is_allowed: Restrict to allowed registrations, or to rejected ones
-                when false.
-            has_postprocessing: Restrict to devices with a postprocessing
-                attached, or to those without one when false.
-            telemetry_variant: Restrict by reported telemetry variants, as
-                `has_any_of`, `has_all_of` or `has_none_of` followed by `:` and
-                variant ids separated by `|`. Bare ids mean `has_any_of`.
+        Without `limit` the response is the whole list. With it, the response is
+        one page: `results`, the total `count` after the filters, and the `next`
+        and `previous` page links. `limit` is capped at 500, and a `limit` that is
+        not a positive integer is ignored, returning the whole list.
         """
-        qs = Device.objects.select_related("mesh").prefetch_related("telemetry_variants")
-        qs = qs.all() if request.user.is_superuser else qs.filter(mesh__in=request.user.visible_meshes)
-        qs = _hide_rejected_from_viewers(qs, request.user)
-        mesh_id = request.query_params.get("mesh_id")
-        if mesh_id:
-            qs = qs.filter(mesh_id=mesh_id)
-        for flag in ("is_gateway", "is_allowed"):
-            value = request.query_params.get(flag)
-            if value is not None:
-                qs = qs.filter(**{flag: value.lower() in ("true", "1")})
-        has_postprocessing = request.query_params.get("has_postprocessing")
-        if has_postprocessing is not None:
-            with_any = DevicePostprocessing.objects.values("device_id")
-            qs = qs.filter(id__in=with_any) if has_postprocessing.lower() in ("true", "1") else qs.exclude(id__in=with_any)
-        qs = _filter_by_telemetry_variants(qs, request.query_params.get("telemetry_variant"))
-        return Response(DeviceReadSerializer(qs, many=True, context=_viewer_context(request)).data)
+        return super().get(request, *args, **kwargs)
 
     @extend_schema(request=DeviceCreateSerializer, responses={201: DeviceReadSerializer})
     def post(self, request):
