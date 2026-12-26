@@ -192,6 +192,21 @@ class MeshThings(_Client, SyncNamespaces):
             if before is None:
                 return
 
+    def all_devices(self, *, page_size: int = 100, **filters: Any) -> Iterator[dict]:
+        """Every device the caller may read, fetched a page at a time.
+
+        Takes the filters and `ordering` of `devices.list`; a list goes out comma-separated.
+        A device added or removed while paging can be skipped or repeated.
+        """
+        size = _helpers.page_size(page_size)
+        offset = 0
+        while True:
+            page = self.call(_helpers.DEVICES, limit=size, offset=offset, **filters)
+            yield from page["results"]
+            offset = _helpers.next_offset(page, offset)
+            if offset is None:
+                return
+
     def close(self) -> None:
         self._http.close()
 
@@ -296,6 +311,22 @@ class AsyncMeshThings(_Client, AsyncNamespaces):
                 yield traceroute
             before = _helpers.next_before(page, size)
             if before is None:
+                return
+
+    async def all_devices(self, *, page_size: int = 100, **filters: Any) -> AsyncIterator[dict]:
+        """Every device the caller may read, fetched a page at a time.
+
+        Takes the filters and `ordering` of `devices.list`; a list goes out comma-separated.
+        A device added or removed while paging can be skipped or repeated.
+        """
+        size = _helpers.page_size(page_size)
+        offset = 0
+        while True:
+            page = await self.call(_helpers.DEVICES, limit=size, offset=offset, **filters)
+            for device in page["results"]:
+                yield device
+            offset = _helpers.next_offset(page, offset)
+            if offset is None:
                 return
 
     async def aclose(self) -> None:

@@ -20,6 +20,8 @@ class Parameter:
     format: str | None
     enum: tuple | None
     description: str
+    # For an array: the type of its items, whose enum is then `enum`. Sent comma-separated.
+    item_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -58,14 +60,17 @@ def snapshot() -> dict:
 
 def _parameter(spec: dict) -> Parameter:
     schema = spec.get("schema", {})
+    items = schema.get("items", {}) if schema.get("type") == "array" else {}
+    enum = items.get("enum", schema.get("enum"))
     return Parameter(
         name=spec["name"],
         location=spec["in"],
         required=spec.get("required", False),
         type=schema.get("type"),
-        format=schema.get("format"),
-        enum=tuple(schema["enum"]) if "enum" in schema else None,
+        format=items.get("format", schema.get("format")),
+        enum=tuple(enum) if enum is not None else None,
         description=spec.get("description", ""),
+        item_type=items.get("type") if items else None,
     )
 
 

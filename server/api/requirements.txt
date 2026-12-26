@@ -1,6 +1,8 @@
 django==5.2.20
 djangorestframework==3.18.3
 drf-spectacular==0.28.0
+# Filtering, ordering and the query parameters they document on list endpoints
+django-filter==26.2
 django-cors-headers==4.6.0
 dj-database-url==2.3.0
 psycopg2-binary==2.9.10
