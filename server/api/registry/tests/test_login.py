@@ -3,12 +3,16 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from django.core import mail
+from django.core.cache import cache
 from django.utils import timezone
 
 from registry.models import Owner
-from registry.throttling import LoginThrottle
+from registry.throttling import LoginThrottle, RequestPasswordResetThrottle
 
 from .helpers import SIGNUP_TERMS, RegistryTestCase
+
+NEW_PASSWORD = "N3w-Str0ng-Password!"
+
 
 def _extract_token(email) -> str:
     match = re.search(r"token=(\S+)", email.body)
@@ -16,376 +20,164 @@ def _extract_token(email) -> str:
     return match.group(1)
 
 
-class SignupPasswordTests(RegistryTestCase):
-    def test_signup_without_password_is_400(self):
-        resp = self.client.post("/owners", {**SIGNUP_TERMS, "name": "Alice", "email": "login-nopass@example.com"}, format="json")
-        self.assertEqual(resp.status_code, 400)
+class SignupTests(RegistryTestCase):
+    def test_a_weak_or_missing_password_is_refused(self):
+        for label, password in [("missing", None), ("like the email", "similar@example.com"), ("too short", "abc123")]:
+            with self.subTest(label):
+                body = {**SIGNUP_TERMS, "name": "Alice", "email": "similar@example.com"}
+                if password:
+                    body["password"] = password
+                resp = self.client.post("/owners", body, format="json")
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn("password", resp.json())
 
-    def test_signup_with_password_creates_usable_password(self):
-        self.create_owner(name="Alice", email="login-signup@example.com")
-        owner = Owner.objects.get(email="login-signup@example.com")
-        self.assertTrue(owner.has_usable_password())
-
-    def test_signup_rejects_a_password_too_similar_to_the_email(self):
+    def test_signing_up_signs_in_the_unverified_owner_with_a_usable_password(self):
         resp = self.client.post(
-            "/owners",
-            {**SIGNUP_TERMS, "name": "Alice", "email": "similar@example.com", "password": "similar@example.com"},
+            "/owners", {**SIGNUP_TERMS, "name": "Alice", "email": "alice@example.com", "password": self.DEFAULT_PASSWORD},
             format="json",
         )
-        self.assertEqual(resp.status_code, 400)
-        self.assertIn("password", resp.json())
 
-    def test_signup_rejects_a_too_short_password(self):
-        resp = self.client.post(
-            "/owners", {**SIGNUP_TERMS, "name": "Alice", "email": "short-pw@example.com", "password": "abc123"}, format="json"
-        )
-        self.assertEqual(resp.status_code, 400)
-
-
-class SignupSessionTests(RegistryTestCase):
-    def test_signup_signs_in_the_unverified_owner_with_a_session(self):
-        resp = self.client.post(
-            "/owners",
-            {**SIGNUP_TERMS, "name": "Alice", "email": "signup-session@example.com", "password": self.DEFAULT_PASSWORD},
-            format="json",
-        )
-        self.assertEqual(resp.status_code, 201)
         self.assertIn("sessionid", resp.cookies)
-
+        self.assertTrue(Owner.objects.get(email="alice@example.com").has_usable_password())
         me = self.client.get("/owners/me")
-        self.assertEqual(me.status_code, 200)
         self.assertFalse(me.json()["is_active"])
+        # Unverified, so the gated routes stay shut.
         self.assertEqual(self.client.get("/owners/me/devices").status_code, 403)
 
 
 class LoginTests(RegistryTestCase):
-    def test_login_with_correct_credentials_returns_profile_and_sets_session(self):
-        owner = self.create_owner(name="Alice", email="login-a@example.com")
+    def login(self, email, password, **headers):
+        return self.client.post("/owners/login", {"email": email, "password": password}, format="json", **headers)
 
-        resp = self.client.post(
-            "/owners/login",
-            {"email": "login-a@example.com", "password": self.DEFAULT_PASSWORD},
-            format="json",
-        )
+    def test_a_login_opens_a_session_that_logout_closes(self):
+        owner = self.create_owner(name="Alice", email="alice@example.com")
+        self.assertEqual(self.login("alice@example.com", "wrong").status_code, 401)
+        self.assertEqual(self.login("nobody@example.com", "whatever").status_code, 401)
 
-        self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.login("alice@example.com", self.DEFAULT_PASSWORD)
+
         self.assertEqual(resp.json()["id"], owner["id"])
         self.assertNotIn("devices", resp.json())
         self.assertIn("sessionid", resp.cookies)
+        # The cookie alone authenticates the next request.
+        self.assertEqual(self.client.get("/owners/me").json()["id"], owner["id"])
+        self.assertEqual(self.client.post("/owners/logout").status_code, 200)
+        self.assertEqual(self.client.get("/owners/me").status_code, 401)
+        self.assertEqual(self.client.post("/owners/logout").status_code, 200)
+        self.assertIn("csrftoken", self.client.get("/owners/csrf-cookie").cookies)
 
-    def test_login_with_wrong_password_is_401(self):
-        self.create_owner(name="Alice", email="login-b@example.com")
-
-        resp = self.client.post(
-            "/owners/login", {"email": "login-b@example.com", "password": "wrong-password"}, format="json"
-        )
-
-        self.assertEqual(resp.status_code, 401)
-
-    def test_login_with_unknown_email_is_401(self):
-        resp = self.client.post(
-            "/owners/login", {"email": "nobody@example.com", "password": "whatever"}, format="json"
-        )
-        self.assertEqual(resp.status_code, 401)
-
-    def test_login_before_verification_signs_in_an_unverified_owner(self):
+    def test_an_unverified_owner_can_log_in_but_not_reach_gated_routes(self):
         self.client.post(
-            "/owners",
-            {**SIGNUP_TERMS, "name": "Bob", "email": "login-unverified@example.com", "password": self.DEFAULT_PASSWORD},
+            "/owners", {**SIGNUP_TERMS, "name": "Bob", "email": "bob@example.com", "password": self.DEFAULT_PASSWORD},
             format="json",
         )
         self.client.post("/owners/logout")
 
-        login = self.client.post(
-            "/owners/login",
-            {"email": "login-unverified@example.com", "password": self.DEFAULT_PASSWORD},
-            format="json",
-        )
-
-        self.assertEqual(login.status_code, 200)
-        self.assertFalse(login.json()["is_active"])
+        self.assertFalse(self.login("bob@example.com", self.DEFAULT_PASSWORD).json()["is_active"])
         self.assertEqual(self.client.get("/owners/me").status_code, 200)
         self.assertEqual(self.client.get("/owners/me/devices").status_code, 403)
 
-    def test_login_attempts_are_throttled_per_ip_and_email(self):
-        self.create_owner(name="Alice", email="login-throttle@example.com")
-        body = {"email": "login-throttle@example.com", "password": "wrong"}
-        with patch.object(LoginThrottle, "rate", "2/min", create=True):
-            for _ in range(2):
-                self.assertEqual(self.client.post("/owners/login", body, format="json").status_code, 401)
-
-            throttled = self.client.post(
-                "/owners/login", {**body, "password": self.DEFAULT_PASSWORD}, format="json"
-            )
-
-        self.assertEqual(throttled.status_code, 429)
-
-    def test_login_throttle_is_separate_per_client_behind_the_proxy(self):
-        self.create_owner(name="Alice", email="login-proxy@example.com")
-        with patch.object(LoginThrottle, "rate", "1/min", create=True):
-            self.client.post(
-                "/owners/login",
-                {"email": "login-proxy@example.com", "password": "wrong"},
-                format="json",
-                HTTP_X_FORWARDED_FOR="203.0.113.1",
-            )
-            resp = self.client.post(
-                "/owners/login",
-                {"email": "login-proxy@example.com", "password": self.DEFAULT_PASSWORD},
-                format="json",
-                HTTP_X_FORWARDED_FOR="203.0.113.2",
-            )
-
-        self.assertEqual(resp.status_code, 200)
-
-    def test_login_throttle_is_separate_per_email(self):
-        self.create_owner(name="Alice", email="login-typo@example.com")
-        self.create_owner(name="Bob", email="login-other@example.com")
-        with patch.object(LoginThrottle, "rate", "1/min", create=True):
-            self.client.post("/owners/login", {"email": "login-typo@example.com", "password": "wrong"}, format="json")
-            resp = self.client.post(
-                "/owners/login", {"email": "login-other@example.com", "password": self.DEFAULT_PASSWORD}, format="json"
-            )
-
-        self.assertEqual(resp.status_code, 200)
-
-    def test_spoofed_forwarded_entries_do_not_dodge_the_login_throttle(self):
-        self.create_owner(name="Alice", email="login-spoof@example.com")
-        body = {"email": "login-spoof@example.com", "password": "wrong"}
-        with patch.object(LoginThrottle, "rate", "1/min", create=True):
-            self.client.post("/owners/login", body, format="json", HTTP_X_FORWARDED_FOR="198.51.100.1, 203.0.113.1")
-            resp = self.client.post(
-                "/owners/login", body, format="json", HTTP_X_FORWARDED_FOR="198.51.100.2, 203.0.113.1"
-            )
-
-        self.assertEqual(resp.status_code, 429)
-
-    def test_session_authenticates_a_gated_route_with_no_bearer_header(self):
-        owner = self.create_owner(name="Alice", email="login-session@example.com")
-        self.client.post(
-            "/owners/login",
-            {"email": "login-session@example.com", "password": self.DEFAULT_PASSWORD},
-            format="json",
-        )
-
-        resp = self.client.get("/owners/me")  # no Authorization header - cookie keeps the session
-
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json()["id"], owner["id"])
-
-    def test_logout_clears_the_session(self):
-        self.create_owner(name="Alice", email="login-logout@example.com")
-        self.client.post(
-            "/owners/login",
-            {"email": "login-logout@example.com", "password": self.DEFAULT_PASSWORD},
-            format="json",
-        )
-
-        logout = self.client.post("/owners/logout")
-        self.assertEqual(logout.status_code, 200)
-
-        resp = self.client.get("/owners/me")
-        self.assertEqual(resp.status_code, 401)
-
-    def test_logout_is_a_noop_without_a_session(self):
-        resp = self.client.post("/owners/logout")
-        self.assertEqual(resp.status_code, 200)
-
-    def test_csrf_cookie_route_sets_a_cookie(self):
-        resp = self.client.get("/owners/csrf-cookie")
-        self.assertEqual(resp.status_code, 200)
-        self.assertIn("csrftoken", resp.cookies)
-
+    def test_failed_logins_are_throttled_per_client_and_email(self):
+        self.create_owner(name="Alice", email="alice@example.com")
+        self.create_owner(name="Bob", email="bob@example.com")
+        cases = [
+            # first attempt, second attempt, status of the second
+            ("the same client and email", ("alice@example.com", {}), ("alice@example.com", {}), 429),
+            ("another client behind the proxy", ("alice@example.com", {"HTTP_X_FORWARDED_FOR": "203.0.113.1"}),
+             ("alice@example.com", {"HTTP_X_FORWARDED_FOR": "203.0.113.2"}), 200),
+            ("another email", ("alice@example.com", {}), ("bob@example.com", {}), 200),
+            # Only the last forwarded entry, added by our proxy, counts.
+            ("spoofed forwarded entries", ("alice@example.com", {"HTTP_X_FORWARDED_FOR": "198.51.100.1, 203.0.113.1"}),
+             ("alice@example.com", {"HTTP_X_FORWARDED_FOR": "198.51.100.2, 203.0.113.1"}), 429),
+        ]
+        for label, (first_email, first_headers), (second_email, second_headers), status in cases:
+            with self.subTest(label), patch.object(LoginThrottle, "rate", "1/min", create=True):
+                cache.clear()
+                self.login(first_email, "wrong", **first_headers)
+                self.assertEqual(self.login(second_email, self.DEFAULT_PASSWORD, **second_headers).status_code, status)
 
 class PasswordResetTests(RegistryTestCase):
-    def test_request_reset_for_unknown_email_is_generic_200_no_email_sent(self):
-        resp = self.client.post(
-            "/owners/request-password-reset", {"email": "nobody@example.com"}, format="json"
-        )
-        self.assertEqual(resp.status_code, 200)
+    def request_reset(self, email):
+        return self.client.post("/owners/request-password-reset", {"email": email}, format="json")
+
+    def reset(self, token, password=NEW_PASSWORD):
+        body = {"new_password": password} if token is None else {"token": token, "new_password": password}
+        return self.client.post("/owners/reset-password", body, format="json")
+
+    def test_a_reset_link_is_sent_only_to_a_known_email_and_sets_a_working_password_once(self):
+        self.create_owner(name="Alice", email="alice@example.com")
+        mail.outbox.clear()
+        # The answer is the same either way, so it does not reveal who has an account.
+        self.assertEqual(self.request_reset("nobody@example.com").status_code, 200)
         self.assertEqual(len(mail.outbox), 0)
 
-    def test_request_reset_for_known_email_sends_one_email(self):
-        self.create_owner(name="Alice", email="reset-a@example.com")
-        mail.outbox.clear()  # drop the signup verification email
+        self.assertEqual(self.request_reset("alice@example.com").status_code, 200)
 
-        resp = self.client.post(
-            "/owners/request-password-reset", {"email": "reset-a@example.com"}, format="json"
-        )
-
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(len(mail.outbox), 1)
-        self.assertIn("reset-password?token=", mail.outbox[0].body)
-        self.assertEqual(mail.outbox[0].to, ["reset-a@example.com"])
-
-    def test_reset_with_valid_token_sets_a_working_password(self):
-        self.create_owner(name="Alice", email="reset-b@example.com")
-        mail.outbox.clear()
-        self.client.post("/owners/request-password-reset", {"email": "reset-b@example.com"}, format="json")
-        token = _extract_token(mail.outbox[0])
-
-        resp = self.client.post(
-            "/owners/reset-password",
-            {"token": token, "new_password": "N3w-Str0ng-Password!"},
-            format="json",
-        )
-        self.assertEqual(resp.status_code, 200, resp.content)
-
-        login = self.client.post(
-            "/owners/login", {"email": "reset-b@example.com", "password": "N3w-Str0ng-Password!"}, format="json"
-        )
+        [sent] = mail.outbox
+        self.assertEqual(sent.to, ["alice@example.com"])
+        self.assertIn("reset-password?token=", sent.body)
+        token = _extract_token(sent)
+        self.assertEqual(self.reset(token).status_code, 200)
+        login = self.client.post("/owners/login", {"email": "alice@example.com", "password": NEW_PASSWORD}, format="json")
         self.assertEqual(login.status_code, 200)
+        self.assertEqual(self.reset(token, "Another-Str0ng-1").status_code, 400)
 
-    def test_reset_token_is_single_use(self):
-        self.create_owner(name="Alice", email="reset-c@example.com")
+    def test_a_missing_invalid_or_expired_token_is_refused(self):
+        self.create_owner(name="Alice", email="alice@example.com")
         mail.outbox.clear()
-        self.client.post("/owners/request-password-reset", {"email": "reset-c@example.com"}, format="json")
+        self.request_reset("alice@example.com")
         token = _extract_token(mail.outbox[0])
-        self.client.post(
-            "/owners/reset-password",
-            {"token": token, "new_password": "N3w-Str0ng-Password!"},
-            format="json",
-        )
+        Owner.objects.filter(email="alice@example.com").update(password_reset_sent_at=timezone.now() - timedelta(hours=2))
 
-        reused = self.client.post(
-            "/owners/reset-password",
-            {"token": token, "new_password": "Another-Str0ng-1"},
-            format="json",
-        )
+        for label, value in [("missing", None), ("invalid", "not-a-real-token"), ("expired", token)]:
+            with self.subTest(label):
+                self.assertEqual(self.reset(value).status_code, 400)
 
-        self.assertEqual(reused.status_code, 400)
+    def test_an_owner_without_a_usable_password_can_set_one(self):
+        owner = Owner.objects.create_user(email="legacy@example.com", name="Legacy", is_active=True)
+        self.assertFalse(owner.has_usable_password())
+        self.request_reset("legacy@example.com")
 
-    def test_reset_with_invalid_token_is_400(self):
-        resp = self.client.post(
-            "/owners/reset-password",
-            {"token": "not-a-real-token", "new_password": "N3w-Str0ng-Password!"},
-            format="json",
-        )
-        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(self.reset(_extract_token(mail.outbox[0])).status_code, 200)
 
-    def test_reset_without_a_token_is_400(self):
-        resp = self.client.post(
-            "/owners/reset-password", {"new_password": "N3w-Str0ng-Password!"}, format="json"
-        )
-        self.assertEqual(resp.status_code, 400)
+        owner.refresh_from_db()
+        self.assertTrue(owner.has_usable_password())
 
-    def test_reset_with_expired_token_is_400(self):
-        self.create_owner(name="Alice", email="reset-d@example.com")
-        mail.outbox.clear()
-        self.client.post("/owners/request-password-reset", {"email": "reset-d@example.com"}, format="json")
-        token = _extract_token(mail.outbox[0])
-        owner = Owner.objects.get(email="reset-d@example.com")
-        owner.password_reset_sent_at = timezone.now() - timedelta(hours=2)
-        owner.save(update_fields=["password_reset_sent_at"])
-
-        resp = self.client.post(
-            "/owners/reset-password",
-            {"token": token, "new_password": "N3w-Str0ng-Password!"},
-            format="json",
-        )
-
-        self.assertEqual(resp.status_code, 400)
-
-    def test_reset_lets_an_owner_without_a_usable_password_set_one(self):
-        owner_obj = Owner.objects.create_user(email="reset-legacy@example.com", name="Legacy", is_active=True)
-        self.assertFalse(owner_obj.has_usable_password())
-
-        self.client.post("/owners/request-password-reset", {"email": "reset-legacy@example.com"}, format="json")
-        token = _extract_token(mail.outbox[0])
-        resp = self.client.post(
-            "/owners/reset-password",
-            {"token": token, "new_password": "N3w-Str0ng-Password!"},
-            format="json",
-        )
-
-        self.assertEqual(resp.status_code, 200)
-        owner_obj.refresh_from_db()
-        self.assertTrue(owner_obj.has_usable_password())
-
-    def test_request_reset_throttled_per_ip(self):
-        from registry.throttling import RequestPasswordResetThrottle
-
-        self.create_owner(name="Alice", email="reset-throttle@example.com")
+    def test_reset_requests_are_throttled_per_client(self):
         with patch.object(RequestPasswordResetThrottle, "rate", "1/min", create=True):
-            first = self.client.post(
-                "/owners/request-password-reset", {"email": "reset-throttle@example.com"}, format="json"
-            )
-            self.assertEqual(first.status_code, 200)
-            second = self.client.post(
-                "/owners/request-password-reset", {"email": "reset-throttle@example.com"}, format="json"
-            )
-            self.assertEqual(second.status_code, 429)
+            self.assertEqual(self.request_reset("alice@example.com").status_code, 200)
+            self.assertEqual(self.request_reset("alice@example.com").status_code, 429)
 
 
 class ChangePasswordTests(RegistryTestCase):
-    def test_change_password_requires_current_password(self):
-        owner = self.create_owner(name="Alice", email="change-a@example.com")
-
-        resp = self.client.post(
-            "/owners/me/change-password",
-            {"current_password": "wrong", "new_password": "N3w-Str0ng-Password!"},
-            format="json",
-            **self.auth_headers(owner),
+    def change(self, current, new, **headers):
+        return self.client.post(
+            "/owners/me/change-password", {"current_password": current, "new_password": new}, format="json", **headers
         )
 
-        self.assertEqual(resp.status_code, 400)
+    def test_the_current_password_is_checked_and_cannot_be_reused(self):
+        owner = self.create_owner()
+        cases = [("a wrong current password", "wrong", NEW_PASSWORD), ("the same password", self.DEFAULT_PASSWORD, self.DEFAULT_PASSWORD)]
+        for label, current, new in cases:
+            with self.subTest(label):
+                self.assertEqual(self.change(current, new, **self.auth_headers(owner)).status_code, 400)
 
-    def test_change_password_succeeds_and_old_password_stops_working(self):
-        owner = self.create_owner(name="Alice", email="change-b@example.com")
+    def test_changing_keeps_the_session_and_retires_the_old_password(self):
+        self.create_owner(name="Alice", email="alice@example.com")
+        self.client.post("/owners/login", {"email": "alice@example.com", "password": self.DEFAULT_PASSWORD}, format="json")
 
-        resp = self.client.post(
-            "/owners/me/change-password",
-            {"current_password": self.DEFAULT_PASSWORD, "new_password": "N3w-Str0ng-Password!"},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(resp.status_code, 200)
-
-        old_login = self.client.post(
-            "/owners/login", {"email": "change-b@example.com", "password": self.DEFAULT_PASSWORD}, format="json"
-        )
-        self.assertEqual(old_login.status_code, 401)
-
-        new_login = self.client.post(
-            "/owners/login",
-            {"email": "change-b@example.com", "password": "N3w-Str0ng-Password!"},
-            format="json",
-        )
-        self.assertEqual(new_login.status_code, 200)
-
-    def test_change_password_refuses_the_current_password(self):
-        owner = self.create_owner(name="Same", email="change-same@example.com")
-
-        resp = self.client.post(
-            "/owners/me/change-password",
-            {"current_password": self.DEFAULT_PASSWORD, "new_password": self.DEFAULT_PASSWORD},
-            format="json",
-            **self.auth_headers(owner),
-        )
-
-        self.assertEqual(resp.status_code, 400)
-        self.assertIn("new_password", resp.json())
-
-    def test_change_password_keeps_the_session_signed_in(self):
-        self.create_owner(name="Alice", email="change-c@example.com")
-        login = self.client.post(
-            "/owners/login", {"email": "change-c@example.com", "password": self.DEFAULT_PASSWORD}, format="json"
-        )
-        self.assertEqual(login.status_code, 200)
-
-        resp = self.client.post(
-            "/owners/me/change-password",
-            {"current_password": self.DEFAULT_PASSWORD, "new_password": "N3w-Str0ng-Password!"},
-            format="json",
-        )
-        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self.change(self.DEFAULT_PASSWORD, NEW_PASSWORD).status_code, 200)
 
         self.assertEqual(self.client.get("/owners/me").status_code, 200)
+        for password, status in ((self.DEFAULT_PASSWORD, 401), (NEW_PASSWORD, 200)):
+            resp = self.client.post("/owners/login", {"email": "alice@example.com", "password": password}, format="json")
+            self.assertEqual(resp.status_code, status)
 
-    def test_change_password_requires_auth(self):
-        resp = self.client.post(
-            "/owners/me/change-password",
-            {"current_password": "x", "new_password": "N3w-Str0ng-Password!"},
-            format="json",
-        )
-        self.assertEqual(resp.status_code, 401)
+    def test_an_api_key_client_changes_the_password_and_keeps_its_key(self):
+        owner = self.create_owner(name="Bob", email="bob@example.com")
+
+        self.assertEqual(self.change(self.DEFAULT_PASSWORD, NEW_PASSWORD, **self.auth_headers(owner)).status_code, 200)
+
+        self.assertEqual(self.client.get("/owners/me", **self.auth_headers(owner)).status_code, 200)
+        resp = self.client.post("/owners/login", {"email": "bob@example.com", "password": NEW_PASSWORD}, format="json")
+        self.assertEqual(resp.status_code, 200)

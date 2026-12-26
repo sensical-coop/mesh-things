@@ -1,5 +1,7 @@
 """Local development settings.
 """
+import sys
+
 from mesh_things.env import env_bool, env_int, env_list, env_str
 
 from .base import *  # noqa: F401,F403
@@ -7,6 +9,10 @@ from .base import ENV_PREFIX, IS_READINGS, SENDS_EMAIL
 
 DEBUG = env_bool(f"{ENV_PREFIX}__DEBUG", True)
 ALLOWED_HOSTS = env_list(f"{ENV_PREFIX}__ALLOWED_HOSTS", ["*"])
+
+if sys.argv[1:2] == ["test"]:
+    # The production hasher is slow by design, and tests set and check hundreds of passwords.
+    PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
 if SENDS_EMAIL:
     # Email defaults to MailHog (the `mailhog` service in docker-compose.dev.yml).

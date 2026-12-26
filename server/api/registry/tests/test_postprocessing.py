@@ -153,9 +153,6 @@ class AlgorithmListTests(RegistryTestCase):
         self.assertFalse(params["reference_temperature"]["calibration"])
         self.assertEqual(params["reference_temperature"]["default"], 20.0)
 
-    def test_requires_auth(self):
-        self.assertEqual(self.client.get("/algorithms").status_code, 401)
-
 
 class BlueprintTests(PostprocessingTestCase):
     def test_create_makes_the_first_version(self):
@@ -168,35 +165,31 @@ class BlueprintTests(PostprocessingTestCase):
         self.assertEqual([s["key"] for s in version["steps"]], ["ppb", "ugm3"])
         self.assertEqual(version["inputs"][0], {"slot": "working", "default_channel": WORKING})
 
-    def test_other_owners_see_public_blueprints_but_not_private_ones(self):
+    def test_other_owners_see_and_attach_public_blueprints_but_not_private_ones(self):
         other = self.create_owner(name="B", email="bp-other@example.com")
         private = self.create_blueprint()
         public = self.create_blueprint(_no2_blueprint(name="shared", is_public=True))
+        theirs = self.create_blueprint(_no2_blueprint(name="theirs"), owner=other)
 
         listed = {b["id"] for b in self.client.get("/postprocessing-blueprints", **self.auth_headers(other)).json()}
-
-        self.assertEqual(listed, {public["id"]})
+        self.assertEqual(listed, {public["id"], theirs["id"]})
+        owned = self.client.get("/postprocessing-blueprints?owned=true", **self.auth_headers(other)).json()
+        self.assertEqual([b["id"] for b in owned], [theirs["id"]])
         resp = self.client.get(f"/postprocessing-blueprints/{private['id']}", **self.auth_headers(other))
         self.assertEqual(resp.status_code, 404)
 
-    def test_owned_filter_excludes_public_blueprints(self):
-        other = self.create_owner(name="B", email="bp-owned@example.com")
-        self.create_blueprint(_no2_blueprint(name="shared", is_public=True), owner=other)
-        mine = self.create_blueprint()
-
-        resp = self.client.get("/postprocessing-blueprints?owned=true", **self.auth_headers(self.owner))
-
-        self.assertEqual([b["id"] for b in resp.json()], [mine["id"]])
-
-    def test_only_the_owner_edits_a_public_blueprint(self):
+    def test_only_the_owner_edits_or_versions_a_public_blueprint(self):
         other = self.create_owner(name="B", email="bp-edit@example.com")
         public = self.create_blueprint(_no2_blueprint(name="shared", is_public=True))
+        v2 = _no2_blueprint()
+        v2.pop("name")
 
-        resp = self.client.put(
-            f"/postprocessing-blueprints/{public['id']}", {"name": "mine"}, format="json", **self.auth_headers(other)
-        )
-
-        self.assertEqual(resp.status_code, 403)
+        for method, path, body in [("put", "", {"name": "mine"}), ("post", "/versions", v2)]:
+            with self.subTest(method):
+                resp = getattr(self.client, method)(
+                    f"/postprocessing-blueprints/{public['id']}{path}", body, format="json", **self.auth_headers(other)
+                )
+                self.assertEqual(resp.status_code, 403)
 
     def test_put_changes_metadata_and_never_steps(self):
         blueprint = self.create_blueprint()
@@ -242,18 +235,6 @@ class BlueprintTests(PostprocessingTestCase):
         ).json()
         self.assertEqual([v["number"] for v in versions], [1, 2])
 
-    def test_only_the_owner_adds_versions(self):
-        other = self.create_owner(name="B", email="bp-version@example.com")
-        public = self.create_blueprint(_no2_blueprint(name="shared", is_public=True))
-        v2 = _no2_blueprint()
-        v2.pop("name")
-
-        resp = self.client.post(
-            f"/postprocessing-blueprints/{public['id']}/versions", v2, format="json", **self.auth_headers(other)
-        )
-
-        self.assertEqual(resp.status_code, 403)
-
     def test_delete_is_refused_while_a_device_uses_it(self):
         blueprint = self.create_blueprint()
         attached = self.attach(blueprint)
@@ -268,115 +249,65 @@ class BlueprintTests(PostprocessingTestCase):
         self.assertEqual(resp.status_code, 204)
         self.assertFalse(BlueprintVersion.objects.exists())
 
-    def test_requires_auth(self):
-        self.assertEqual(self.client.get("/postprocessing-blueprints").status_code, 401)
-
 
 class BlueprintValidationTests(PostprocessingTestCase):
     """Bad steps fail when the version is written, not later in the stream."""
 
-    def assert_rejected(self, payload, fragment):
-        resp = self.client.post("/postprocessing-blueprints", payload, format="json", **self.auth_headers(self.owner))
-        self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn(fragment, str(resp.json()))
+    def test_invalid_steps_are_refused_with_the_reason(self):
+        def offset(change):
+            payload = _offset_blueprint()
+            change(payload)
+            return payload
 
-    def test_unknown_function_name(self):
-        payload = _offset_blueprint()
-        payload["steps"][0]["function_name"] = "not_a_real_algorithm"
-        self.assert_rejected(payload, "Unknown algorithm")
+        def no2(change):
+            payload = _no2_blueprint()
+            change(payload["steps"])
+            return payload
 
-    def test_calibration_param_on_a_step(self):
-        payload = _no2_blueprint()
-        payload["steps"][0]["params"] = {"sensitivity": 1.0}
-        self.assert_rejected(payload, "calibration parameters, set per device")
-
-    def test_missing_required_configuration(self):
-        payload = _no2_blueprint()
-        payload["steps"][1]["params"] = {}
-        self.assert_rejected(payload, "requires param(s)")
-
-    def test_unknown_output(self):
-        payload = _offset_blueprint()
-        payload["steps"][0]["outputs"] = {"calibratd": "x"}
-        self.assert_rejected(payload, "has no output(s)")
-
-    def test_input_from_an_undeclared_slot(self):
-        payload = _offset_blueprint()
-        payload["steps"][0]["inputs"] = {"value": "slot:nope"}
-        self.assert_rejected(payload, "slot:<declared slot>")
-
-    def test_input_from_a_later_step(self):
-        payload = _no2_blueprint()
-        payload["steps"][0]["order"], payload["steps"][1]["order"] = 1, 0
-        self.assert_rejected(payload, "earlier step key")
-
-    def test_raw_channel_names_are_not_step_inputs(self):
-        payload = _offset_blueprint()
-        payload["steps"][0]["inputs"] = {"value": TEMPERATURE}
-        self.assert_rejected(payload, "slot:<declared slot>")
-
-    def test_output_field_produced_twice(self):
-        payload = _no2_blueprint()
-        payload["steps"][1]["outputs"] = {"concentration_ugm3": "no2_ppb"}
-        self.assert_rejected(payload, "produced twice")
-
-    def test_unused_slot(self):
-        payload = _offset_blueprint()
-        payload["inputs"].append({"slot": "spare"})
-        self.assert_rejected(payload, "not used by any step")
-
-    def test_step_keys_must_be_unique(self):
-        payload = _no2_blueprint()
-        payload["steps"][1]["key"] = "ppb"
-        self.assert_rejected(payload, "used twice")
-
-    def test_no_steps(self):
-        payload = _offset_blueprint()
-        payload["steps"] = []
-        self.assert_rejected(payload, "at least one step")
-
-    def test_duplicate_order(self):
-        payload = _no2_blueprint()
-        payload["steps"][1]["order"] = 0
-        self.assert_rejected(payload, "unique")
+        cases = [
+            ("unknown algorithm", offset(lambda p: p["steps"][0].update(function_name="not_a_real_algorithm")),
+             "Unknown algorithm"),
+            ("calibration param on a step", no2(lambda s: s[0].update(params={"sensitivity": 1.0})),
+             "calibration parameters, set per device"),
+            ("missing configuration", no2(lambda s: s[1].update(params={})), "requires param(s)"),
+            ("unknown output", offset(lambda p: p["steps"][0].update(outputs={"calibratd": "x"})), "has no output(s)"),
+            ("undeclared slot", offset(lambda p: p["steps"][0].update(inputs={"value": "slot:nope"})),
+             "slot:<declared slot>"),
+            ("raw channel as input", offset(lambda p: p["steps"][0].update(inputs={"value": TEMPERATURE})),
+             "slot:<declared slot>"),
+            ("input from a later step", no2(lambda s: (s[0].update(order=1), s[1].update(order=0))), "earlier step key"),
+            ("output produced twice", no2(lambda s: s[1].update(outputs={"concentration_ugm3": "no2_ppb"})),
+             "produced twice"),
+            ("unused slot", offset(lambda p: p["inputs"].append({"slot": "spare"})), "not used by any step"),
+            ("step key used twice", no2(lambda s: s[1].update(key="ppb")), "used twice"),
+            ("no steps", offset(lambda p: p.update(steps=[])), "at least one step"),
+            ("order used twice", no2(lambda s: s[1].update(order=0)), "unique"),
+        ]
+        for label, payload, fragment in cases:
+            with self.subTest(label):
+                resp = self.client.post("/postprocessing-blueprints", payload, format="json", **self.auth_headers(self.owner))
+                self.assertEqual(resp.status_code, 400, resp.content)
+                self.assertIn(fragment, str(resp.json()))
 
 
 class AttachTests(PostprocessingTestCase):
-    def test_default_channels_are_bound_and_outputs_registered(self):
+    def test_default_channels_are_bound_and_outputs_registered_as_device_channels(self):
         attached = self.attach(self.create_blueprint())
 
         self.assertEqual(
             attached["input_bindings"],
-            {
-                "working": str(self.channels[WORKING].id),
-                "auxiliary": str(self.channels[AUXILIARY].id),
-                "temperature": str(self.channels[TEMPERATURE].id),
-            },
+            {slot: str(self.channels[channel].id) for slot, channel in
+             (("working", WORKING), ("auxiliary", AUXILIARY), ("temperature", TEMPERATURE))},
         )
-        outputs = {o["channel"]: o["unit"] for o in attached["outputs"]}
-        self.assertEqual(outputs, {"derived.no2_ppb": "ppb", "derived.no2_ugm3": "ug/m3"})
-        self.assertEqual(Measurement.objects.filter(produced_by_id=attached["id"]).count(), 2)
-
-    def test_starts_disabled_and_reports_the_missing_calibration(self):
-        attached = self.attach(self.create_blueprint())
-
+        self.assertEqual({o["channel"]: o["unit"] for o in attached["outputs"]}, {"derived.no2_ppb": "ppb", "derived.no2_ugm3": "ug/m3"})
+        rows = self.client.get(f"/devices/{self.node['uuid']}/measurements", **self.auth_headers(self.owner)).json()
+        produced = {r["measurement_type"]["channel"]: r["produced_by"] for r in rows}
+        self.assertEqual((produced["derived.no2_ppb"], produced[TEMPERATURE]), (attached["id"], None))
+        # It starts disabled, saying what it still needs, and publishes no plan yet.
         self.assertFalse(attached["is_enabled"])
         self.assertEqual(len(attached["problems"]), 1)
         self.assertIn("'ppb' needs a calibration", attached["problems"][0])
         self.assertEqual(self.last_published_plans(), [])
-
-    def test_enabling_without_calibration_is_refused(self):
-        self.attach(self.create_blueprint(), is_enabled=True, expect=400)
-        self.assertFalse(DevicePostprocessing.objects.exists())
-
-    def test_derived_channels_appear_among_the_device_measurements(self):
-        attached = self.attach(self.create_blueprint())
-
-        rows = self.client.get(f"/devices/{self.node['uuid']}/measurements", **self.auth_headers(self.owner)).json()
-
-        produced = {r["measurement_type"]["channel"]: r["produced_by"] for r in rows}
-        self.assertEqual(produced["derived.no2_ppb"], attached["id"])
-        self.assertIsNone(produced[TEMPERATURE])
 
     def test_explicit_binding_overrides_the_default_channel(self):
         [other] = self.give_channels(self.device, {"environment_metrics.relative_humidity": "%"}).values()
@@ -386,53 +317,36 @@ class AttachTests(PostprocessingTestCase):
         self.assertEqual(attached["input_bindings"], {"value": str(other.id)})
         self.assertEqual(attached["outputs"][0]["unit"], "%")
 
-    def test_binding_another_devices_channel_is_refused(self):
-        node = self.create_node(self.owner, self.mesh, device_id=8)
-        [foreign] = self.give_channels(Device.objects.get(pk=node["uuid"]), {TEMPERATURE: "degC"}).values()
-
-        self.attach(self.create_blueprint(_offset_blueprint()), input_bindings={"value": str(foreign.id)}, expect=400)
-
-    def test_unknown_slot_is_refused(self):
-        self.attach(
-            self.create_blueprint(_offset_blueprint()),
-            input_bindings={"nope": str(self.channels[TEMPERATURE].id)},
-            expect=400,
-        )
-
-    def test_private_blueprint_of_another_owner_is_not_found(self):
-        other = self.create_owner(name="B", email="attach-private@example.com")
-        blueprint = self.create_blueprint(owner=other)
-
-        self.attach(blueprint, expect=404)
-
-    def test_public_blueprint_of_another_owner_can_be_attached(self):
-        other = self.create_owner(name="B", email="attach-public@example.com")
-        blueprint = self.create_blueprint(_no2_blueprint(is_public=True), owner=other)
-
-        self.attach(blueprint)
-
-    def test_viewer_of_a_public_mesh_cannot_attach(self):
-        other = self.create_owner(name="B", email="attach-viewer@example.com")
+    def test_invalid_attachments_are_refused(self):
+        other = self.create_owner(name="B", email="attach-other@example.com")
+        foreign_node = self.create_node(self.owner, self.mesh, device_id=8)
+        [foreign] = self.give_channels(Device.objects.get(pk=foreign_node["uuid"]), {TEMPERATURE: "degC"}).values()
+        offset = self.create_blueprint(_offset_blueprint())
+        no2 = self.create_blueprint()
         self.client.put(f"/meshes/{self.mesh['id']}", {"is_public": True}, format="json", **self.auth_headers(self.owner))
-        blueprint = self.create_blueprint(owner=other)
+        cases = [
+            ("enabled without calibration", no2, {"is_enabled": True}, self.owner, 400),
+            ("another device's channel", offset, {"input_bindings": {"value": str(foreign.id)}}, self.owner, 400),
+            ("unknown slot", offset, {"input_bindings": {"nope": str(self.channels[TEMPERATURE].id)}}, self.owner, 400),
+            ("another owner's private blueprint", self.create_blueprint(owner=other), {}, self.owner, 404),
+            ("a viewer of the public mesh", self.create_blueprint(_no2_blueprint(name="b"), owner=other), {}, other, 403),
+        ]
+        for label, blueprint, fields, owner, status in cases:
+            with self.subTest(label):
+                self.attach(blueprint, owner=owner, expect=status, **fields)
+        self.assertFalse(DevicePostprocessing.objects.exists())
+        self.attach(self.create_blueprint(_no2_blueprint(name="shared", is_public=True), owner=other))
 
-        self.attach(blueprint, owner=other, expect=403)
-
-    def test_same_outputs_twice_need_a_prefix(self):
+    def test_the_same_outputs_twice_need_a_prefix_and_a_catalog_unit_must_match(self):
         blueprint = self.create_blueprint()
         self.attach(blueprint)
 
         self.attach(blueprint, expect=400)
         second = self.attach(blueprint, output_prefix="second_")
-
-        self.assertEqual(
-            {o["channel"] for o in second["outputs"]}, {"derived.second_no2_ppb", "derived.second_no2_ugm3"}
-        )
-
-    def test_unit_that_conflicts_with_the_catalog_is_refused(self):
-        MeasurementType.objects.create(payload_kind="computed:derived", field_name="no2_ppb", native_unit="ug/m3")
-
-        self.attach(self.create_blueprint(), expect=400)
+        self.assertEqual({o["channel"] for o in second["outputs"]}, {"derived.second_no2_ppb", "derived.second_no2_ugm3"})
+        # A derived channel already in the catalog with another unit.
+        MeasurementType.objects.create(payload_kind="computed:derived", field_name="third_no2_ppb", native_unit="ug/m3")
+        self.attach(blueprint, output_prefix="third_", expect=400)
 
     def test_failed_publish_rolls_the_attachment_back(self):
         self.fake_publisher.publish_postprocessing_plans.side_effect = RuntimeError("kafka down")
@@ -497,14 +411,22 @@ class CalibrationTests(PostprocessingTestCase):
         self.assertEqual([r["params"]["sensitivity"] for r in rows], [2.0, 3.0])
         self.assertEqual(rows[0]["function_name"], "ec_sensor_ppb")
 
-    def test_configuration_params_are_refused(self):
-        self.calibrate(self.attached, params={"sensitivity": 1.0, "reference_temperature": 25}, expect=400)
-
-    def test_incomplete_calibration_is_refused(self):
-        self.calibrate(self.attached, params={"working_zero": 220.0}, expect=400)
-
-    def test_unknown_step_is_refused(self):
-        self.calibrate(self.attached, step_key="nope", expect=400)
+    def test_invalid_calibrations_are_refused(self):
+        other = self.create_owner(name="B", email="calibrate-viewer@example.com")
+        self.client.put(f"/meshes/{self.mesh['id']}", {"is_public": True}, format="json", **self.auth_headers(self.owner))
+        url = f"/devices/{self.node['uuid']}/postprocessings/{self.attached['id']}/calibrations"
+        cases = [
+            ("a configuration param", "ppb", {"sensitivity": 1.0, "reference_temperature": 25}, self.owner, 400),
+            ("a required param missing", "ppb", {"working_zero": 220.0}, self.owner, 400),
+            ("an unknown step", "nope", {"sensitivity": 1.0}, self.owner, 400),
+            ("a viewer of the public mesh", "ppb", {"sensitivity": 1.0}, other, 403),
+        ]
+        for label, step_key, params, owner, status in cases:
+            with self.subTest(label):
+                resp = self.client.post(
+                    url, {"step_key": step_key, "params": params}, format="json", **self.auth_headers(owner)
+                )
+                self.assertEqual(resp.status_code, status)
 
     def test_deleting_the_only_calibration_of_an_enabled_postprocessing_is_refused(self):
         calibration = self.calibrate(self.attached)
@@ -514,19 +436,6 @@ class CalibrationTests(PostprocessingTestCase):
         self.assertEqual(self.client.delete(url, **self.auth_headers(self.owner)).status_code, 409)
         self.update(self.attached, is_enabled=False)
         self.assertEqual(self.client.delete(url, **self.auth_headers(self.owner)).status_code, 204)
-
-    def test_viewer_cannot_calibrate(self):
-        other = self.create_owner(name="B", email="calibrate-viewer@example.com")
-        self.client.put(f"/meshes/{self.mesh['id']}", {"is_public": True}, format="json", **self.auth_headers(self.owner))
-
-        resp = self.client.post(
-            f"/devices/{self.node['uuid']}/postprocessings/{self.attached['id']}/calibrations",
-            {"step_key": "ppb", "params": {"sensitivity": 1.0}},
-            format="json",
-            **self.auth_headers(other),
-        )
-
-        self.assertEqual(resp.status_code, 403)
 
 
 class VersionMoveTests(PostprocessingTestCase):
@@ -552,7 +461,7 @@ class VersionMoveTests(PostprocessingTestCase):
         self.assertEqual(plan["blueprint_version"], 2)
         self.assertEqual(plan["steps"][0]["calibrations"][0]["params"], {"sensitivity": 2.0})
 
-    def test_move_that_needs_a_new_calibration_is_refused_while_enabled(self):
+    def test_a_move_to_an_unknown_version_or_needing_a_new_calibration_while_enabled_is_refused(self):
         blueprint = self.create_blueprint(_offset_blueprint())
         attached = self.attach(blueprint, is_enabled=True)
         v2 = _no2_blueprint()
@@ -562,12 +471,8 @@ class VersionMoveTests(PostprocessingTestCase):
         )
 
         self.update(attached, blueprint_version=2, expect=400)
-
-        self.assertEqual(DevicePostprocessing.objects.get().blueprint_version.number, 1)
-
-    def test_unknown_version_is_refused(self):
-        attached = self.attach(self.create_blueprint())
         self.update(attached, blueprint_version=9, expect=400)
+        self.assertEqual(DevicePostprocessing.objects.get().blueprint_version.number, 1)
 
 
 class ChainingTests(PostprocessingTestCase):
@@ -583,11 +488,10 @@ class ChainingTests(PostprocessingTestCase):
             self.create_blueprint(_offset_blueprint(default_channel="derived.no2_ppb")), is_enabled=True
         )
 
-    def test_derived_channel_is_bound_by_default_channel(self):
+    def test_a_derived_channel_is_bound_by_default_and_plans_follow_dependency_order(self):
         self.assertEqual(self.second["input_bindings"], {"value": self.ppb_id})
         self.assertEqual(self.second["outputs"][0]["unit"], "ppb")
 
-    def test_plans_are_published_in_dependency_order(self):
         self.update(self.first, tolerance_seconds=10)
 
         self.assertEqual([p["id"] for p in self.last_published_plans()], [self.first["id"], self.second["id"]])
@@ -602,21 +506,17 @@ class ChainingTests(PostprocessingTestCase):
 
         self.assertIn("comes from a disabled postprocessing", second["problems"][0])
 
-    def test_detaching_a_producer_that_is_read_is_refused(self):
+    def test_breaking_the_chain_is_refused(self):
         resp = self.client.delete(
             f"/devices/{self.node['uuid']}/postprocessings/{self.first['id']}", **self.auth_headers(self.owner)
         )
-
         self.assertEqual(resp.status_code, 409)
         self.assertEqual(DevicePostprocessing.objects.count(), 2)
 
-    def test_cycle_is_refused(self):
         calibrated_id = self.second["outputs"][0]["measurement_id"]
-
+        # A cycle through the second one, and a postprocessing reading its own output.
         self.update(self.first, input_bindings={"temperature": calibrated_id}, expect=400)
-
-    def test_reading_its_own_output_is_refused(self):
-        self.update(self.second, input_bindings={"value": self.second["outputs"][0]["measurement_id"]}, expect=400)
+        self.update(self.second, input_bindings={"value": calibrated_id}, expect=400)
 
 
 class DetachTests(PostprocessingTestCase):
@@ -641,7 +541,7 @@ class DetachTests(PostprocessingTestCase):
         _, cleared = self.fake_publisher.publish_measurement_alarms.call_args[0]
         self.assertIsNone(cleared.valid_min)
 
-    def test_deleting_the_device_withdraws_its_plans(self):
+    def test_deleting_the_device_withdraws_its_plans_and_derived_types(self):
         self.attach(self.create_blueprint())
         self.fake_publisher.reset_mock()
 
@@ -650,33 +550,21 @@ class DetachTests(PostprocessingTestCase):
         self.assertEqual(resp.status_code, 204)
         self.assertEqual(self.last_published_plans(), [])
         self.assertFalse(DevicePostprocessing.objects.exists())
+        self.assertEqual(self.derived_types(), set())
 
     def derived_types(self) -> set[str]:
         return set(MeasurementType.objects.filter(payload_kind="computed:derived").values_list("field_name", flat=True))
 
-    def test_detach_drops_the_derived_types_no_device_produces(self):
-        attached = self.attach(self.create_blueprint())
-
-        self.client.delete(f"/devices/{self.node['uuid']}/postprocessings/{attached['id']}", **self.auth_headers(self.owner))
-
-        self.assertEqual(self.derived_types(), set())
-
-    def test_derived_types_stay_while_another_device_produces_them(self):
+    def test_detach_drops_the_derived_types_only_once_no_device_produces_them(self):
         other = self.create_node(self.owner, self.mesh, device_id=8)
         self.give_channels(Device.objects.get(pk=other["uuid"]))
         blueprint = self.create_blueprint()
-        attached = self.attach(blueprint)
-        self.attach(blueprint, node=other)
+        mine = self.attach(blueprint)
+        theirs = self.attach(blueprint, node=other)
 
-        self.client.delete(f"/devices/{self.node['uuid']}/postprocessings/{attached['id']}", **self.auth_headers(self.owner))
-
+        self.client.delete(f"/devices/{self.node['uuid']}/postprocessings/{mine['id']}", **self.auth_headers(self.owner))
         self.assertEqual(self.derived_types(), {"no2_ppb", "no2_ugm3"})
-
-    def test_deleting_the_device_drops_its_derived_types(self):
-        self.attach(self.create_blueprint())
-
-        self.client.delete(f"/devices/{self.node['uuid']}", **self.auth_headers(self.owner))
-
+        self.client.delete(f"/devices/{other['uuid']}/postprocessings/{theirs['id']}", **self.auth_headers(self.owner))
         self.assertEqual(self.derived_types(), set())
 
     def test_dropped_derived_type_no_longer_refuses_another_unit(self):
@@ -767,7 +655,9 @@ class BackfillTests(PostprocessingTestCase):
         self.assertEqual(resp.status_code, expect, resp.content)
         return resp.json()
 
-    def test_request_is_queued_and_listed(self):
+    def test_a_request_is_queued_and_listed_even_while_disabled(self):
+        self.assertFalse(self.attached["is_enabled"])
+
         backfill = self.request_backfill(stop=_iso(BACKFILL_START + timedelta(days=1)))
 
         self.assertEqual(backfill["status"], "pending")
@@ -776,26 +666,28 @@ class BackfillTests(PostprocessingTestCase):
         pending = self.client.get("/postprocessing-backfills?status=pending", **self.auth_headers(self.admin)).json()
         self.assertEqual([b["id"] for b in pending], [backfill["id"]])
 
-    def test_a_disabled_but_runnable_postprocessing_can_be_backfilled(self):
-        self.assertFalse(self.attached["is_enabled"])
-        self.request_backfill()
-
-    def test_an_unrunnable_postprocessing_is_refused(self):
-        attached = self.attach(self.create_blueprint(_no2_blueprint(name="uncalibrated")), output_prefix="u_")
-
-        resp = self.client.post(
-            f"/devices/{self.node['uuid']}/postprocessings/{attached['id']}/backfills",
-            {"start": _iso(BACKFILL_START)},
-            format="json",
-            **self.auth_headers(self.owner),
-        )
-
-        self.assertEqual(resp.status_code, 400)
-        self.assertIn("needs a calibration", str(resp.json()))
-
-    def test_range_must_be_ordered_and_bounded(self):
-        self.request_backfill(stop=_iso(BACKFILL_START - timedelta(days=31)), expect=400)
-        self.request_backfill(start="2025-01-01T00:00:00Z", stop="2026-01-01T00:00:00Z", expect=400)
+    def test_invalid_requests_are_refused(self):
+        uncalibrated = self.attach(self.create_blueprint(_no2_blueprint(name="uncalibrated")), output_prefix="u_")
+        viewer = self.create_owner(name="B", email="backfill-viewer@example.com")
+        self.client.put(f"/meshes/{self.mesh['id']}", {"is_public": True}, format="json", **self.auth_headers(self.owner))
+        start = _iso(BACKFILL_START)
+        cases = [
+            ("not runnable", uncalibrated, {"start": start}, self.owner, 400),
+            ("stop before start", self.attached, {"start": start, "stop": _iso(BACKFILL_START - timedelta(days=31))}, self.owner, 400),
+            ("too long", self.attached, {"start": "2025-01-01T00:00:00Z", "stop": "2026-01-01T00:00:00Z"}, self.owner, 400),
+            ("a viewer of the public mesh", self.attached, {"start": start}, viewer, 403),
+        ]
+        for label, attached, body, owner, status in cases:
+            with self.subTest(label):
+                resp = self.client.post(
+                    f"/devices/{self.node['uuid']}/postprocessings/{attached['id']}/backfills",
+                    body, format="json", **self.auth_headers(owner),
+                )
+                self.assertEqual(resp.status_code, status)
+        self.assertIn("needs a calibration", str(self.client.post(
+            f"/devices/{self.node['uuid']}/postprocessings/{uncalibrated['id']}/backfills",
+            {"start": start}, format="json", **self.auth_headers(self.owner),
+        ).json()))
 
     def test_claim_hands_over_the_resolved_plan_once(self):
         backfill = self.request_backfill(stop=_iso(BACKFILL_START + timedelta(days=1)))
@@ -845,18 +737,3 @@ class BackfillTests(PostprocessingTestCase):
         )
 
         self.claim(backfill)
-
-    def test_worker_routes_are_superuser_only(self):
-        backfill = self.request_backfill()
-
-        self.assertEqual(self.client.get("/postprocessing-backfills", **self.auth_headers(self.owner)).status_code, 403)
-        resp = self.client.post(f"/postprocessing-backfills/{backfill['id']}/claim", **self.auth_headers(self.owner))
-        self.assertEqual(resp.status_code, 403)
-
-    def test_viewer_cannot_request_a_backfill(self):
-        other = self.create_owner(name="B", email="backfill-viewer@example.com")
-        self.client.put(f"/meshes/{self.mesh['id']}", {"is_public": True}, format="json", **self.auth_headers(self.owner))
-
-        resp = self.client.post(self.url, {"start": _iso(BACKFILL_START)}, format="json", **self.auth_headers(other))
-
-        self.assertEqual(resp.status_code, 403)

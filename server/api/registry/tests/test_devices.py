@@ -1,6 +1,6 @@
 import uuid
 
-from django.db import connection
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 
 from registry.management.commands.consume_device_sightings import Command as SightingsCommand
@@ -9,1034 +9,368 @@ from registry.serializers import DeviceReadSerializer
 
 from .helpers import RegistryTestCase
 
-def _get_device_admin_keys(device_id: str) -> list[str]:
-    """Read admin_keys_b64 straight from the DB"""
-    return list(Device.objects.get(pk=uuid.UUID(device_id)).admin_keys_b64)
+ZERO = "00000000-0000-0000-0000-000000000000"
 
-def _seed_device_sighting(mesh: dict, device_id: int, **telemetry) -> None:
-    event = {"mesh_id": mesh["id"], "device_id": device_id, "op": "upsert", **telemetry}
-    SightingsCommand._upsert(event)
 
+def _sighting(mesh: dict, device_id: int, **telemetry) -> None:
+    SightingsCommand._upsert({"mesh_id": mesh["id"], "device_id": device_id, "op": "upsert", **telemetry})
 
-class DeviceGatewayCrudTests(RegistryTestCase):
-    def test_create_list_get_update_delete_gateway_round_trip(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner, channel_id="TestChan", psk_b64="AAAA")
 
-        create_resp = self.client.post(
-            "/devices",
-            {"node_id": 123, "mesh_id": mesh["id"], "is_gateway": True, "label": "initial"},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(create_resp.status_code, 201)
-        body = create_resp.json()
-        device_uuid = body["uuid"]
-        self.assertEqual(body["node_id"], 123)
-        self.assertEqual(body["mesh_id"], mesh["id"])
-        self.assertTrue(body["is_gateway"])
-        self.assertTrue(body["is_allowed"])
-        self.assertEqual(self.fake_publisher.publish_gateway_upsert.call_count, 1)
-
-        list_resp = self.client.get("/devices", **self.auth_headers(owner))
-        self.assertEqual(len(list_resp.json()), 1)
-
-        get_resp = self.client.get(f"/devices/{device_uuid}", **self.auth_headers(owner))
-        self.assertEqual(get_resp.status_code, 200)
-        self.assertEqual(get_resp.json()["label"], "initial")
-
-        update_resp = self.client.put(
-            f"/devices/{device_uuid}", {"label": "updated"}, format="json", **self.auth_headers(owner)
-        )
-        self.assertEqual(update_resp.status_code, 200)
-        self.assertEqual(update_resp.json()["label"], "updated")
-        # a label-only update doesn't touch Kafka - the broadcast state has no label
-        self.assertEqual(self.fake_publisher.publish_gateway_upsert.call_count, 1)
-
-        delete_resp = self.client.delete(f"/devices/{device_uuid}", **self.auth_headers(owner))
-        self.assertEqual(delete_resp.status_code, 204)
-        self.assertEqual(self.fake_publisher.publish_gateway_delete.call_count, 1)
-
-        self.assertEqual(self.client.get("/devices", **self.auth_headers(owner)).json(), [])
-
-    def test_get_missing_device_returns_404(self):
-        owner = self.create_owner()
-        resp = self.client.get("/devices/00000000-0000-0000-0000-000000000000", **self.auth_headers(owner))
-        self.assertEqual(resp.status_code, 404)
-
-    def test_create_gateway_rejects_unknown_mesh(self):
-        owner = self.create_owner()
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 1, "mesh_id": "00000000-0000-0000-0000-000000000000", "is_gateway": True},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(resp.status_code, 404)
-        self.fake_publisher.publish_gateway_upsert.assert_not_called()
-
-    def test_create_gateway_rejects_mesh_owned_by_someone_else(self):
-        owner_a = self.create_owner(name="A", email="gw-owner-a@example.com")
-        owner_b = self.create_owner(name="B", email="gw-owner-b@example.com")
-        mesh = self.create_mesh(owner_a)
-
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 1, "mesh_id": mesh["id"], "is_gateway": True},
-            format="json",
-            **self.auth_headers(owner_b),
-        )
-        self.assertEqual(resp.status_code, 403)
-        self.fake_publisher.publish_gateway_upsert.assert_not_called()
-
-    def test_create_rolls_back_on_publish_failure(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        self.fake_publisher.publish_gateway_upsert.side_effect = RuntimeError("kafka down")
-
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 1, "mesh_id": mesh["id"], "is_gateway": True},
-            format="json",
-            **self.auth_headers(owner),
-        )
-
-        self.assertEqual(resp.status_code, 502)
-        self.fake_publisher.publish_gateway_upsert.side_effect = None
-        self.assertEqual(self.client.get("/devices", **self.auth_headers(owner)).json(), [])
-
-    def test_mesh_id_filter(self):
-        owner = self.create_owner()
-        mesh_a = self.create_mesh(owner, channel_id="A")
-        mesh_b = self.create_mesh(owner, channel_id="B")
-        self.create_gateway(owner, mesh_a, device_id=1)
-        self.create_gateway(owner, mesh_b, device_id=2)
-
-        resp = self.client.get("/devices", {"mesh_id": mesh_a["id"]}, **self.auth_headers(owner))
-
-        self.assertEqual(len(resp.json()), 1)
-        self.assertEqual(resp.json()[0]["mesh_id"], mesh_a["id"])
-
-    def test_create_device_requires_auth(self):
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 1, "mesh_id": "00000000-0000-0000-0000-000000000000", "is_gateway": True},
-            format="json",
-        )
-        self.assertEqual(resp.status_code, 401)
-        self.fake_publisher.publish_gateway_upsert.assert_not_called()
-
-    def test_create_device_rejects_invalid_api_key(self):
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 1, "mesh_id": "00000000-0000-0000-0000-000000000000", "is_gateway": True},
-            format="json",
-            HTTP_AUTHORIZATION="Bearer not-a-real-key",
-        )
-        self.assertEqual(resp.status_code, 401)
-
-    def test_create_gateway_rejects_duplicate_device_id(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        self.create_gateway(owner, mesh, device_id=1)
-
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 1, "mesh_id": mesh["id"], "is_gateway": True},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(resp.status_code, 409)
-
-    def test_device_update_and_delete_require_mesh_ownership(self):
-        owner_a = self.create_owner(name="A", email="gw-owner-a2@example.com")
-        owner_b = self.create_owner(name="B", email="gw-owner-b2@example.com")
-
-        mesh = self.create_mesh(owner_a)
-        gateway = self.create_gateway(owner_a, mesh, device_id=1)
-        device_uuid = gateway["uuid"]
-
-        update_resp = self.client.put(
-            f"/devices/{device_uuid}", {"label": "hijacked"}, format="json", **self.auth_headers(owner_b)
-        )
-        self.assertEqual(update_resp.status_code, 403)
-
-        delete_resp = self.client.delete(f"/devices/{device_uuid}", **self.auth_headers(owner_b))
-        self.assertEqual(delete_resp.status_code, 403)
-
-        own_update = self.client.put(
-            f"/devices/{device_uuid}", {"label": "mine"}, format="json", **self.auth_headers(owner_a)
-        )
-        self.assertEqual(own_update.status_code, 200)
-
-    def test_get_device_requires_auth_and_is_mesh_owner_scoped(self):
-        owner_a = self.create_owner(name="A", email="gw-owner-a3@example.com")
-        owner_b = self.create_owner(name="B", email="gw-owner-b3@example.com")
-        mesh = self.create_mesh(owner_a)
-        gateway = self.create_gateway(owner_a, mesh, device_id=1)
-
-        self.assertEqual(self.client.get(f"/devices/{gateway['uuid']}").status_code, 401)
-        self.assertEqual(
-            self.client.get(f"/devices/{gateway['uuid']}", **self.auth_headers(owner_b)).status_code, 404
-        )
-        self.assertEqual(
-            self.client.get(f"/devices/{gateway['uuid']}", **self.auth_headers(owner_a)).status_code, 200
-        )
-
-    def test_list_devices_is_mesh_owner_scoped(self):
-        owner_a = self.create_owner(name="A", email="gw-owner-a4@example.com")
-        owner_b = self.create_owner(name="B", email="gw-owner-b4@example.com")
-        mesh_a = self.create_mesh(owner_a)
-        mesh_b = self.create_mesh(owner_b)
-        self.create_gateway(owner_a, mesh_a, device_id=1)
-        self.create_gateway(owner_b, mesh_b, device_id=2)
-
-        resp_a = self.client.get("/devices", **self.auth_headers(owner_a))
-        self.assertEqual(len(resp_a.json()), 1)
-        self.assertEqual(resp_a.json()[0]["node_id"], 1)
-
-        resp_b = self.client.get("/devices", **self.auth_headers(owner_b))
-        self.assertEqual(len(resp_b.json()), 1)
-        self.assertEqual(resp_b.json()[0]["node_id"], 2)
-
-    def test_list_devices_requires_auth(self):
-        resp = self.client.get("/devices")
-        self.assertEqual(resp.status_code, 401)
-
-    def test_multiple_gateways_on_one_mesh_stay_simultaneously_allowed(self):
-        # Confirms the unique-while-allowed constraint is per device_id, and not per
-        # mesh. A mesh can have any number of distinct gateways at once.
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        self.create_gateway(owner, mesh, device_id=1)
-        self.create_gateway(owner, mesh, device_id=2)
-        self.create_gateway(owner, mesh, device_id=3)
-
-        resp = self.client.get("/devices", {"mesh_id": mesh["id"], "is_allowed": "true"}, **self.auth_headers(owner))
-
-        self.assertEqual(len(resp.json()), 3)
-        self.assertTrue(all(d["is_allowed"] for d in resp.json()))
-
-
-class DeviceRoleValidationTests(RegistryTestCase):
-    def test_create_device_rejects_neither_role_flag(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        resp = self.client.post(
-            "/devices", {"node_id": 1, "mesh_id": mesh["id"]}, format="json", **self.auth_headers(owner)
-        )
-        self.assertEqual(resp.status_code, 400)
-
-
-class DeviceGatewayTakeoverTests(RegistryTestCase):
-    """Reject/re-allow workflow - device_id uniqueness is enforced only among
-    allowed devices, so a rejected row doesn't block a new registration."""
-
-    def test_reject_gateway_publishes_delete_and_keeps_row(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        gateway = self.create_gateway(owner, mesh, device_id=1)
-
-        resp = self.client.put(
-            f"/devices/{gateway['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner)
-        )
-
-        self.assertEqual(resp.status_code, 200)
-        self.assertFalse(resp.json()["is_allowed"])
-        self.assertEqual(self.fake_publisher.publish_gateway_delete.call_count, 1)
-        get_resp = self.client.get(f"/devices/{gateway['uuid']}", **self.auth_headers(owner))
-        self.assertEqual(get_resp.status_code, 200)
-        self.assertFalse(get_resp.json()["is_allowed"])
-        self.assertEqual(len(self.client.get("/devices", **self.auth_headers(owner)).json()), 1)
-
-    def test_reallow_gateway_publishes_upsert(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        gateway = self.create_gateway(owner, mesh, device_id=1)
-        self.client.put(
-            f"/devices/{gateway['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner)
-        )
-
-        resp = self.client.put(
-            f"/devices/{gateway['uuid']}", {"is_allowed": True}, format="json", **self.auth_headers(owner)
-        )
-
-        self.assertEqual(resp.status_code, 200)
-        self.assertTrue(resp.json()["is_allowed"])
-        # once on create, once on this re-allow
-        self.assertEqual(self.fake_publisher.publish_gateway_upsert.call_count, 2)
-
-    def test_create_gateway_with_same_device_id_as_rejected_gateway_succeeds(self):
-        owner = self.create_owner()
-        mesh_a = self.create_mesh(owner, channel_id="A")
-        mesh_b = self.create_mesh(owner, channel_id="B")
-        old_gateway = self.create_gateway(owner, mesh_a, device_id=1)
-        self.client.put(
-            f"/devices/{old_gateway['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner)
-        )
-
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 1, "mesh_id": mesh_b["id"], "is_gateway": True},
-            format="json",
-            **self.auth_headers(owner),
-        )
-
-        self.assertEqual(resp.status_code, 201)
-        self.assertTrue(resp.json()["is_allowed"])
-        rows = self.client.get("/devices", **self.auth_headers(owner)).json()
-        allowed_rows = [r for r in rows if r["node_id"] == 1 and r["is_allowed"]]
-        self.assertEqual(len(allowed_rows), 1)
-        self.assertEqual(allowed_rows[0]["mesh_id"], mesh_b["id"])
-
-    def test_reallow_gateway_conflicts_with_currently_allowed_duplicate(self):
-        owner = self.create_owner()
-        mesh_a = self.create_mesh(owner, channel_id="A")
-        mesh_b = self.create_mesh(owner, channel_id="B")
-        gateway_a = self.create_gateway(owner, mesh_a, device_id=1)
-        self.client.put(
-            f"/devices/{gateway_a['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner)
-        )
-        self.create_gateway(owner, mesh_b, device_id=1)
-        self.fake_publisher.publish_gateway_upsert.reset_mock()
-
-        resp = self.client.put(
-            f"/devices/{gateway_a['uuid']}", {"is_allowed": True}, format="json", **self.auth_headers(owner)
-        )
-
-        self.assertEqual(resp.status_code, 409)
-        self.fake_publisher.publish_gateway_upsert.assert_not_called()
-
-    def test_reject_gateway_rolls_back_on_publish_failure(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        gateway = self.create_gateway(owner, mesh, device_id=1)
-        self.fake_publisher.publish_gateway_delete.side_effect = RuntimeError("kafka down")
-
-        resp = self.client.put(
-            f"/devices/{gateway['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner)
-        )
-
-        self.assertEqual(resp.status_code, 502)
-        self.fake_publisher.publish_gateway_delete.side_effect = None
-        get_resp = self.client.get(f"/devices/{gateway['uuid']}", **self.auth_headers(owner))
-        self.assertTrue(get_resp.json()["is_allowed"])
-
-    def test_reallow_gateway_rolls_back_on_publish_failure(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        gateway = self.create_gateway(owner, mesh, device_id=1)
-        self.client.put(
-            f"/devices/{gateway['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner)
-        )
-        self.fake_publisher.publish_gateway_upsert.side_effect = RuntimeError("kafka down")
-
-        resp = self.client.put(
-            f"/devices/{gateway['uuid']}", {"is_allowed": True}, format="json", **self.auth_headers(owner)
-        )
-
-        self.assertEqual(resp.status_code, 502)
-        self.fake_publisher.publish_gateway_upsert.side_effect = None
-        get_resp = self.client.get(f"/devices/{gateway['uuid']}", **self.auth_headers(owner))
-        self.assertFalse(get_resp.json()["is_allowed"])
-
-    def test_is_allowed_filter_on_list_devices(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        allowed_gateway = self.create_gateway(owner, mesh, device_id=1)
-        rejected_gateway = self.create_gateway(owner, mesh, device_id=2)
-        self.client.put(
-            f"/devices/{rejected_gateway['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner)
-        )
-
-        both = self.client.get("/devices", **self.auth_headers(owner)).json()
-        only_allowed = self.client.get("/devices", {"is_allowed": "true"}, **self.auth_headers(owner)).json()
-        only_rejected = self.client.get("/devices", {"is_allowed": "false"}, **self.auth_headers(owner)).json()
-
-        self.assertEqual(len(both), 2)
-        self.assertEqual([d["uuid"] for d in only_allowed], [allowed_gateway["uuid"]])
-        self.assertEqual([d["uuid"] for d in only_rejected], [rejected_gateway["uuid"]])
-
-
-class DeviceNodeCrudTests(RegistryTestCase):
-    def test_create_list_get_update_delete_node_round_trip(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        create_resp = self.client.post(
-            "/devices",
-            {
-                "node_id": 111,
-                "mesh_id": mesh["id"],
-                "is_gateway": False,
-                "admin_keys_b64": ["AAAA", "BBBB"],
-                "label": "gateway node",
-            },
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(create_resp.status_code, 201)
-        body = create_resp.json()
-        device_uuid = body["uuid"]
-        self.assertEqual(body["node_id"], 111)
-        self.assertTrue(body["is_allowed"])
-        self.assertEqual(body["admin_keys_b64"], ["AAAA", "BBBB"])  # echoed back - caller owns this device's mesh
-        # a node never touches Kafka on creation - only a gateway upsert does
-        self.fake_publisher.publish_gateway_upsert.assert_not_called()
-        self.assertEqual(_get_device_admin_keys(device_uuid), ["AAAA", "BBBB"])
-
-        list_resp = self.client.get("/devices?is_gateway=false", **self.auth_headers(owner))
-        self.assertEqual(len(list_resp.json()), 1)
-
-        get_resp = self.client.get(f"/devices/{device_uuid}", **self.auth_headers(owner))
-        self.assertEqual(get_resp.status_code, 200)
-        self.assertEqual(get_resp.json()["label"], "gateway node")
-
-        update_resp = self.client.put(
-            f"/devices/{device_uuid}", {"admin_keys_b64": ["CCCC"]}, format="json", **self.auth_headers(owner)
-        )
-        self.assertEqual(update_resp.status_code, 200)
-        self.assertEqual(update_resp.json()["admin_keys_b64"], ["CCCC"])
-        self.assertEqual(_get_device_admin_keys(device_uuid), ["CCCC"])
-
-        delete_resp = self.client.delete(f"/devices/{device_uuid}", **self.auth_headers(owner))
-        self.assertEqual(delete_resp.status_code, 204)
-        self.assertEqual(self.client.get("/devices", **self.auth_headers(owner)).json(), [])
-
-    def test_create_node_rejects_more_than_three_admin_keys(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 111, "mesh_id": mesh["id"], "is_gateway": False, "admin_keys_b64": ["A", "B", "C", "D"]},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(resp.status_code, 400)
-
-    def test_create_node_duplicate_device_id_conflict(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        self.create_node(owner, mesh, device_id=222)
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 222, "mesh_id": mesh["id"], "is_gateway": False},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(resp.status_code, 409)
-
-    def test_node_requires_auth(self):
-        self.assertEqual(
-            self.client.post(
-                "/devices",
-                {"node_id": 1, "mesh_id": "00000000-0000-0000-0000-000000000000", "is_gateway": False},
-                format="json",
-            ).status_code,
-            401,
-        )
-        self.assertEqual(self.client.get("/devices?is_gateway=false").status_code, 401)
-
-    def test_node_create_update_delete_require_mesh_ownership(self):
-        owner_a = self.create_owner(name="A", email="node-owner-a@example.com")
-        owner_b = self.create_owner(name="B", email="node-owner-b@example.com")
-        mesh = self.create_mesh(owner_a)
-
-        create_resp = self.client.post(
-            "/devices",
-            {"node_id": 333, "mesh_id": mesh["id"], "is_gateway": False},
-            format="json",
-            **self.auth_headers(owner_b),
-        )
-        self.assertEqual(create_resp.status_code, 403)
-
-        node = self.create_node(owner_a, mesh, device_id=333)
-        device_uuid = node["uuid"]
-
-        self.assertEqual(self.client.get(f"/devices/{device_uuid}", **self.auth_headers(owner_b)).status_code, 404)
-        self.assertEqual(
-            self.client.put(
-                f"/devices/{device_uuid}", {"label": "hijacked"}, format="json", **self.auth_headers(owner_b)
-            ).status_code,
-            403,
-        )
-        self.assertEqual(self.client.delete(f"/devices/{device_uuid}", **self.auth_headers(owner_b)).status_code, 403)
-
-        self.assertEqual(self.client.get(f"/devices/{device_uuid}", **self.auth_headers(owner_a)).status_code, 200)
-
-    def test_list_nodes_is_mesh_owner_scoped(self):
-        owner_a = self.create_owner(name="A", email="node-owner-a2@example.com")
-        owner_b = self.create_owner(name="B", email="node-owner-b2@example.com")
-        mesh_a = self.create_mesh(owner_a)
-        mesh_b = self.create_mesh(owner_b)
-        self.create_node(owner_a, mesh_a, device_id=1)
-        self.create_node(owner_b, mesh_b, device_id=2)
-
-        resp_a = self.client.get("/devices?is_gateway=false", **self.auth_headers(owner_a))
-        self.assertEqual(len(resp_a.json()), 1)
-        self.assertEqual(resp_a.json()[0]["node_id"], 1)
-
-
-class DeviceUniquenessTests(RegistryTestCase):
-    """Node numbers are unique per mesh; gateway numbers stay unique across meshes."""
-
-    def test_the_same_node_number_can_be_allowed_on_two_meshes(self):
-        owner_a = self.create_owner(name="A", email="uniq-node-a@example.com")
-        owner_b = self.create_owner(name="B", email="uniq-node-b@example.com")
-        self.create_node(owner_a, self.create_mesh(owner_a, channel_id="A"), device_id=431637602)
-
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 431637602, "mesh_id": self.create_mesh(owner_b, channel_id="B")["id"], "is_gateway": False},
-            format="json",
-            **self.auth_headers(owner_b),
-        )
-
-        self.assertEqual(resp.status_code, 201)
-
-    def test_the_same_gateway_number_cannot_be_allowed_on_two_meshes(self):
-        owner_a = self.create_owner(name="A", email="uniq-gw-a@example.com")
-        owner_b = self.create_owner(name="B", email="uniq-gw-b@example.com")
-        self.create_gateway(owner_a, self.create_mesh(owner_a, channel_id="A"), device_id=7)
-        self.fake_publisher.publish_gateway_upsert.reset_mock()
-
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 7, "mesh_id": self.create_mesh(owner_b, channel_id="B")["id"], "is_gateway": True},
-            format="json",
-            **self.auth_headers(owner_b),
-        )
-
-        self.assertEqual(resp.status_code, 409)
-        self.fake_publisher.publish_gateway_upsert.assert_not_called()
-
-    def test_a_node_may_share_its_number_with_a_gateway_elsewhere(self):
-        owner = self.create_owner()
-        self.create_gateway(owner, self.create_mesh(owner, channel_id="A"), device_id=9)
-
-        self.create_node(owner, self.create_mesh(owner, channel_id="B"), device_id=9)
-
-    def test_a_sighting_creates_a_node_already_allowed_on_another_mesh(self):
-        owner = self.create_owner()
-        mesh_a = self.create_mesh(owner, channel_id="A")
-        mesh_b = self.create_mesh(owner, channel_id="B")
-        self.create_node(owner, mesh_a, device_id=55)
-
-        _seed_device_sighting(mesh_b, 55)
-
-        self.assertTrue(Device.objects.filter(mesh_id=mesh_b["id"], device_id=55, is_allowed=True).exists())
-
-
-class DeviceNodeRejectionTests(RegistryTestCase):
-    """The mesh owner's reject/unreject lever for a node - distinct Kafka
-    topic/publisher calls from a gateway's is_allowed transition."""
-
-    def test_reject_node_publishes_node_reject_not_gateway_events(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-
-        resp = self.client.put(
-            f"/devices/{node['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner)
-        )
-
-        self.assertEqual(resp.status_code, 200)
-        self.assertFalse(resp.json()["is_allowed"])
-        self.assertEqual(self.fake_publisher.publish_node_reject.call_count, 1)
-        self.fake_publisher.publish_gateway_upsert.assert_not_called()
-        self.fake_publisher.publish_gateway_delete.assert_not_called()
-
-    def test_unreject_node_publishes_node_unreject(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-        self.client.put(f"/devices/{node['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner))
-
-        resp = self.client.put(
-            f"/devices/{node['uuid']}", {"is_allowed": True}, format="json", **self.auth_headers(owner)
-        )
-
-        self.assertEqual(resp.status_code, 200)
-        self.assertTrue(resp.json()["is_allowed"])
-        self.assertEqual(self.fake_publisher.publish_node_unreject.call_count, 1)
-
-    def test_reject_node_rolls_back_on_publish_failure(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-        self.fake_publisher.publish_node_reject.side_effect = RuntimeError("kafka down")
-
-        resp = self.client.put(
-            f"/devices/{node['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner)
-        )
-
-        self.assertEqual(resp.status_code, 502)
-        self.fake_publisher.publish_node_reject.side_effect = None
-        get_resp = self.client.get(f"/devices/{node['uuid']}", **self.auth_headers(owner))
-        self.assertTrue(get_resp.json()["is_allowed"])
-
-    def test_a_failed_reject_keeps_the_rest_of_the_request_unsaved(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1, label="before")
-        self.fake_publisher.publish_node_reject.side_effect = RuntimeError("kafka down")
-
-        resp = self.client.put(
-            f"/devices/{node['uuid']}", {"is_allowed": False, "label": "after"}, format="json", **self.auth_headers(owner)
-        )
-
-        self.assertEqual(resp.status_code, 502)
-        self.assertEqual(Device.objects.get(pk=node["uuid"]).label, "before")
-
-    def test_delete_rejected_node_publishes_unreject_to_clear_state(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-        self.client.put(f"/devices/{node['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner))
-        self.fake_publisher.publish_node_unreject.reset_mock()
-
-        resp = self.client.delete(f"/devices/{node['uuid']}", **self.auth_headers(owner))
-
-        self.assertEqual(resp.status_code, 204)
-        self.assertEqual(self.fake_publisher.publish_node_unreject.call_count, 1)
-
-    def test_delete_allowed_node_publishes_nothing(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-
-        resp = self.client.delete(f"/devices/{node['uuid']}", **self.auth_headers(owner))
-
-        self.assertEqual(resp.status_code, 204)
-        self.fake_publisher.publish_node_unreject.assert_not_called()
-        self.fake_publisher.publish_node_reject.assert_not_called()
-
-
-class DevicePasswordFieldTests(RegistryTestCase):
-    def test_node_get_and_list_include_admin_keys_for_the_owner(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=42, admin_keys_b64=["SECRET"])
-
-        self.assertEqual(
-            self.client.get(f"/devices/{node['uuid']}", **self.auth_headers(owner)).json()["admin_keys_b64"],
-            ["SECRET"],
-        )
-        self.assertEqual(
-            self.client.get("/devices?is_gateway=false", **self.auth_headers(owner)).json()[0]["admin_keys_b64"],
-            ["SECRET"],
-        )
-
-    def test_device_serializer_hides_admin_keys_from_a_non_owner_viewer(self):
-        # No HTTP route lets a non-superuser view a device they don't own at all
-        # (DeviceDetailView 403s first) - the superuser bypass case is covered in
-        # test_superuser.py. This exercises DeviceReadSerializer's own visibility
-        # rule directly, the thing that check ultimately depends on.
-        owner = self.create_owner()
-        other = self.create_owner(name="Other", email="device-admin-keys-other@example.com")
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=42, admin_keys_b64=["SECRET"])
-        device_obj = Device.objects.select_related("mesh").get(pk=uuid.UUID(node["uuid"]))
-
-        data = DeviceReadSerializer(device_obj, context={"viewer_id": other["id"]}).data
-        self.assertNotIn("admin_keys_b64", data)
-
-
-class DeviceCatalogTests(RegistryTestCase):
-    def test_list_mesh_devices_includes_gateway_and_sighted_node(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        self.create_gateway(owner, mesh, device_id=111)
-        _seed_device_sighting(mesh, device_id=222)
-        _seed_device_sighting(mesh, device_id=111)  # gateway also reported its own telemetry
-
-        resp = self.client.get(f"/meshes/{mesh['id']}/devices", **self.auth_headers(owner))
-        self.assertEqual(resp.status_code, 200)
-        by_device_id = {d["node_id"]: d for d in resp.json()}
-        self.assertEqual(set(by_device_id), {111, 222})
-        self.assertTrue(by_device_id[111]["is_gateway"])
-        self.assertFalse(by_device_id[222]["is_gateway"])
-        self.assertTrue(by_device_id[222]["is_allowed"])
-
-    def test_sighting_of_new_device_id_creates_allowed_node(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-
-        _seed_device_sighting(mesh, device_id=222)
-
-        device = Device.objects.get(mesh_id=uuid.UUID(mesh["id"]), device_id=222)
-        self.assertFalse(device.is_gateway)
-        self.assertTrue(device.is_allowed)
-        self.assertIsNotNone(device.last_seen)
-
-    def test_list_mesh_devices_is_owner_scoped(self):
-        owner_a = self.create_owner(name="A", email="dev-owner-a@example.com")
-        owner_b = self.create_owner(name="B", email="dev-owner-b@example.com")
-        mesh = self.create_mesh(owner_a)
-
-        self.assertEqual(self.client.get(f"/meshes/{mesh['id']}/devices").status_code, 404)
-        self.assertEqual(
-            self.client.get(f"/meshes/{mesh['id']}/devices", **self.auth_headers(owner_b)).status_code, 404
-        )
-        self.assertEqual(
-            self.client.get(f"/meshes/{mesh['id']}/devices", **self.auth_headers(owner_a)).status_code, 200
-        )
-
-    def test_delete_mesh_also_removes_its_devices(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        self.create_gateway(owner, mesh, device_id=111)
-        _seed_device_sighting(mesh, device_id=222)
-
-        resp = self.client.delete(f"/meshes/{mesh['id']}", **self.auth_headers(owner))
-        self.assertEqual(resp.status_code, 204)  # would 500 on an FK violation if devices weren't cascaded
-
-    def test_sighting_of_existing_device_bumps_last_seen_only(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-
-        _seed_device_sighting(mesh, device_id=333)
-        first = Device.objects.get(mesh_id=uuid.UUID(mesh["id"]), device_id=333)
-        created_at = first.created_at
-
-        _seed_device_sighting(mesh, device_id=333)
-        again = Device.objects.get(mesh_id=uuid.UUID(mesh["id"]), device_id=333)
-
-        self.assertEqual(again.id, first.id)
-        self.assertEqual(again.created_at, created_at)
-        self.assertGreaterEqual(again.last_seen, first.last_seen)
-
-    def test_sighting_does_not_touch_pre_registered_nodes_role_or_allow_state(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=444, admin_keys_b64=["AAAA"])
-        self.client.put(f"/devices/{node['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner))
-
-        _seed_device_sighting(mesh, device_id=444)
-
-        device = Device.objects.get(pk=uuid.UUID(node["uuid"]))
-        self.assertFalse(device.is_gateway)
-        self.assertFalse(device.is_allowed)  # sighting never re-allows a rejected device
-        self.assertEqual(list(device.admin_keys_b64), ["AAAA"])
-
-
-class DeviceTelemetryAutoFillTests(RegistryTestCase):
-    """Location and nodeinfo fields auto-fill from telemetry, but a PUT/POST
-    value sticks - see docs/architecture.md#device-registration-and-the-is-allowed-gate."""
-
-    def test_position_sighting_sets_latitude_and_longitude(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-
-        _seed_device_sighting(mesh, device_id=1, latitude=45.4642, longitude=9.19)
-
-        device = Device.objects.get(mesh_id=uuid.UUID(mesh["id"]), device_id=1)
-        self.assertEqual(device.latitude, 45.4642)
-        self.assertEqual(device.longitude, 9.19)
-        self.assertFalse(device.location_overridden)
-
-    def test_nodeinfo_sighting_sets_identity_fields_together(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-
-        _seed_device_sighting(
-            mesh, device_id=1, name="Alice Node", short_name="ALCE", hardware_type="TBEAM", role="CLIENT"
-        )
-
-        device = Device.objects.get(mesh_id=uuid.UUID(mesh["id"]), device_id=1)
-        self.assertEqual(device.name, "Alice Node")
-        self.assertEqual(device.short_name, "ALCE")
-        self.assertEqual(device.hardware_type, "TBEAM")
-        self.assertEqual(device.role, "CLIENT")
-        self.assertFalse(device.nodeinfo_overridden)
-
-    def test_put_location_pins_it_against_future_sightings(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-
-        put_resp = self.client.put(
-            f"/devices/{node['uuid']}",
-            {"latitude": 1.0, "longitude": 2.0},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(put_resp.status_code, 200)
-        self.assertTrue(put_resp.json()["location_overridden"])
-
-        _seed_device_sighting(mesh, device_id=1, latitude=99.0, longitude=99.0)
-
-        device = Device.objects.get(pk=uuid.UUID(node["uuid"]))
-        self.assertEqual(device.latitude, 1.0)
-        self.assertEqual(device.longitude, 2.0)
-
-    def test_put_single_nodeinfo_field_pins_the_whole_group(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-
-        put_resp = self.client.put(
-            f"/devices/{node['uuid']}", {"name": "Manual Name"}, format="json", **self.auth_headers(owner)
-        )
-        self.assertEqual(put_resp.status_code, 200)
-        self.assertTrue(put_resp.json()["nodeinfo_overridden"])
-
-        _seed_device_sighting(
-            mesh, device_id=1, name="Telemetry Name", short_name="TELE", hardware_type="TBEAM", role="CLIENT"
-        )
-
-        device = Device.objects.get(pk=uuid.UUID(node["uuid"]))
-        self.assertEqual(device.name, "Manual Name")
-        self.assertIsNone(device.hardware_type)  # never touched by the sighting either
-
-    def test_put_full_location_null_clears_and_reopens_auto_fill(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-        self.client.put(
-            f"/devices/{node['uuid']}", {"latitude": 1.0, "longitude": 2.0}, format="json", **self.auth_headers(owner)
-        )
-
-        clear_resp = self.client.put(
-            f"/devices/{node['uuid']}",
-            {"latitude": None, "longitude": None},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(clear_resp.status_code, 200)
-        self.assertFalse(clear_resp.json()["location_overridden"])
-        self.assertIsNone(clear_resp.json()["latitude"])
-
-        _seed_device_sighting(mesh, device_id=1, latitude=5.0, longitude=6.0)
-
-        device = Device.objects.get(pk=uuid.UUID(node["uuid"]))
-        self.assertEqual(device.latitude, 5.0)
-        self.assertEqual(device.longitude, 6.0)
-
-    def test_put_full_nodeinfo_null_clears_and_reopens_auto_fill(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-        self.client.put(
-            f"/devices/{node['uuid']}", {"name": "Manual Name"}, format="json", **self.auth_headers(owner)
-        )
-
-        clear_resp = self.client.put(
-            f"/devices/{node['uuid']}",
-            {"name": None, "short_name": None, "hardware_type": None, "role": None},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(clear_resp.status_code, 200)
-        self.assertFalse(clear_resp.json()["nodeinfo_overridden"])
-
-        _seed_device_sighting(mesh, device_id=1, name="Telemetry Name", hardware_type="TBEAM")
-
-        device = Device.objects.get(pk=uuid.UUID(node["uuid"]))
-        self.assertEqual(device.name, "Telemetry Name")
-        self.assertEqual(device.hardware_type, "TBEAM")
-
-    def test_post_with_location_sets_override_immediately(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 1, "mesh_id": mesh["id"], "is_gateway": False, "latitude": 1.0, "longitude": 2.0},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(resp.status_code, 201)
-        self.assertTrue(resp.json()["location_overridden"])
-
-        _seed_device_sighting(mesh, device_id=1, latitude=99.0, longitude=99.0)
-
-        device = Device.objects.get(pk=uuid.UUID(resp.json()["uuid"]))
-        self.assertEqual(device.latitude, 1.0)
-
-    def test_post_with_hardware_type_sets_nodeinfo_override_immediately(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 1, "mesh_id": mesh["id"], "is_gateway": False, "hardware_type": "TBEAM"},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(resp.status_code, 201)
-        self.assertTrue(resp.json()["nodeinfo_overridden"])
-
-    def test_read_serializer_includes_new_fields(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-
-        resp = self.client.get(f"/devices/{node['uuid']}", **self.auth_headers(owner))
-
-        body = resp.json()
-        for field in (
-            "latitude", "longitude", "location_overridden",
-            "name", "short_name", "hardware_type", "role", "nodeinfo_overridden",
-        ):
-            self.assertIn(field, body)
-
-    def test_put_latitude_without_longitude_returns_400(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=1)
-
-        resp = self.client.put(
-            f"/devices/{node['uuid']}", {"latitude": 1.0}, format="json", **self.auth_headers(owner)
-        )
-        self.assertEqual(resp.status_code, 400)
-
-    def test_post_latitude_without_longitude_returns_400(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-
-        resp = self.client.post(
-            "/devices",
-            {"node_id": 1, "mesh_id": mesh["id"], "is_gateway": False, "latitude": 1.0},
-            format="json",
-            **self.auth_headers(owner),
-        )
-        self.assertEqual(resp.status_code, 400)
-
-
-class OwnerDevicesTests(RegistryTestCase):
-    """GET /owners/me/devices"""
-
-    def test_requires_auth(self):
-        resp = self.client.get("/owners/me/devices")
-        self.assertEqual(resp.status_code, 401)
-
-    def test_lists_full_device_records(self):
-        """mesh_id is included alongside node_id since node_id alone isn't globally unique."""
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        self.create_gateway(owner, mesh, device_id=7, label="office gateway")
-
-        resp = self.client.get("/owners/me/devices", **self.auth_headers(owner))
-
-        self.assertEqual(resp.status_code, 200)
-        [device] = resp.json()["devices"]
-        self.assertEqual(device["mesh_id"], mesh["id"])
-        self.assertEqual(device["node_id"], 7)
-        self.assertEqual(device["label"], "office gateway")
-        self.assertTrue(device["is_gateway"])
-        self.assertEqual(device["admin_keys_b64"], [])  # the caller owns this device
-
-    def test_includes_own_gateway_and_seen_devices_only(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        self.create_gateway(owner, mesh, device_id=111)
-        _seed_device_sighting(mesh, device_id=222)
-
-        other_owner = self.create_owner(name="Other", email="devids-other@example.com")
-        other_mesh = self.create_mesh(other_owner, channel_id="OtherChan")
-        self.create_gateway(other_owner, other_mesh, device_id=999)
-
-        resp = self.client.get("/owners/me/devices", **self.auth_headers(owner))
-        self.assertEqual(resp.status_code, 200)
-        devices = resp.json()["devices"]
-        self.assertEqual({d["node_id"] for d in devices}, {111, 222})
-        self.assertTrue(all(d["mesh_id"] == mesh["id"] for d in devices))
-
-    def test_superuser_sees_every_device_id(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        self.create_gateway(owner, mesh, device_id=111)
-        _seed_device_sighting(mesh, device_id=222)
-
-        superuser = self.create_owner(name="Admin", email="devids-admin@example.com")
-        self.promote_to_superuser(superuser)
-
-        resp = self.client.get("/owners/me/devices", **self.auth_headers(superuser))
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual({d["node_id"] for d in resp.json()["devices"]}, {111, 222})
-
-    def test_owner_with_no_devices_gets_empty_list(self):
-        owner = self.create_owner()
-        resp = self.client.get("/owners/me/devices", **self.auth_headers(owner))
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json()["devices"], [])
-
-    def test_devices_includes_rejected_gateways_too(self):
-        # A rejected device still counts - telemetry collected while allowed
-        # stays visible after a later rejection.
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        allowed_gateway = self.create_gateway(owner, mesh, device_id=111)
-        rejected_gateway = self.create_gateway(owner, mesh, device_id=222)
-        self.client.put(
-            f"/devices/{rejected_gateway['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner)
-        )
-
-        resp = self.client.get("/owners/me/devices", **self.auth_headers(owner))
-
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(
-            {d["node_id"] for d in resp.json()["devices"]},
-            {allowed_gateway["node_id"], rejected_gateway["node_id"]},
-        )
-
-    def test_mesh_id_disambiguates_a_device_id_reused_across_meshes(self):
-        # A gateway's device_id is only unique among currently-*allowed* gateways
-        # (uq_devices_gateway_device_id_allowed) - once owner A's gateway is rejected,
-        # owner B's independent device can reuse the same device_id. Without
-        # mesh_id there'd be no way to tell the two apart - see
-        # docs/architecture.md#readings-authentication.
-        owner_a = self.create_owner(name="A", email="devids-dup-a@example.com")
-        mesh_a = self.create_mesh(owner_a, channel_id="ChanA")
-        gateway_a = self.create_gateway(owner_a, mesh_a, device_id=111)
-        self.client.put(
-            f"/devices/{gateway_a['uuid']}", {"is_allowed": False}, format="json", **self.auth_headers(owner_a)
-        )
-
-        owner_b = self.create_owner(name="B", email="devids-dup-b@example.com")
-        mesh_b = self.create_mesh(owner_b, channel_id="ChanB")
-        self.create_gateway(owner_b, mesh_b, device_id=111)
-
-        superuser = self.create_owner(name="Admin", email="devids-dup-admin@example.com")
-        self.promote_to_superuser(superuser)
-
-        resp = self.client.get("/owners/me/devices", **self.auth_headers(superuser))
-
-        self.assertEqual(resp.status_code, 200)
-        pairs = {(d["mesh_id"], d["node_id"]) for d in resp.json()["devices"]}
-        self.assertEqual(pairs, {(mesh_a["id"], 111), (mesh_b["id"], 111)})
-
-
-class DeviceTelemetryVariantIdsTests(RegistryTestCase):
+class DeviceTestCase(RegistryTestCase):
     def setUp(self):
         super().setUp()
         self.owner = self.create_owner()
         self.mesh = self.create_mesh(self.owner)
+
+    def put(self, device, body, owner=None):
+        return self.client.put(f"/devices/{device['uuid']}", body, format="json", **self.auth_headers(owner or self.owner))
+
+    def post(self, body, owner=None):
+        return self.client.post("/devices", body, format="json", **self.auth_headers(owner or self.owner))
+
+    def device(self, created) -> Device:
+        return Device.objects.get(pk=uuid.UUID(created["uuid"]))
+
+
+class DeviceLifecycleTests(DeviceTestCase):
+    def test_a_gateway_is_published_on_create_and_delete_but_not_on_a_label_change(self):
+        resp = self.post({"node_id": 123, "mesh_id": self.mesh["id"], "is_gateway": True, "label": "initial"})
+
+        body = resp.json()
+        self.assertEqual((resp.status_code, body["node_id"], body["is_gateway"], body["is_allowed"]), (201, 123, True, True))
+        self.assertEqual(self.fake_publisher.publish_gateway_upsert.call_count, 1)
+        self.assertEqual(self.put(body, {"label": "updated"}).json()["label"], "updated")
+        # The decoder's state has no label.
+        self.assertEqual(self.fake_publisher.publish_gateway_upsert.call_count, 1)
+        self.assertEqual(self.client.delete(f"/devices/{body['uuid']}", **self.auth_headers(self.owner)).status_code, 204)
+        self.assertEqual(self.fake_publisher.publish_gateway_delete.call_count, 1)
+        self.assertEqual(self.client.get("/devices", **self.auth_headers(self.owner)).json(), [])
+
+    def test_a_node_keeps_its_admin_keys_and_never_reaches_kafka_on_create(self):
+        node = self.create_node(self.owner, self.mesh, device_id=111, admin_keys_b64=["AAAA", "BBBB"])
+
+        self.assertEqual(node["admin_keys_b64"], ["AAAA", "BBBB"])
+        self.fake_publisher.publish_gateway_upsert.assert_not_called()
+        self.assertEqual(self.put(node, {"admin_keys_b64": ["CCCC"]}).json()["admin_keys_b64"], ["CCCC"])
+        self.assertEqual(list(self.device(node).admin_keys_b64), ["CCCC"])
+        listed = self.client.get("/devices?is_gateway=false", **self.auth_headers(self.owner)).json()
+        self.assertEqual(listed[0]["admin_keys_b64"], ["CCCC"])
+
+    def test_admin_keys_are_hidden_from_anyone_but_the_owner(self):
+        # No route shows a plain owner someone else's device, so the serializer's own rule is checked.
+        other = self.create_owner(name="Other", email="other@example.com")
+        node = self.create_node(self.owner, self.mesh, device_id=42, admin_keys_b64=["SECRET"])
+        device = Device.objects.select_related("mesh").get(pk=uuid.UUID(node["uuid"]))
+
+        self.assertNotIn("admin_keys_b64", DeviceReadSerializer(device, context={"viewer_id": other["id"]}).data)
+
+    def test_invalid_registrations_are_refused_and_publish_nothing(self):
+        other = self.create_owner(name="Other", email="other@example.com")
+        self.create_gateway(self.owner, self.mesh, device_id=1)
+        self.create_node(self.owner, self.mesh, device_id=2)
+        self.fake_publisher.reset_mock()
+        mesh = self.mesh["id"]
+        cases = [
+            ("unknown mesh", {"node_id": 9, "mesh_id": ZERO, "is_gateway": True}, self.owner, 404),
+            ("someone else's mesh", {"node_id": 9, "mesh_id": mesh, "is_gateway": True}, other, 403),
+            ("no role", {"node_id": 9, "mesh_id": mesh}, self.owner, 400),
+            ("four admin keys", {"node_id": 9, "mesh_id": mesh, "is_gateway": False, "admin_keys_b64": list("ABCD")}, self.owner, 400),
+            ("latitude without longitude", {"node_id": 9, "mesh_id": mesh, "is_gateway": False, "latitude": 1.0}, self.owner, 400),
+            ("taken gateway number", {"node_id": 1, "mesh_id": mesh, "is_gateway": True}, self.owner, 409),
+            ("taken node number", {"node_id": 2, "mesh_id": mesh, "is_gateway": False}, self.owner, 409),
+        ]
+        for label, body, owner, status in cases:
+            # A conflict surfaces as a database error; the savepoint keeps the next case usable.
+            with self.subTest(label), transaction.atomic():
+                self.assertEqual(self.post(body, owner).status_code, status)
+        self.fake_publisher.publish_gateway_upsert.assert_not_called()
+        node = self.create_node(self.owner, self.mesh, device_id=3)
+        self.assertEqual(self.put(node, {"latitude": 1.0}).status_code, 400)
+
+    def test_another_owner_can_neither_see_nor_change_a_device(self):
+        other = self.create_owner(name="Other", email="other@example.com")
+        other_mesh = self.create_mesh(other, channel_id="B")
+        self.create_gateway(other, other_mesh, device_id=2)
+        gateway = self.create_gateway(self.owner, self.mesh, device_id=1)
+
+        self.assertEqual(self.client.get(f"/devices/{gateway['uuid']}", **self.auth_headers(other)).status_code, 404)
+        self.assertEqual(self.put(gateway, {"label": "hijacked"}, owner=other).status_code, 403)
+        self.assertEqual(self.client.delete(f"/devices/{gateway['uuid']}", **self.auth_headers(other)).status_code, 403)
+        self.assertEqual(self.client.get(f"/meshes/{self.mesh['id']}/devices", **self.auth_headers(other)).status_code, 404)
+        for query in ("", "?is_gateway=true"):
+            listed = self.client.get(f"/devices{query}", **self.auth_headers(self.owner)).json()
+            self.assertEqual([d["node_id"] for d in listed], [1])
+        self.assertEqual(self.client.get(f"/devices/{ZERO}", **self.auth_headers(self.owner)).status_code, 404)
+
+    def test_the_list_filters_by_mesh_and_by_allowed(self):
+        mesh_b = self.create_mesh(self.owner, channel_id="B")
+        allowed = self.create_gateway(self.owner, self.mesh, device_id=1)
+        rejected = self.create_gateway(self.owner, self.mesh, device_id=2)
+        elsewhere = self.create_gateway(self.owner, mesh_b, device_id=3)
+        self.put(rejected, {"is_allowed": False})
+
+        ids = {name: d["uuid"] for name, d in (("allowed", allowed), ("rejected", rejected), ("elsewhere", elsewhere))}
+        cases = [
+            ({}, {"allowed", "rejected", "elsewhere"}),
+            ({"mesh_id": mesh_b["id"]}, {"elsewhere"}),
+            ({"is_allowed": "true"}, {"allowed", "elsewhere"}),
+            ({"is_allowed": "false"}, {"rejected"}),
+        ]
+        for params, expected in cases:
+            with self.subTest(params):
+                listed = self.client.get("/devices", params, **self.auth_headers(self.owner)).json()
+                self.assertEqual({d["uuid"] for d in listed}, {ids[name] for name in expected})
+
+
+class DeviceAllowTests(DeviceTestCase):
+    """A gateway's key and a node's rejection live in the decoder, so each change is published."""
+
+    def test_allowing_and_rejecting_publishes_what_the_decoder_needs(self):
+        gateway = self.create_gateway(self.owner, self.mesh, device_id=1)
+        node = self.create_node(self.owner, self.mesh, device_id=2)
+        cases = [
+            ("reject a gateway", gateway, False, "publish_gateway_delete"),
+            ("allow a gateway again", gateway, True, "publish_gateway_upsert"),
+            ("reject a node", node, False, "publish_node_reject"),
+            ("allow a node again", node, True, "publish_node_unreject"),
+        ]
+        for label, device, allowed, published in cases:
+            with self.subTest(label):
+                self.fake_publisher.reset_mock()
+                resp = self.put(device, {"is_allowed": allowed})
+                self.assertEqual(resp.json()["is_allowed"], allowed)
+                calls = {name: getattr(self.fake_publisher, name).call_count for name in (
+                    "publish_gateway_upsert", "publish_gateway_delete", "publish_node_reject", "publish_node_unreject")}
+                self.assertEqual({name for name, n in calls.items() if n}, {published})
+        # A rejected device is kept, so its history stays readable.
+        self.assertEqual(len(self.client.get("/devices", **self.auth_headers(self.owner)).json()), 2)
+
+    def test_deleting_a_node_lifts_its_rejection_only_if_it_had_one(self):
+        rejected = self.create_node(self.owner, self.mesh, device_id=1)
+        allowed = self.create_node(self.owner, self.mesh, device_id=2)
+        self.put(rejected, {"is_allowed": False})
+
+        for node, unrejects in ((allowed, 0), (rejected, 1)):
+            self.fake_publisher.reset_mock()
+            self.assertEqual(self.client.delete(f"/devices/{node['uuid']}", **self.auth_headers(self.owner)).status_code, 204)
+            self.assertEqual(self.fake_publisher.publish_node_unreject.call_count, unrejects)
+
+    def test_a_failed_publish_saves_nothing_of_the_request(self):
+        gateway = self.create_gateway(self.owner, self.mesh, device_id=1)
+        rejected_gateway = self.create_gateway(self.owner, self.mesh, device_id=2)
+        self.put(rejected_gateway, {"is_allowed": False})
+        node = self.create_node(self.owner, self.mesh, device_id=3, label="before")
+        cases = [
+            ("reject a gateway", gateway, {"is_allowed": False}, "publish_gateway_delete", True),
+            ("allow a gateway again", rejected_gateway, {"is_allowed": True}, "publish_gateway_upsert", False),
+            ("reject a node, renaming it", node, {"is_allowed": False, "label": "after"}, "publish_node_reject", True),
+        ]
+        for label, device, body, failing, still_allowed in cases:
+            with self.subTest(label):
+                getattr(self.fake_publisher, failing).side_effect = RuntimeError("kafka down")
+                self.assertEqual(self.put(device, body).status_code, 502)
+                getattr(self.fake_publisher, failing).side_effect = None
+                self.assertEqual(self.device(device).is_allowed, still_allowed)
+        self.assertEqual(self.device(node).label, "before")
+
+        self.fake_publisher.publish_gateway_upsert.side_effect = RuntimeError("kafka down")
+        resp = self.post({"node_id": 9, "mesh_id": self.mesh["id"], "is_gateway": True})
+        self.assertEqual(resp.status_code, 502)
+        self.assertFalse(Device.objects.filter(device_id=9).exists())
+
+
+class DeviceNumberTests(DeviceTestCase):
+    """Node numbers are unique per mesh; a gateway's number is unique among allowed gateways everywhere."""
+
+    def test_which_numbers_can_be_shared(self):
+        other = self.create_owner(name="Other", email="other@example.com")
+        other_mesh = self.create_mesh(other, channel_id="B")
+        self.create_node(self.owner, self.mesh, device_id=5)
+        self.create_gateway(self.owner, self.mesh, device_id=7)
+        self.fake_publisher.reset_mock()
+        cases = [
+            ("a node number on another mesh", {"node_id": 5, "is_gateway": False}, 201),
+            ("a gateway number on another mesh", {"node_id": 7, "is_gateway": True}, 409),
+            ("a gateway's number for a node elsewhere", {"node_id": 7, "is_gateway": False}, 201),
+        ]
+        for label, body, status in cases:
+            with self.subTest(label), transaction.atomic():
+                self.assertEqual(self.post({**body, "mesh_id": other_mesh["id"]}, other).status_code, status)
+        self.fake_publisher.publish_gateway_upsert.assert_not_called()
+
+        # A sighting registers a node even when its number is allowed on another mesh.
+        _sighting(other_mesh, 99)
+        self.create_node(self.owner, self.mesh, device_id=99)
+        self.assertEqual(Device.objects.filter(device_id=99, is_allowed=True).count(), 2)
+
+    def test_a_rejected_gateway_frees_its_number_until_it_is_allowed_again(self):
+        mesh_b = self.create_mesh(self.owner, channel_id="B")
+        old = self.create_gateway(self.owner, self.mesh, device_id=1)
+        self.put(old, {"is_allowed": False})
+
+        self.assertEqual(self.post({"node_id": 1, "mesh_id": mesh_b["id"], "is_gateway": True}).status_code, 201)
+        self.fake_publisher.reset_mock()
+        self.assertEqual(self.put(old, {"is_allowed": True}).status_code, 409)
+        self.fake_publisher.publish_gateway_upsert.assert_not_called()
+
+
+class DeviceRoleChangeTests(DeviceTestCase):
+    def test_changing_role_moves_the_device_between_gateway_keys_and_node_rejections(self):
+        cases = [
+            ("node to gateway", False, True, {"is_gateway": True}, {"publish_gateway_upsert"}),
+            ("gateway to node", True, True, {"is_gateway": False}, {"publish_gateway_delete"}),
+            ("rejected gateway to rejected node", True, False, {"is_gateway": False}, {"publish_node_reject"}),
+            ("rejected node to allowed gateway", False, False, {"is_gateway": True, "is_allowed": True},
+             {"publish_node_unreject", "publish_gateway_upsert"}),
+        ]
+        for n, (label, is_gateway, allowed, body, published) in enumerate(cases):
+            with self.subTest(label):
+                create = self.create_gateway if is_gateway else self.create_node
+                device = create(self.owner, self.mesh, device_id=10 + n)
+                if not allowed:
+                    self.put(device, {"is_allowed": False})
+                self.fake_publisher.reset_mock()
+
+                resp = self.put(device, body).json()
+
+                self.assertEqual(resp["is_gateway"], body["is_gateway"])
+                self.assertEqual(resp["is_allowed"], body.get("is_allowed", allowed))
+
+                calls = {name for name in ("publish_gateway_upsert", "publish_gateway_delete", "publish_node_reject",
+                                           "publish_node_unreject") if getattr(self.fake_publisher, name).called}
+                self.assertEqual(calls, published)
+
+    def test_a_gateway_number_allowed_elsewhere_conflicts(self):
+        self.create_gateway(self.owner, self.create_mesh(self.owner, channel_id="B"), device_id=7)
+        node = self.create_node(self.owner, self.mesh, device_id=7)
+        self.fake_publisher.reset_mock()
+
+        self.assertEqual(self.put(node, {"is_gateway": True}).status_code, 409)
+        self.fake_publisher.publish_gateway_upsert.assert_not_called()
+        self.assertFalse(self.device(node).is_gateway)
+
+    def test_a_failed_publish_restores_the_decoder_or_says_it_may_not_match(self):
+        gateway = self.create_gateway(self.owner, self.mesh, device_id=7)
+        self.fake_publisher.reset_mock()
+        self.fake_publisher.publish_node_reject.side_effect = RuntimeError("kafka down")
+
+        resp = self.put(gateway, {"is_gateway": False, "is_allowed": False})
+
+        self.assertEqual(resp.status_code, 502)
+        self.assertEqual((self.device(gateway).is_gateway, self.device(gateway).is_allowed), (True, True))
+        # The key removed first is registered again.
+        self.assertEqual(self.fake_publisher.publish_gateway_upsert.call_count, 1)
+        self.assertNotIn("may no longer match", resp.json()["detail"])
+
+        self.fake_publisher.publish_gateway_upsert.side_effect = RuntimeError("kafka still down")
+        resp = self.put(gateway, {"is_gateway": False, "is_allowed": False})
+        self.assertIn("may no longer match", resp.json()["detail"])
+        self.assertTrue(self.device(gateway).is_gateway)
+
+
+class DeviceSightingTests(DeviceTestCase):
+    def test_a_sighting_registers_an_unknown_node_and_only_bumps_a_known_one(self):
+        rejected = self.create_node(self.owner, self.mesh, device_id=444, admin_keys_b64=["AAAA"])
+        self.put(rejected, {"is_allowed": False})
+        self.create_gateway(self.owner, self.mesh, device_id=111)
+
+        _sighting(self.mesh, 222)
+        first = Device.objects.get(device_id=222)
+        _sighting(self.mesh, 222)
+        _sighting(self.mesh, 111)
+        _sighting(self.mesh, 444)
+
+        again = Device.objects.get(device_id=222)
+        self.assertEqual((again.id, again.created_at, again.is_gateway, again.is_allowed), (first.id, first.created_at, False, True))
+        self.assertGreaterEqual(again.last_seen, first.last_seen)
+        # A sighting never re-allows a rejected device, nor changes its role or keys.
+        known = self.device(rejected)
+        self.assertEqual((known.is_gateway, known.is_allowed, list(known.admin_keys_b64)), (False, False, ["AAAA"]))
+        listed = {d["node_id"]: d["is_gateway"] for d in self.client.get(
+            f"/meshes/{self.mesh['id']}/devices", **self.auth_headers(self.owner)).json()}
+        self.assertEqual(listed, {111: True, 222: False, 444: False})
+        self.assertEqual(self.client.delete(f"/meshes/{self.mesh['id']}", **self.auth_headers(self.owner)).status_code, 204)
+
+    def test_sightings_fill_location_and_identity_until_they_are_set_by_hand(self):
+        groups = [
+            ("location", "location_overridden", {"latitude": 1.0, "longitude": 2.0},
+             {"latitude": 45.5, "longitude": 9.2}, {"latitude": None, "longitude": None}),
+            # One field set by hand pins the whole group.
+            ("identity", "nodeinfo_overridden", {"name": "Manual"},
+             {"name": "Telemetry", "short_name": "TELE", "hardware_type": "TBEAM", "role": "CLIENT"},
+             {"name": None, "short_name": None, "hardware_type": None, "role": None}),
+        ]
+        for n, (label, flag, manual, telemetry, cleared) in enumerate(groups):
+            with self.subTest(label):
+                _sighting(self.mesh, 10 + n, **telemetry)
+                filled = Device.objects.get(device_id=10 + n)
+                self.assertEqual({k: getattr(filled, k) for k in telemetry}, telemetry)
+                self.assertFalse(getattr(filled, flag))
+
+                node = self.create_node(self.owner, self.mesh, device_id=20 + n)
+                self.assertTrue(self.put(node, manual).json()[flag])
+                _sighting(self.mesh, 20 + n, **telemetry)
+                # The whole group stays as set by hand, the fields not given included.
+                pinned = {k: manual.get(k) for k in telemetry}
+                self.assertEqual({k: getattr(self.device(node), k) for k in telemetry}, pinned)
+
+                self.assertFalse(self.put(node, cleared).json()[flag])
+                _sighting(self.mesh, 20 + n, **telemetry)
+                self.assertEqual({k: getattr(self.device(node), k) for k in telemetry}, telemetry)
+
+                # Set on creation, it is pinned from the start.
+                resp = self.post({"node_id": 30 + n, "mesh_id": self.mesh["id"], "is_gateway": False, **manual})
+                self.assertTrue(resp.json()[flag])
+                _sighting(self.mesh, 30 + n, **telemetry)
+                self.assertEqual({k: getattr(self.device(resp.json()), k) for k in telemetry}, pinned)
+
+
+class OwnerDevicesTests(DeviceTestCase):
+    """GET /owners/me/devices: every device on the caller's meshes, rejected ones included."""
+
+    def test_an_owner_gets_their_devices_and_a_superuser_everyone_s(self):
+        gateway = self.create_gateway(self.owner, self.mesh, device_id=111, label="office")
+        rejected = self.create_gateway(self.owner, self.mesh, device_id=222)
+        self.put(rejected, {"is_allowed": False})
+        _sighting(self.mesh, 333)
+        # Once rejected, a gateway's number is free for someone else: mesh_id tells the two apart.
+        other = self.create_owner(name="Other", email="other@example.com")
+        other_mesh = self.create_mesh(other, channel_id="B")
+        self.create_gateway(other, other_mesh, device_id=222)
+        admin = self.create_owner(name="Admin", email="admin@example.com")
+        self.promote_to_superuser(admin)
+
+        mine = self.client.get("/owners/me/devices", **self.auth_headers(self.owner)).json()["devices"]
+        self.assertEqual({(d["mesh_id"], d["node_id"]) for d in mine}, {(self.mesh["id"], n) for n in (111, 222, 333)})
+        office = next(d for d in mine if d["uuid"] == gateway["uuid"])
+        self.assertEqual((office["label"], office["is_gateway"], office["admin_keys_b64"]), ("office", True, []))
+        everyone = self.client.get("/owners/me/devices", **self.auth_headers(admin)).json()["devices"]
+        self.assertEqual(
+            {(d["mesh_id"], d["node_id"]) for d in everyone},
+            {(self.mesh["id"], n) for n in (111, 222, 333)} | {(other_mesh["id"], 222)},
+        )
+
+
+class DeviceTelemetryVariantIdsTests(DeviceTestCase):
+    def setUp(self):
+        super().setUp()
         self.env = TelemetryVariant.objects.create(payload_kind="telemetry:environment_metrics")
         self.air = TelemetryVariant.objects.create(payload_kind="telemetry:air_quality_metrics")
         self.both = self.create_node(self.owner, self.mesh, device_id=1)
         self.env_only = self.create_node(self.owner, self.mesh, device_id=2)
-        self.neither = self.create_node(self.owner, self.mesh, device_id=3)
+        self.create_node(self.owner, self.mesh, device_id=3)
         for device, variant in ((self.both, self.env), (self.both, self.air), (self.env_only, self.env)):
             DeviceTelemetryVariant.objects.create(device_id=device["uuid"], telemetry_variant=variant)
 
-    def _node_ids(self, path, **params):
-        resp = self.client.get(path, params, **self.auth_headers(self.owner))
-        self.assertEqual(resp.status_code, 200, resp.content)
-        return {d["node_id"] for d in resp.json()}
-
-    def test_list_records_carry_reported_variant_ids_in_first_seen_order(self):
+    def test_records_carry_the_reported_variants_in_first_seen_order(self):
+        env, air = str(self.env.id), str(self.air.id)
         for path in ("/devices", f"/meshes/{self.mesh['id']}/devices"):
-            by_node = {d["node_id"]: d for d in self.client.get(path, **self.auth_headers(self.owner)).json()}
-            self.assertEqual(by_node[1]["telemetry_variant_ids"], [str(self.env.id), str(self.air.id)])
-            self.assertEqual(by_node[2]["telemetry_variant_ids"], [str(self.env.id)])
-            self.assertEqual(by_node[3]["telemetry_variant_ids"], [])
+            by_node = {d["node_id"]: d["telemetry_variant_ids"] for d in self.client.get(path, **self.auth_headers(self.owner)).json()}
+            self.assertEqual(by_node, {1: [env, air], 2: [env], 3: []})
+        detail = self.client.get(f"/devices/{self.env_only['uuid']}", **self.auth_headers(self.owner)).json()
+        self.assertEqual(detail["telemetry_variant_ids"], [env])
 
-    def test_detail_record_carries_reported_variant_ids(self):
-        resp = self.client.get(f"/devices/{self.env_only['uuid']}", **self.auth_headers(self.owner))
-        self.assertEqual(resp.json()["telemetry_variant_ids"], [str(self.env.id)])
-
-    def test_list_fetches_variant_links_in_one_query_regardless_of_device_count(self):
+    def test_the_list_fetches_variants_in_one_query_regardless_of_device_count(self):
         def queries():
             with CaptureQueriesContext(connection) as captured:
                 self.client.get("/devices", **self.auth_headers(self.owner))
@@ -1061,113 +395,10 @@ class DeviceTelemetryVariantIdsTests(RegistryTestCase):
         for path in ("/devices", f"/meshes/{self.mesh['id']}/devices"):
             for value, expected in cases:
                 with self.subTest(path=path, value=value):
-                    self.assertEqual(self._node_ids(path, telemetry_variant=value), expected)
-
-    def test_malformed_filter_is_rejected(self):
-        for value in (f"has_some_of:{self.env.id}", "has_any_of:not-a-uuid", "has_any_of:"):
-            with self.subTest(value=value):
+                    resp = self.client.get(path, {"telemetry_variant": value}, **self.auth_headers(self.owner))
+                    self.assertEqual({d["node_id"] for d in resp.json()}, expected)
+        for value in (f"has_some_of:{env}", "has_any_of:not-a-uuid", "has_any_of:"):
+            with self.subTest(malformed=value):
                 resp = self.client.get("/devices", {"telemetry_variant": value}, **self.auth_headers(self.owner))
                 self.assertEqual(resp.status_code, 400)
                 self.assertIn("telemetry_variant", resp.json())
-
-
-class DeviceRoleChangeTests(RegistryTestCase):
-    def _put(self, owner, device, body):
-        return self.client.put(f"/devices/{device['uuid']}", body, format="json", **self.auth_headers(owner))
-
-    def test_turning_a_node_into_a_gateway_registers_its_key(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=7)
-
-        resp = self._put(owner, node, {"is_gateway": True})
-
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertTrue(resp.json()["is_gateway"])
-        self.assertEqual(self.fake_publisher.publish_gateway_upsert.call_count, 1)
-        self.fake_publisher.publish_node_unreject.assert_not_called()
-
-    def test_turning_a_gateway_into_a_node_removes_its_key(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        gateway = self.create_gateway(owner, mesh, device_id=7)
-
-        resp = self._put(owner, gateway, {"is_gateway": False})
-
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertFalse(resp.json()["is_gateway"])
-        self.assertEqual(self.fake_publisher.publish_gateway_delete.call_count, 1)
-        self.fake_publisher.publish_node_reject.assert_not_called()
-
-    def test_a_rejected_gateway_becomes_a_rejected_node(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        gateway = self.create_gateway(owner, mesh, device_id=7)
-        self._put(owner, gateway, {"is_allowed": False})
-        self.fake_publisher.publish_gateway_delete.reset_mock()
-
-        resp = self._put(owner, gateway, {"is_gateway": False})
-
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.fake_publisher.publish_gateway_delete.assert_not_called()
-        self.assertEqual(self.fake_publisher.publish_node_reject.call_count, 1)
-
-    def test_a_rejected_node_allowed_as_a_gateway_in_one_request(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        node = self.create_node(owner, mesh, device_id=7)
-        self._put(owner, node, {"is_allowed": False})
-
-        resp = self._put(owner, node, {"is_gateway": True, "is_allowed": True})
-
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(self.fake_publisher.publish_node_unreject.call_count, 1)
-        self.assertEqual(self.fake_publisher.publish_gateway_upsert.call_count, 1)
-
-    def test_a_gateway_node_number_already_allowed_elsewhere_conflicts(self):
-        owner = self.create_owner()
-        mesh_a = self.create_mesh(owner, channel_id="A")
-        mesh_b = self.create_mesh(owner, channel_id="B")
-        self.create_gateway(owner, mesh_a, device_id=7)
-        node = self.create_node(owner, mesh_b, device_id=7)
-        self.fake_publisher.publish_gateway_upsert.reset_mock()
-
-        resp = self._put(owner, node, {"is_gateway": True})
-
-        self.assertEqual(resp.status_code, 409, resp.content)
-        self.fake_publisher.publish_gateway_upsert.assert_not_called()
-        self.assertFalse(Device.objects.get(pk=uuid.UUID(node["uuid"])).is_gateway)
-
-    def test_a_failed_publish_changes_nothing_and_restores_the_decoder(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        gateway = self.create_gateway(owner, mesh, device_id=7)
-        self.fake_publisher.publish_gateway_upsert.reset_mock()
-        self.fake_publisher.publish_node_reject.side_effect = RuntimeError("kafka down")
-
-        resp = self._put(owner, gateway, {"is_gateway": False, "is_allowed": False})
-
-        self.assertEqual(resp.status_code, 502, resp.content)
-        self.fake_publisher.publish_node_reject.side_effect = None
-        device = Device.objects.get(pk=uuid.UUID(gateway["uuid"]))
-        self.assertTrue(device.is_gateway)
-        self.assertTrue(device.is_allowed)
-        # The key removed first is registered again.
-        self.assertEqual(self.fake_publisher.publish_gateway_upsert.call_count, 1)
-
-    def test_a_failed_restore_says_the_decoder_may_not_match(self):
-        owner = self.create_owner()
-        mesh = self.create_mesh(owner)
-        gateway = self.create_gateway(owner, mesh, device_id=7)
-        self.fake_publisher.publish_node_reject.side_effect = RuntimeError("kafka down")
-        self.fake_publisher.publish_gateway_upsert.side_effect = RuntimeError("kafka still down")
-
-        resp = self._put(owner, gateway, {"is_gateway": False, "is_allowed": False})
-
-        self.fake_publisher.publish_node_reject.side_effect = None
-        self.fake_publisher.publish_gateway_upsert.side_effect = None
-        self.assertEqual(resp.status_code, 502, resp.content)
-        self.assertIn("may no longer match", resp.json()["detail"])
-        self.assertNotIn("nothing changed", resp.json()["detail"])
-        device = Device.objects.get(pk=uuid.UUID(gateway["uuid"]))
-        self.assertTrue(device.is_gateway)

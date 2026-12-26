@@ -410,14 +410,9 @@ class DataDeletionRunTests(LifecycleTestCase):
         self.assertEqual(self.deletion.status, "done")
         self.assertEqual(self.fake_store.delete_mesh_readings.call_args.args[0], self.mesh_id)
 
-    def test_only_superusers_run_deletions(self):
-        self.assertEqual(self.run_now(owner=self.operator).status_code, 403)
-        self.deletion.refresh_from_db()
-        self.assertGreater(self.deletion.delete_after, timezone.now())
-
-    def test_a_deletion_that_is_not_pending_is_refused(self):
+    def test_only_a_pending_deletion_that_exists_can_be_run(self):
+        self.assertEqual(self.run_now(deletion_id="00000000-0000-0000-0000-000000000000").status_code, 404)
         DataDeletion.objects.filter(pk=self.deletion.pk).update(status="cancelled")
-
         self.assertEqual(self.run_now().status_code, 409)
 
     def test_a_failure_stays_pending_and_due_for_the_next_minute(self):
@@ -443,9 +438,6 @@ class DataDeletionRunTests(LifecycleTestCase):
 
         self.deletion.refresh_from_db()
         self.assertEqual(self.deletion.status, "cancelled")
-
-    def test_an_unknown_deletion_is_not_found(self):
-        self.assertEqual(self.run_now(deletion_id="00000000-0000-0000-0000-000000000000").status_code, 404)
 
 
 MESH = "5b1f3c1e-8a55-4a8e-9a0f-1d2b3c4d5e6f"
@@ -545,12 +537,9 @@ class SinkSessionTests(SimpleTestCase):
 
         self.assertEqual(data_lifecycle.discard_stale_sink_sessions(self.NOW), 3)
         self.assertEqual(self.discarded(), ["old", "full", "slow-but-online"])
-
-    @override_settings(SINKS_MAX_OFFLINE_HOURS=0, SINKS_MAX_QUEUED=0)
-    def test_zero_turns_both_limits_off(self):
-        self.emqx.sink_sessions.return_value = [self.session("old", offline_hours=1000, queued=10**6)]
-
-        self.assertEqual(data_lifecycle.discard_stale_sink_sessions(self.NOW), 0)
+        # Zero turns both limits off.
+        with override_settings(SINKS_MAX_OFFLINE_HOURS=0, SINKS_MAX_QUEUED=0):
+            self.assertEqual(data_lifecycle.discard_stale_sink_sessions(self.NOW), 0)
 
     def test_one_failure_does_not_stop_the_others(self):
         self.emqx.sink_sessions.return_value = [self.session("a", offline_hours=30), self.session("b", offline_hours=30)]
@@ -558,15 +547,12 @@ class SinkSessionTests(SimpleTestCase):
 
         self.assertEqual(data_lifecycle.discard_stale_sink_sessions(self.NOW), 1)
 
-    def test_an_unreachable_broker_skips_the_step(self):
-        self.emqx.sink_sessions.side_effect = RuntimeError("emqx down")
-
-        self.assertEqual(data_lifecycle.discard_stale_sink_sessions(self.NOW), 0)
-
-    def test_nothing_runs_without_emqx(self):
+    def test_the_step_is_skipped_without_emqx_or_when_it_is_unreachable(self):
         with patch.dict("os.environ", {"REGISTRY__EMQX_API_URL": ""}):
             self.assertEqual(data_lifecycle.discard_stale_sink_sessions(self.NOW), 0)
         self.emqx.sink_sessions.assert_not_called()
+        self.emqx.sink_sessions.side_effect = RuntimeError("emqx down")
+        self.assertEqual(data_lifecycle.discard_stale_sink_sessions(self.NOW), 0)
 
 
 class SinkRuleTests(SimpleTestCase):
@@ -583,29 +569,23 @@ class SinkRuleTests(SimpleTestCase):
             target.start()
             self.addCleanup(target.stop)
 
-    def test_a_missing_rule_is_restored_and_counted(self):
+    def test_a_missing_rule_is_restored_and_counted_and_rules_in_place_count_nothing(self):
         self.emqx.apply_sink_namespace.return_value = True
-
         with patch.object(data_lifecycle.log, "warning") as warning:
             self.assertEqual(data_lifecycle.restore_sink_rules(), 1)
         warning.assert_called_once_with("sink_rules_restored")
 
-    def test_rules_in_place_count_nothing(self):
         self.emqx.apply_sink_namespace.return_value = False
-
         self.assertEqual(data_lifecycle.restore_sink_rules(), 0)
 
-    def test_an_unreachable_broker_skips_the_step(self):
-        self.emqx.apply_sink_namespace.side_effect = RuntimeError("emqx down")
-
-        self.assertEqual(data_lifecycle.restore_sink_rules(), 0)
-
-    def test_nothing_runs_without_sinks_or_emqx(self):
+    def test_the_step_is_skipped_without_sinks_or_emqx_or_when_it_is_unreachable(self):
         with patch.object(data_lifecycle.Sink.objects, "exists", return_value=False):
             self.assertEqual(data_lifecycle.restore_sink_rules(), 0)
         with patch.dict("os.environ", {"REGISTRY__EMQX_API_URL": ""}):
             self.assertEqual(data_lifecycle.restore_sink_rules(), 0)
         self.emqx.apply_sink_namespace.assert_not_called()
+        self.emqx.apply_sink_namespace.side_effect = RuntimeError("emqx down")
+        self.assertEqual(data_lifecycle.restore_sink_rules(), 0)
 
 
 class _Stop(Exception):

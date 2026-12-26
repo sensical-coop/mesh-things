@@ -6,16 +6,15 @@ from django.core.management import call_command
 from registry.management.commands.publish_quality_config import publish_all
 from registry.models import Device, DeviceTelemetryVariant, Measurement, TelemetryVariant, TelemetryVariantMeasurement
 
-from .helpers import RegistryTestCase
+from .helpers import SeededCatalogTestCase
 
 
-class QualityConfigPublishTests(RegistryTestCase):
+class QualityConfigPublishTests(SeededCatalogTestCase):
     """Catalog edits must reach the stream checks' config - that's what makes
     the registry catalog the single source of truth for quality thresholds."""
 
     def setUp(self):
         super().setUp()
-        call_command("seed_measurement_catalog", stdout=StringIO())
         self.variant = TelemetryVariant.objects.get(payload_kind="telemetry:environment_metrics")
         self.link = TelemetryVariantMeasurement.objects.get(
             telemetry_variant=self.variant, measurement_type__field_name="temperature"
@@ -136,12 +135,11 @@ class QualityConfigPublishTests(RegistryTestCase):
         self.assertEqual((measurement.valid_min, measurement.valid_max), (-40, 85))
 
 
-class PublishQualityConfigCommandTests(RegistryTestCase):
+class PublishQualityConfigCommandTests(SeededCatalogTestCase):
     """A fresh install publishes nothing until the catalog is edited, so the command fills the topic."""
 
     def setUp(self):
         super().setUp()
-        call_command("seed_measurement_catalog", stdout=StringIO())
         self.fake_publisher.reset_mock()
 
     def test_every_catalog_channel_is_published(self):

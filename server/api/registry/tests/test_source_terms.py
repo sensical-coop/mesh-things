@@ -23,33 +23,27 @@ class SourceTermsTestCase(RegistryTestCase):
 
 
 class ServingTests(SourceTermsTestCase):
-    def test_operators_get_the_terms_in_their_locale(self):
-        resp = self.client.get("/sources/terms?locale=es", **self.auth_headers(self.operator))
-
-        self.assertEqual(resp.status_code, 200)
-        body = resp.json()
-        self.assertEqual((body["version"], body["locale"]), (SOURCE_VERSION, "es"))
-        self.assertEqual(
-            [s["id"] for s in body["statements"]],
-            ["controller", "authority", "lawfulBasis", "minimisation", "sensitive"],
-        )
-
-    def test_an_unknown_locale_falls_back_to_english(self):
-        self.assertEqual(
-            self.client.get("/sources/terms?locale=fr", **self.auth_headers(self.operator)).json()["locale"], "en"
-        )
-
-    def test_members_cannot_read_the_terms(self):
-        member = self.create_owner(name="Member", email="terms-member@example.com")
-
-        self.assertEqual(self.client.get("/sources/terms", **self.auth_headers(member)).status_code, 403)
-
     @override_settings(DATA_RETENTION_DAYS=365, DATA_DELETION_GRACE_DAYS=30)
-    def test_the_footnote_states_the_retention_period(self):
-        footnote = self.client.get("/sources/terms", **self.auth_headers(self.operator)).json()["footnote"]
-
-        self.assertIn("365 days", footnote)
-        self.assertIn("30 days", footnote)
+    def test_each_kind_of_terms_is_served_in_the_callers_locale_with_its_retention(self):
+        headers = self.auth_headers(self.operator)
+        cases = [
+            ("source", "/sources/terms", headers, terms.VERSIONS[TermsKind.SOURCE],
+             ["controller", "authority", "lawfulBasis", "minimisation", "sensitive"], ["365 d", "30 d"]),
+            ("mesh", "/meshes/terms", headers, terms.VERSIONS[TermsKind.MESH],
+             ["controller", "lawfulBasis", "minimisation", "sensitive"], ["365 d"]),
+            # Anyone may read the account terms, and they carry no retention period.
+            ("account", "/terms", {}, terms.VERSIONS[TermsKind.ACCOUNT], ["terms", "privacy"], []),
+        ]
+        for kind, url, auth, version, statements, retention in cases:
+            with self.subTest(kind):
+                body = self.client.get(f"{url}?locale=es", **auth).json()
+                self.assertEqual((body["version"], body["locale"]), (version, "es"))
+                self.assertEqual([s["id"] for s in body["statements"]], statements)
+                for period in retention:
+                    self.assertIn(period, body["footnote"])
+                if not retention:
+                    self.assertNotIn("365", body["footnote"])
+                self.assertEqual(self.client.get(f"{url}?locale=fr", **auth).json()["locale"], "en")
 
 
 class AcceptanceOnCreateTests(SourceTermsTestCase):
@@ -68,10 +62,25 @@ class AcceptanceOnCreateTests(SourceTermsTestCase):
         self.assertEqual(resp.json()["terms_accepted_version"], SOURCE_VERSION)
         self.assertNotIn("terms_version", resp.json())
 
-    def test_a_missing_or_stale_version_is_refused(self):
-        self.assertIn("terms_version", self.post_source(terms_version=None).json())
-        self.assertEqual(self.post_source(terms_version="sources-2020-01").status_code, 400)
+    def test_a_missing_stale_or_wrong_kind_of_version_is_refused(self):
+        account = {"name": "X", "email": "x@example.com", "password": self.DEFAULT_PASSWORD}
+        mesh = {"channel_id": "LongFast", "psk_b64": "AQ=="}
+        cases = [
+            ("a source without terms", "/sources", {"server": "r.example.org:1883", "topic": "msh/EU/#"}),
+            ("a stale source version", "/sources", {"server": "r.example.org:1883", "topic": "msh/EU/#", "terms_version": "sources-2020-01"}),
+            ("a mesh without terms", "/meshes", mesh),
+            ("a stale mesh version", "/meshes", {**mesh, "terms_version": "meshes-2020-01"}),
+            ("the account version for a mesh", "/meshes", {**mesh, "terms_version": terms.VERSIONS[TermsKind.ACCOUNT]}),
+            ("a signup without terms", "/owners", account),
+            ("the mesh version for a signup", "/owners", {**account, "terms_version": terms.VERSIONS[TermsKind.MESH]}),
+        ]
+        for label, url, body in cases:
+            with self.subTest(label):
+                resp = self.client.post(url, body, format="json", **self.auth_headers(self.operator))
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn("terms_version", resp.json())
         self.assertFalse(Source.objects.exists())
+        self.assertFalse(Owner.objects.filter(email="x@example.com").exists())
         self.fake_emqx.apply_source.assert_not_called()
 
     def test_a_failed_bridge_keeps_neither_the_source_nor_the_acceptance(self):
@@ -123,15 +132,13 @@ class RenewalTests(SourceTermsTestCase):
             **self.auth_headers(owner or self.operator),
         )
 
-    def test_renewing_adds_an_acceptance(self):
-        self.assertEqual(self.renew().status_code, 201)
-        self.assertEqual(TermsAcceptance.objects.filter(source_id=self.source["id"]).count(), 2)
-
-    def test_only_the_creating_operator_can_renew(self):
+    def test_only_the_creating_operator_renews_adding_an_acceptance(self):
         admin = self.create_owner(name="Admin", email="terms-admin@example.com")
         self.promote_to_superuser(admin)
 
         self.assertEqual(self.renew(owner=admin).status_code, 403)
+        self.assertEqual(self.renew().status_code, 201)
+        self.assertEqual(TermsAcceptance.objects.filter(source_id=self.source["id"]).count(), 2)
 
     def test_renewing_a_paused_source_restarts_it_and_cancels_its_deletions(self):
         mesh = self.create_mesh(self.operator)
@@ -171,52 +178,30 @@ class SourceApiFixesTests(SourceTermsTestCase):
         self.assertEqual(listed[0]["status"], "disconnected")
         self.fake_emqx.source_status.assert_not_called()
 
-    def test_a_paused_source_reads_paused(self):
+    def test_a_paused_source_reads_paused_and_takes_no_new_meshes(self):
         source = self.post_source().json()
         Source.objects.filter(pk=source["id"]).update(paused_at=timezone.now() - timedelta(days=1))
 
         self.assertEqual(self.client.get("/sources", **self.auth_headers(self.operator)).json()[0]["status"], "paused")
-        self.assertEqual(
-            self.client.get(f"/sources/{source['id']}", **self.auth_headers(self.operator)).json()["status"], "paused"
+        self.assertEqual(self.client.get(f"/sources/{source['id']}", **self.auth_headers(self.operator)).json()["status"], "paused")
+        resp = self.client.post(
+            "/meshes", {**MESH_TERMS, "channel_id": "X", "psk_b64": "AQ==", "source_id": source["id"]},
+            format="json", **self.auth_headers(self.operator),
         )
-
-    def test_a_password_needs_a_username(self):
-        self.assertEqual(self.post_source(password="secret").json(), {"username": ["A password needs a username."]})
-        source = self.post_source(username="u", password="secret").json()
-
-        resp = self.client.put(
-            f"/sources/{source['id']}", {"username": ""}, format="json", **self.auth_headers(self.operator)
-        )
-
         self.assertEqual(resp.status_code, 400)
 
-    def test_a_username_alone_is_accepted(self):
-        resp = self.post_source(username="meshdev")
-
-        self.assertEqual(resp.status_code, 201)
+    def test_a_password_needs_a_username_and_an_empty_password_removes_it(self):
+        self.assertEqual(self.post_source(password="secret").json(), {"username": ["A password needs a username."]})
+        self.assertEqual(self.post_source(username="meshdev").status_code, 201)
         self.assertEqual(self.fake_emqx.apply_source.call_args.args[0].username, "meshdev")
-
-    def test_an_empty_password_removes_it(self):
         source = self.post_source(username="u", password="secret").json()
+        url = f"/sources/{source['id']}"
 
-        self.client.put(f"/sources/{source['id']}", {"password": ""}, format="json", **self.auth_headers(self.operator))
-
+        self.assertEqual(self.client.put(url, {"username": ""}, format="json", **self.auth_headers(self.operator)).status_code, 400)
+        self.client.put(url, {"password": ""}, format="json", **self.auth_headers(self.operator))
         stored = Source.objects.get(pk=source["id"])
         self.assertEqual((stored.username, stored.password), ("u", None))
         self.assertIsNone(self.fake_emqx.apply_source.call_args.args[0].password)
-
-    def test_a_paused_source_cannot_take_new_meshes(self):
-        source = self.post_source().json()
-        Source.objects.filter(pk=source["id"]).update(paused_at=timezone.now())
-
-        resp = self.client.post(
-            "/meshes",
-            {**MESH_TERMS, "channel_id": "X", "psk_b64": "AQ==", "source_id": source["id"]},
-            format="json",
-            **self.auth_headers(self.operator),
-        )
-
-        self.assertEqual(resp.status_code, 400)
 
     def test_superusers_see_the_source_of_a_mesh_they_do_not_own(self):
         source = self.post_source().json()
@@ -233,16 +218,6 @@ class SourceApiFixesTests(SourceTermsTestCase):
 
 
 class AccountTermsTests(RegistryTestCase):
-    def test_anyone_can_read_the_account_terms(self):
-        body = self.client.get("/terms?locale=es").json()
-
-        self.assertEqual((body["version"], body["locale"]), (terms.VERSIONS[TermsKind.ACCOUNT], "es"))
-        self.assertEqual([s["id"] for s in body["statements"]], ["terms", "privacy"])
-
-    @override_settings(DATA_RETENTION_DAYS=180)
-    def test_the_account_terms_carry_no_retention_period(self):
-        self.assertNotIn("180", self.client.get("/terms").json()["footnote"])
-
     @override_settings(DATA_RETENTION_DAYS=180)
     def test_signing_up_records_an_account_acceptance_that_never_lapses(self):
         owner = self.create_owner(name="Signup", email="terms-signup@example.com")
@@ -254,53 +229,19 @@ class AccountTermsTests(RegistryTestCase):
         me = self.client.get("/owners/me", **self.auth_headers(owner)).json()
         self.assertEqual(me["terms_accepted_version"], terms.VERSIONS[TermsKind.ACCOUNT])
 
-    def test_signing_up_without_the_terms_is_refused(self):
-        resp = self.client.post(
-            "/owners", {"name": "No", "email": "terms-none@example.com", "password": self.DEFAULT_PASSWORD}, format="json"
-        )
-
-        self.assertIn("terms_version", resp.json())
-        self.assertFalse(Owner.objects.filter(email="terms-none@example.com").exists())
-
-    def test_the_mesh_version_is_not_the_account_version(self):
-        resp = self.client.post(
-            "/owners",
-            {
-                "name": "X",
-                "email": "terms-x@example.com",
-                "password": self.DEFAULT_PASSWORD,
-                "terms_version": terms.VERSIONS[TermsKind.MESH],
-            },
-            format="json",
-        )
-
-        self.assertEqual(resp.status_code, 400)
-
-    def test_an_owner_accepts_changed_account_terms(self):
-        owner = self.create_owner(name="Renew", email="terms-renew@example.com")
-
-        resp = self.client.post(
-            "/owners/me/terms-acceptance",
-            {"terms_version": terms.VERSIONS[TermsKind.ACCOUNT]},
-            format="json",
-            **self.auth_headers(owner),
-        )
-
-        self.assertEqual(resp.status_code, 201)
-        self.assertEqual(TermsAcceptance.objects.filter(owner_id=owner["id"], kind="account").count(), 2)
-
     def test_the_profile_reports_when_the_account_terms_were_last_accepted(self):
         owner = self.create_owner(name="When", email="terms-when@example.com")
         profile = lambda: self.client.get("/owners/me", **self.auth_headers(owner)).json()
         first = TermsAcceptance.objects.get(owner_id=owner["id"], kind="account")
         self.assertEqual(profile()["terms_accepted_at"], first.accepted_at.isoformat().replace("+00:00", "Z"))
 
-        self.client.post(
+        resp = self.client.post(
             "/owners/me/terms-acceptance",
             {"terms_version": terms.VERSIONS[TermsKind.ACCOUNT]},
             format="json",
             **self.auth_headers(owner),
         )
+        self.assertEqual(resp.status_code, 201)
         latest = TermsAcceptance.objects.filter(owner_id=owner["id"], kind="account").latest("accepted_at")
         self.assertGreater(latest.accepted_at, first.accepted_at)
         self.assertEqual(profile()["terms_accepted_at"], latest.accepted_at.isoformat().replace("+00:00", "Z"))
@@ -321,16 +262,6 @@ class MeshTermsTests(RegistryTestCase):
         body = {"channel_id": "LongFast", "psk_b64": "AQ==", **fields}
         return self.client.post("/meshes", body, format="json", **self.auth_headers(owner or self.owner))
 
-    def test_verified_owners_read_the_mesh_terms(self):
-        body = self.client.get("/meshes/terms", **self.auth_headers(self.owner)).json()
-
-        self.assertEqual(body["version"], MESH_VERSION)
-        self.assertEqual([s["id"] for s in body["statements"]], ["controller", "lawfulBasis", "minimisation", "sensitive"])
-
-    @override_settings(DATA_RETENTION_DAYS=180)
-    def test_the_mesh_terms_state_the_period(self):
-        self.assertIn("180 days", self.client.get("/meshes/terms", **self.auth_headers(self.owner)).json()["footnote"])
-
     @override_settings(DATA_RETENTION_DAYS=180)
     def test_a_default_broker_mesh_records_its_acceptance(self):
         resp = self.post_mesh(terms_version=MESH_VERSION, terms_locale="es")
@@ -342,11 +273,6 @@ class MeshTermsTests(RegistryTestCase):
         self.assertEqual(resp.json()["terms_accepted_version"], MESH_VERSION)
         self.assertIsNotNone(resp.json()["terms_expires_at"])
         self.assertIsNone(resp.json()["paused_at"])
-
-    def test_a_default_broker_mesh_needs_its_terms(self):
-        self.assertIn("terms_version", self.post_mesh().json())
-        self.assertEqual(self.post_mesh(terms_version="meshes-2020-01").status_code, 400)
-        self.assertEqual(self.post_mesh(terms_version=terms.VERSIONS[TermsKind.ACCOUNT]).status_code, 400)
 
     def test_a_mesh_on_a_source_ignores_the_mesh_terms(self):
         self.promote_to_operator(self.owner)

@@ -24,6 +24,18 @@ Any change to the API's schema (an endpoint, a parameter, a serializer field, or
 `__version__` in `server/mesh_things/src/mesh_things/__init__.py` and is followed by
 `scripts/regen-client-schema.sh`, so the mesh-things package stays in sync. CI fails otherwise.
 
+## Tests
+
+Test behaviour that could break, not what the framework or a field definition already guarantees.
+
+- One test per behaviour. Variations of the same check (each invalid input, each role, each
+  route) go in one table-driven test with `subTest`, not in a test each.
+- Who may call a route is checked once, in `registry/tests/test_access.py`: a new route must
+  refuse anonymous callers unless it is listed as public there, and a route for operators or
+  superusers is added to its table. Feature tests then check what each role sees, not 401s and 403s.
+- No tests of `__str__` wording, admin labels, or output that nothing reads.
+- Build fixtures once per class (`setUpTestData`) when the tests only read them.
+
 ## Comments and Docstrings
 
 Keep comments and docstrings concise, purposeful, and non-verbose.
