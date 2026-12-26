@@ -490,6 +490,27 @@ class DataStoreTests(SimpleTestCase):
             self.store.delete_mesh_readings('x" OR _measurement="y', datetime.now(dt_timezone.utc))
         self.delete_api.delete.assert_not_called()
 
+    def test_an_unreachable_archive_fails_the_deletion_and_says_how_to_turn_it_off(self):
+        from botocore.exceptions import EndpointConnectionError
+
+        self.s3.get_paginator.return_value.paginate.side_effect = EndpointConnectionError(
+            endpoint_url="http://minio:9000/archive"
+        )
+
+        with self.assertRaises(RuntimeError) as raised:
+            self.store.delete_mesh_readings(MESH, datetime(2026, 1, 1, 10, 30, tzinfo=dt_timezone.utc))
+
+        self.assertIn("leave S3_WRITER__BUCKET blank", str(raised.exception))
+        self.s3.delete_objects.assert_not_called()
+
+    def test_without_an_archive_bucket_only_influxdb_is_deleted(self):
+        self.store.archive_bucket = ""
+
+        self.store.delete_mesh_readings(MESH, datetime(2026, 1, 1, 10, 30, tzinfo=dt_timezone.utc))
+
+        self.assertTrue(self.delete_api.delete.called)
+        self.s3.get_paginator.assert_not_called()
+
     def test_objects_the_archive_did_not_delete_fail_the_deletion(self):
         # S3 answers 200 and lists the keys it kept, so they have to be read from the response.
         self.s3.delete_objects.return_value = {"Errors": [{"Key": _key("2026-01-01", 9), "Code": "AccessDenied", "Message": "no"}]}
