@@ -65,6 +65,17 @@ class MeshTests(RegistryTestCase):
         self.assertEqual(self.fake_publisher.publish_node_unreject.call_count, 1)
         self.assertEqual(self.client.get("/devices", **self.auth_headers(self.owner)).json(), [])
 
+    def test_a_mesh_whose_gateway_key_cannot_be_removed_is_kept(self):
+        mesh = self.create_mesh(self.owner)
+        self.create_gateway(self.owner, mesh, device_id=1)
+        self.fake_publisher.publish_gateway_delete.side_effect = RuntimeError("kafka down")
+
+        resp = self.client.delete(f"/meshes/{mesh['id']}", **self.auth_headers(self.owner))
+
+        self.fake_publisher.publish_gateway_delete.side_effect = None
+        self.assertEqual(resp.status_code, 502)
+        self.assertTrue(Mesh.objects.filter(pk=mesh["id"], devices__device_id=1).exists())
+
     def test_a_new_mesh_runs_the_default_protocol_which_viewers_see_too(self):
         mesh = self.create_mesh(self.owner)
         self.assertEqual((mesh["protocol"], mesh["protocol_status"], mesh["protocol_sunset"]), ("2.8", "current", None))

@@ -172,3 +172,12 @@ class ChangePasswordTests(RegistryTestCase):
         for password, status in ((self.DEFAULT_PASSWORD, 401), (NEW_PASSWORD, 200)):
             resp = self.client.post("/owners/login", {"email": "alice@example.com", "password": password}, format="json")
             self.assertEqual(resp.status_code, status)
+
+    def test_an_api_key_client_changes_the_password_and_keeps_its_key(self):
+        owner = self.create_owner(name="Bob", email="bob@example.com")
+
+        self.assertEqual(self.change(self.DEFAULT_PASSWORD, NEW_PASSWORD, **self.auth_headers(owner)).status_code, 200)
+
+        self.assertEqual(self.client.get("/owners/me", **self.auth_headers(owner)).status_code, 200)
+        resp = self.client.post("/owners/login", {"email": "bob@example.com", "password": NEW_PASSWORD}, format="json")
+        self.assertEqual(resp.status_code, 200)
