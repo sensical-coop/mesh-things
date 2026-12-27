@@ -93,13 +93,22 @@ from(bucket: "{self.bucket}")
                 point = point.field(name, float(value))
         self._write_api.write(bucket=self.bucket, record=point)
 
-    def read_alarms(self, bucket: str, start: datetime, stop: datetime, detector: str | None = None) -> list[dict]:
-        """Alarms stored in `bucket` between two instants, oldest first."""
-        detector_filter = f' and r.detector == "{validate_ident(detector, "detector")}"' if detector else ""
+    def read_alarms(
+        self,
+        bucket: str,
+        start: datetime,
+        stop: datetime,
+        detector: str | None = None,
+        device: tuple[str, int] | None = None,
+    ) -> list[dict]:
+        """Alarms stored in `bucket` between two instants, oldest first, of one (mesh_id, node_id) if given."""
+        filters = f' and r.detector == "{validate_ident(detector, "detector")}"' if detector else ""
+        if device:
+            filters += f' and r.mesh_id == "{validate_mesh_id(device[0])}" and r.node_id == "{int(device[1])}"'
         flux = f'''
 from(bucket: "{bucket}")
   |> range(start: {_rfc3339(start)}, stop: {_rfc3339(stop)})
-  |> filter(fn: (r) => r._measurement == "{ALARMS}" and r._field == "message"{detector_filter})
+  |> filter(fn: (r) => r._measurement == "{ALARMS}" and r._field == "message"{filters})
   |> group()
   |> sort(columns: ["_time"])
 '''

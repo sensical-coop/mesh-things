@@ -70,9 +70,20 @@ class FakeRegistry:
 class FakeInflux:
     def __init__(self):
         self.series = []
+        # When the device's absence alarms were raised, and when its other channels reported.
+        self.absences = []
+        self.other_readings = []
 
     def read_channel(self, *_):
         return self.series
+
+    def read_alarms(self, bucket, start, stop, detector, device):
+        assert (detector, device) == ("absence", ("m", 1))
+        return [{"time": t} for t in self.absences if start <= t < stop]
+
+    def first_reading_after(self, mesh_id, node_id, start, stop):
+        times = sorted([t for t, _ in self.series] + self.other_readings)
+        return next((t for t in times if start <= t < stop), None)
 
     def write_quality_metric(self, *_):
         pass
@@ -173,19 +184,47 @@ def test_a_low_ratio_alarms_once_while_it_stays_low(worker):
     assert publisher.alarms[0]["value"] < 0.8
 
 
-def test_a_gap_absence_already_covers_does_not_alarm(worker):
-    influx, publisher = worker(interval=300, absence=900)
-    influx.series = _every(5, START, START + timedelta(hours=10)) + _every(
-        5, START + timedelta(hours=10, minutes=45), START + timedelta(hours=24)
-    )
+def test_only_a_gap_that_absence_reported_is_left_out(worker):
+    # Without an absence alarm, the device published its other channels during the gap.
+    for absences, alarms in (([], 1), ([START + timedelta(hours=10, minutes=16)], 0)):
+        influx, publisher = worker(interval=300, absence=900)
+        influx.absences = absences
+        influx.series = _every(5, START, START + timedelta(hours=10)) + _every(
+            5, START + timedelta(hours=10, minutes=45), START + timedelta(hours=24)
+        )
 
+        tasks.check_completeness("d")
+
+        assert len(publisher.alarms) == alarms
+
+
+def test_an_absence_from_before_the_window_counts_while_the_device_stays_silent(worker):
+    # The channel reports during the last 12 h of the window only.
+    for other_readings, alarms in (([], 0), ([START - timedelta(hours=1)], 1)):
+        influx, publisher = worker(interval=300, absence=900)
+        influx.absences = [START - timedelta(hours=5)]
+        influx.other_readings = other_readings
+        influx.series = _every(5, START + timedelta(hours=12), START + timedelta(hours=24))
+
+        tasks.check_completeness("d")
+
+        assert len(publisher.alarms) == alarms
+
+
+def test_a_rule_created_again_alarms_again(worker):
+    influx, publisher = worker(interval=300)
+    influx.series = _every(10, START, START + timedelta(hours=24))
     tasks.check_completeness("d")
 
-    assert publisher.alarms == []
+    worker.registry.rules[0]["id"] = "c2"
+    tasks.check_completeness("d")
+
+    assert [alarm["rule_id"] for alarm in publisher.alarms] == ["c", "c2"]
 
 
 def test_a_shorter_silence_rule_than_the_reading_interval_does_not_hide_missing_readings(worker):
     influx, publisher = worker(interval=300, absence=60)
+    influx.absences = [t + timedelta(minutes=2) for t, _ in _every(10, START, START + timedelta(hours=24))]
     # Half the expected readings: every 10 min hole outlasts the silence rule, but not 3 intervals.
     influx.series = _every(10, START, START + timedelta(hours=24))
 
@@ -243,6 +282,7 @@ def test_the_ratio_is_not_applied_to_slow_devices(worker):
 def test_an_outage_absence_reported_does_not_lower_the_ratio(worker):
     influx, publisher = worker(interval=300, absence=900)
     # Silent 8 h: 67% of the day, but absence already covered those hours.
+    influx.absences = [START + timedelta(hours=10, minutes=16)]
     influx.series = _every(5, START, START + timedelta(hours=10)) + _every(
         5, START + timedelta(hours=18), START + timedelta(hours=24)
     )

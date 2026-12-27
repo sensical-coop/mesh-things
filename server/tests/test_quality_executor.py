@@ -10,7 +10,7 @@ from quality_worker.executor import (
     completeness_applies,
     derived_reading_interval,
     gaps_over,
-    silent_seconds,
+    reported_seconds,
 )
 
 START = datetime(2026, 9, 1, tzinfo=timezone.utc)
@@ -73,14 +73,25 @@ class TestGapsOver:
         assert len(gaps_over(series, limit_seconds=3600)) == 2
 
 
-class TestSilentSeconds:
-    def test_counts_only_silences_over_the_limit(self):
-        series = _series([1.0] * 3, interval_seconds=300) + _series([1.0] * 3, interval_seconds=300, offset_seconds=4000)
-        assert silent_seconds(series, START, limit_seconds=900) == 3400
+class TestReportedSeconds:
+    # Readings every 5 min, with a gap of 3400 s after 600 s and one of 1000 s after 4600 s.
+    SERIES = (
+        _series([1.0] * 3, interval_seconds=300)
+        + _series([1.0] * 3, interval_seconds=300, offset_seconds=4000)
+        + _series([1.0], offset_seconds=5600)
+    )
+
+    @pytest.mark.parametrize(
+        "raised, limit, expected",
+        [([], 900, 0), ([1500], 900, 3400), ([1500, 5500], 900, 4400), ([1500, 5500], 1200, 3400)],
+    )
+    def test_counts_gaps_over_the_limit_with_an_absence_alarm(self, raised, limit, expected):
+        absences = [START + timedelta(seconds=s) for s in raised]
+        assert reported_seconds(self.SERIES, START, absences, limit) == expected
 
     def test_includes_a_silence_before_the_first_reading(self):
         series = _series([1.0] * 3, interval_seconds=300, offset_seconds=3600)
-        assert silent_seconds(series, START, limit_seconds=900) == 3600
+        assert reported_seconds(series, START, [START], limit_seconds=900) == 3600
 
 
 @pytest.mark.parametrize(

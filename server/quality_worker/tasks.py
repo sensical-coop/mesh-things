@@ -23,7 +23,8 @@ from .executor import (
     completeness_applies,
     derived_reading_interval,
     gaps_over,
-    silent_seconds,
+    reported_seconds,
+    reported_silence,
 )
 from .influx_io import get_influx_io
 from .registry_client import get_registry_client
@@ -41,7 +42,7 @@ GAP_MIN_SECONDS = float(os.environ.get("QUALITY_WORKER__GAP_MIN_SECONDS", "1800"
 RATIO_ALARM_REPEAT_SECONDS = 24 * 3600
 # Below this many expected readings, a few lost packets already look like a low ratio.
 RATIO_MIN_EXPECTED = int(os.environ.get("QUALITY_WORKER__RATIO_MIN_EXPECTED", "24"))
-# A silence shorter than this many reading intervals counts against completeness even when an
+# A gap shorter than this many reading intervals counts against completeness even when an
 # `absence` alarm reports it, or a rule shorter than the interval would hide every gap.
 ABSENCE_MIN_INTERVALS = 3
 
@@ -71,9 +72,20 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _absence_limit(rules: list[dict]) -> int | None:
-    """Seconds of silence after which the absence job alarms on the device, if a rule watches it."""
-    return min((r["duration_seconds"] for r in rules if r["detector"] == ABSENCE and r["is_enabled"]), default=None)
+def _absences(influx, mesh_id: str, device_id: int, start: datetime, stop: datetime) -> list[datetime]:
+    """When absence alarms were raised on a device between two instants.
+
+    One raised earlier counts at `start` if the device was still silent then.
+    """
+    alarms = influx.read_alarms(
+        ALARMS_BUCKET, start - ALARMS_RETENTION_DAYS * DAY, stop, detector=ABSENCE, device=(mesh_id, device_id)
+    )
+    times = [alarm["time"] for alarm in alarms]
+    raised = [time for time in times if time >= start]
+    earlier = [time for time in times if time < start]
+    if earlier and influx.first_reading_after(mesh_id, str(device_id), earlier[-1], start) is None:
+        raised.insert(0, start)
+    return raised
 
 
 def _reading_interval_for(device: dict, payload_kind: str | None, variant_intervals: dict) -> int | None:
@@ -165,8 +177,9 @@ def check_completeness(device_uuid: str, lookback: str | None = None) -> dict:
     rows = registry.device_measurements(device_uuid)
     rows_by_id = {row["id"]: row for row in rows}
     rules = registry.device_alarm_rules(device_uuid)
-    device_absence_limit = _absence_limit(rules)
     completeness_rules = {rule["channel"]: rule for rule in rules if rule["detector"] == COMPLETENESS}
+    window_start = now - timedelta(seconds=window)
+    absences = _absences(influx, mesh_id, device_id, window_start, now) if completeness_rules else []
     bindings = {}
     if any(row.get("produced_by") for row in rows):
         bindings = {pp["id"]: pp["input_bindings"] for pp in registry.device_postprocessings(device_uuid)}
@@ -206,25 +219,24 @@ def check_completeness(device_uuid: str, lookback: str | None = None) -> dict:
         rule = completeness_rules.get(channel)
         if rule is None:
             continue
-        alarm_key = f"{mesh_id}:{device_id}:{channel}"
         gap_limit = max(interval * GAP_INTERVALS_THRESHOLD, GAP_MIN_SECONDS)
-        absence_limit = max(device_absence_limit, ABSENCE_MIN_INTERVALS * interval) if device_absence_limit else None
+        absence_limit = ABSENCE_MIN_INTERVALS * interval
         # Every gap is marked seen, so one hidden behind a low ratio, or by a paused rule, does not alarm later.
         new_gaps = [
             (start, end)
             for start, end in gaps_over(series, gap_limit)
-            if memory.first_time(f"gap:{alarm_key}:{int(end.timestamp())}", ttl_seconds=window)
-            and not (absence_limit and (end - start).total_seconds() >= absence_limit)
+            if memory.first_time(f"gap:{rule['id']}:{int(end.timestamp())}", ttl_seconds=window)
+            and not reported_silence(start, end, absences, absence_limit)
         ]
         if not rule["is_enabled"]:
             continue
         silent_now = not series or (now - series[-1][0]).total_seconds() > gap_limit
-        # Time the absence alarm already reported is not counted against the ratio.
-        excluded = silent_seconds(series, now - timedelta(seconds=window), absence_limit) if absence_limit else 0
-        expected = max(1, int((window - excluded) // interval))
+        # Time an absence alarm already reported is not counted against the ratio.
+        reported = reported_seconds(series, window_start, absences, absence_limit)
+        expected = max(1, int((window - reported) // interval))
         ratio = min(1.0, stats["observed"] / expected)
         if ratio < COMPLETENESS_THRESHOLD and expected >= RATIO_MIN_EXPECTED and not silent_now:
-            if not memory.first_time(f"ratio:{alarm_key}", ttl_seconds=RATIO_ALARM_REPEAT_SECONDS):
+            if not memory.first_time(f"ratio:{rule['id']}", ttl_seconds=RATIO_ALARM_REPEAT_SECONDS):
                 continue
             publisher.publish(
                 build_alarm(
