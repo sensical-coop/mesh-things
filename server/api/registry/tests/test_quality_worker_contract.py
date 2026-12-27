@@ -26,6 +26,7 @@ class QualityWorkerRouteContractTests(SeededCatalogTestCase):
             "/measurements",
             f"/devices/{self.device['uuid']}/measurements",
             f"/devices/{self.device['uuid']}/postprocessings",
+            f"/devices/{self.device['uuid']}/alarm-rules",
         ):
             with self.subTest(path=path):
                 resp = self.client.get(path, **self.auth_headers(self.owner))
@@ -47,6 +48,15 @@ class QualityWorkerFieldContractTests(SeededCatalogTestCase):
         for field in ("uuid", "mesh_id", "node_id", "reading_interval_seconds"):
             with self.subTest(field=field):
                 self.assertIn(field, device)
+
+    def test_alarm_rules_carry_what_completeness_reads(self):
+        url = f"/devices/{self.device['uuid']}/alarm-rules"
+        body = {"detector": "absence", "duration_seconds": 3600}
+        self.client.post(url, body, format="json", **self.auth_headers(self.owner))
+
+        [rule] = self.client.get(url, **self.auth_headers(self.owner)).json()
+
+        self.assertLessEqual({"id", "detector", "severity", "is_enabled", "channel", "duration_seconds"}, set(rule))
 
     def test_the_device_key_is_the_one_the_readings_routes_take(self):
         """scan_devices passes it straight through as the device address."""

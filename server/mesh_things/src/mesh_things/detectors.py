@@ -7,23 +7,31 @@ RANGE = "range"
 COMPLETENESS = "completeness"
 ABSENCE = "absence"
 
+# Checked on every reading, by the stream
+STREAM_DETECTORS = (FLAT_VALUE, RANGE)
+
+WARNING = "warning"
+CRITICAL = "critical"
+# Most serious first
+SEVERITIES = (CRITICAL, WARNING)
+
 MEASUREMENT_SCOPE = "measurement"
 DEVICE_SCOPE = "device"
 
 # GET /detectors options, so a UI can build its options without hardcoding
-# them. `requires` is the config a detector also needs before it can trigger
+# them. `requires` is the device config a detector also needs before it can trigger
 DETECTOR_SPECS = (
     {
         "name": FLAT_VALUE,
         "scope": MEASUREMENT_SCOPE,
         "requires": (),
-        "description": "Fires when a channel reports exactly the same value for hours on end.",
+        "description": "Fires when a channel reports exactly the same value for the rule's duration.",
     },
     {
         "name": RANGE,
         "scope": MEASUREMENT_SCOPE,
-        "requires": ("valid_min", "valid_max"),
-        "description": "Fires when several readings in a row fall outside the range configured for this device.",
+        "requires": (),
+        "description": "Fires when several readings in a row are past the rule's limits.",
     },
     {
         "name": COMPLETENESS,
@@ -34,23 +42,14 @@ DETECTOR_SPECS = (
     {
         "name": ABSENCE,
         "scope": DEVICE_SCOPE,
-        "requires": ("publish_interval_seconds",),
-        "description": "Fires once when a device stops publishing for several of its publish intervals.",
+        "requires": (),
+        "description": "Fires once when a device sends no telemetry for the rule's duration.",
     },
 )
 
-MEASUREMENT_DETECTORS = tuple(d["name"] for d in DETECTOR_SPECS if d["scope"] == MEASUREMENT_SCOPE)
-# Device-wide: it has no channel, so it hangs off Device.absence_detection_enabled.
-DEVICE_DETECTORS = tuple(d["name"] for d in DETECTOR_SPECS if d["scope"] == DEVICE_SCOPE)
-
-# DRF choice pairs, shared by both serializers so the schema names one enum.
-DETECTOR_CHOICES = [(name, name) for name in sorted(MEASUREMENT_DETECTORS)]
-
-
-def enabled_detectors_for(override: list[str] | None, catalog_default: list[str] | None) -> set[str]:
-    """Return the detectors in force: `None` inherits the catalog default, and `[]` means none."""
-    chosen = override if override is not None else catalog_default
-    return set(chosen or ())
+# Choice pairs, shared by the model and the serializers so the schema names one enum.
+DETECTOR_CHOICES = [(name, name) for name in sorted(d["name"] for d in DETECTOR_SPECS)]
+SEVERITY_CHOICES = [(name, name) for name in SEVERITIES]
 
 
 # A flat stretch needs this many readings as well as its duration, so two
@@ -70,9 +69,9 @@ def track_flat(state: dict | None, value: float, reading_time: float) -> dict:
     return {"value": value, "since": reading_time, "last": reading_time, "count": 1}
 
 
-def flat_value_triggered(state: dict, hours: float) -> bool:
-    """Fires when a channel has reported the same value for at least `hours`."""
-    return state["count"] >= MIN_FLAT_READINGS and state["last"] - state["since"] >= hours * 3600
+def flat_value_triggered(state: dict, seconds: float) -> bool:
+    """Fires when a channel has reported the same value for at least `seconds`."""
+    return state["count"] >= MIN_FLAT_READINGS and state["last"] - state["since"] >= seconds
 
 
 # Consecutive out-of-range readings before `range` fires. Slow devices need

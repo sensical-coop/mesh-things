@@ -263,9 +263,8 @@ class TelemetryVariantAdmin(admin.ModelAdmin):
 
 @admin.register(TelemetryVariantMeasurement)
 class TelemetryVariantMeasurementAdmin(admin.ModelAdmin):
-    """The detectors switched on by default per channel, read by the quality checks."""
-
-    list_display = ("measurement_type", "telemetry_variant", "default_enabled_detectors")
+    list_display = ("measurement_type", "telemetry_variant")
+    exclude = ("default_enabled_detectors",)
     list_select_related = ("measurement_type", "telemetry_variant")
     list_filter = ("telemetry_variant",)
     readonly_fields = ("id", "created_at", "updated_at")
@@ -286,8 +285,9 @@ class DeviceTelemetryVariantAdmin(admin.ModelAdmin):
 @admin.register(Measurement)
 class MeasurementAdmin(admin.ModelAdmin):
     list_display = (
-        "device_telemetry_variant", "measurement_type", "valid_min", "valid_max", "first_seen", "last_seen",
+        "device_telemetry_variant", "measurement_type", "first_seen", "last_seen",
     )
+    exclude = ("enabled_detectors", "valid_min", "valid_max")
     list_select_related = ("measurement_type", "device_telemetry_variant__device")
     readonly_fields = ("id", "device_telemetry_variant", "measurement_type", "first_seen", "last_seen")
     search_fields = ("device_telemetry_variant__device__device_id", "measurement_type__field_name")

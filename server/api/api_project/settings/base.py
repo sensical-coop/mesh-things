@@ -177,10 +177,10 @@ SPECTACULAR_SETTINGS = {
     # The mesh-things package and the API share one version, bumped on every schema change.
     "VERSION": mesh_things.__version__,
     "SERVERS": [{"url": public_base_url()}],
-    # The catalog default and the per-device override share one choice set, so
-    # they share one enum component rather than generating a near-duplicate each.
+    # Names for the enums that several components share.
     "ENUM_NAME_OVERRIDES": {
         "DetectorEnum": "mesh_things.detectors.DETECTOR_CHOICES",
+        "AlarmSeverityEnum": "mesh_things.detectors.SEVERITY_CHOICES",
         "OperatorRequestStatusEnum": "registry.models.OperatorRequestStatus",
         "DataDeletionStatusEnum": "registry.models.DataDeletionStatus",
         "BackfillStatusEnum": "registry.models.BackfillStatus",

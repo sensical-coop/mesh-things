@@ -6,6 +6,7 @@ from django.core.management import call_command
 from django.utils import timezone
 
 from registry.models import (
+    AlarmRule,
     BlueprintVersion,
     Device,
     DevicePostprocessing,
@@ -523,9 +524,9 @@ class DetachTests(PostprocessingTestCase):
     def test_detach_removes_the_derived_channels_and_republishes(self):
         attached = self.attach(self.create_blueprint())
         output = Measurement.objects.get(produced_by_id=attached["id"], measurement_type__field_name="no2_ppb")
-        self.client.put(
-            f"/devices/{self.node['uuid']}/measurements/{output.id}",
-            {"valid_min": 0, "valid_max": 500},
+        self.client.post(
+            f"/devices/{self.node['uuid']}/alarm-rules",
+            {"channel": "derived.no2_ppb", "detector": "range", "valid_max": 500},
             format="json",
             **self.auth_headers(self.owner),
         )
@@ -538,8 +539,9 @@ class DetachTests(PostprocessingTestCase):
         self.assertEqual(resp.status_code, 204)
         self.assertFalse(Measurement.objects.filter(pk=output.pk).exists())
         self.assertEqual(self.last_published_plans(), [])
-        _, cleared = self.fake_publisher.publish_measurement_alarms.call_args[0]
-        self.assertIsNone(cleared.valid_min)
+        self.assertFalse(AlarmRule.objects.exists())
+        self.fake_publisher.publish_alarm_rules.assert_called_once()
+        self.assertEqual(self.fake_publisher.publish_alarm_rules.call_args.args[2:], ("derived.no2_ppb", []))
 
     def test_deleting_the_device_withdraws_its_plans_and_derived_types(self):
         self.attach(self.create_blueprint())

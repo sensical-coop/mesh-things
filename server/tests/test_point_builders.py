@@ -166,6 +166,17 @@ def test_batch_tier_alarm_is_persisted_too():
     assert "detector=completeness" in line
     assert "source=batch" in line
 
+def test_two_rules_at_one_time_are_two_points():
+    one, other = (
+        get_points(_alarm(rule_id=rule_id, severity="critical"))[0].to_line_protocol() for rule_id in ("r1", "r2")
+    )
+
+    assert "rule_id=r1" in one.split(" ")[0] and "rule_id=r2" in other.split(" ")[0]
+    assert 'severity="critical"' in one
+    # An alarm queued before rules existed has neither.
+    old = get_points(_alarm())[0].to_line_protocol()
+    assert "rule_id" not in old and "severity" not in old
+
 def test_device_wide_alarm_omits_the_channel_tag():
     # absence checks for devices.
     line = get_points(_alarm(detector="absence", channel=None))[0].to_line_protocol()

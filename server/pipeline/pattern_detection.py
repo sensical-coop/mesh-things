@@ -1,15 +1,13 @@
 """Data-quality checks on each reading: flat_value and range, per (mesh_id, device_id, channel).
 
-  - flat_value  - the channel has reported one value for a configured span of time
-  - range       - several readings in a row fell outside the device's configured range
+  - flat_value  - the channel has reported one value for as long as the rule says
+  - range       - several readings in a row fell outside the rule's limits
 
-A condition raises one alarm when it starts, then at most one per
+A channel can have several rules, each followed on its own. A condition raises one alarm when it starts, then at most one per
 PATTERN_DETECTION__ALARM_REPEAT_HOURS while it holds, by the readings' own time.
 Those later ones are marked `repeat`, which registry does not email on its own.
 
-Config comes from the registry over mesh.quality_config.v1. flat_value's default
-enabled/disabled state comes from the catalog (TelemetryVariantMeasurement); range has
-no catalog default, its bounds only ever come from a device's own Measurement row.
+The rules come from the registry over mesh.quality_config.v1, only the enabled ones.
 
 Alarms carry the reading's own time, so a replayed reading rewrites the alarm already
 stored for it. Each alarm is held briefly before it is sent: if its channel turns out to
@@ -23,7 +21,6 @@ import os
 
 from mesh_things import channels, detectors, timestamps
 
-FLAT_VALUE_HOURS = float(os.environ.get("PATTERN_DETECTION__FLAT_VALUE_HOURS", "12"))
 ALARM_REPEAT_SECONDS = float(os.environ.get("PATTERN_DETECTION__ALARM_REPEAT_HOURS", "1")) * 3600
 SOURCE_STREAM = "stream"
 
@@ -61,11 +58,9 @@ def channel_key(obs: dict) -> str:
 def new_state() -> dict:
     return {
         "flat": None,
-        "range_streak": 0,
-        # Detector -> reading time of its last alarm.
-        "last_raised": {},
-        # Detector -> when its condition last held and last cleared.
-        "conditions": {},
+        # Rule id -> its readings out of range in a row, when it last raised, when its condition
+        # last held and cleared, and the settings all that was followed under.
+        "rules": {},
         "arrivals": [],
         "pending": [],
         "release_at": None,
@@ -74,13 +69,25 @@ def new_state() -> dict:
     }
 
 
+def _span(seconds: float) -> str:
+    return f"{seconds / 3600:.1f}h" if seconds >= 3600 else f"{seconds / 60:.0f}min"
+
+
+def _beyond(valid_min: float | None, valid_max: float | None) -> str:
+    if valid_min is None:
+        return f"above {valid_max:.10g}"
+    if valid_max is None:
+        return f"below {valid_min:.10g}"
+    return f"outside {valid_min:.10g} to {valid_max:.10g}"
+
+
 class PatternDetector:
     """Runs the checks on one channel's readings, holding each alarm until its release.
 
     `config` maps the quality config keys the registry publishes to their events:
-      "<measurement>.<field>"            -> variant defaults (default_reading_interval_seconds, default_enabled_detectors)
+      "<measurement>.<field>"            -> variant defaults (default_reading_interval_seconds)
       "<mesh_id>:<device_id>"            -> device intervals (reading_interval_seconds)
-      "<mesh_id>:<device_id>:<channel>"  -> the device's own override (enabled_detectors, valid_min, valid_max)
+      "<mesh_id>:<device_id>:<channel>"  -> the channel's alarm rules, most severe first
     """
 
     def __init__(self, config: dict):
@@ -102,34 +109,29 @@ class PatternDetector:
         intervals = self.config.get(f"{mesh_id}:{device_id}") or {}
         # A device's own reading interval overrides the variant default.
         interval = intervals.get("reading_interval_seconds") or variant.get("default_reading_interval_seconds")
-        # No override entry is the common case, not a miss: it means "inherit".
-        override = self.config.get(f"{mesh_id}:{device_id}:{channel}") or {}
-        enabled = detectors.enabled_detectors_for(
-            override.get("enabled_detectors") if override else None,
-            variant.get("default_enabled_detectors") if variant else None,
-        )
+        channel_config = self.config.get(f"{mesh_id}:{device_id}:{channel}") or {}
         reading_time = obs.get("time") or now_ms / 1000
+        flat = state["flat"] = detectors.track_flat(state["flat"], value, reading_time)
 
-        alarms = []
-        flat = detectors.track_flat(state["flat"], value, reading_time)
-        state["flat"] = flat
-        if detectors.FLAT_VALUE in enabled:
-            hours = (flat["last"] - flat["since"]) / 3600
-            alarms += self._raise(
-                state, detectors.FLAT_VALUE, detectors.flat_value_triggered(flat, hours=FLAT_VALUE_HOURS),
-                reading_time, obs, f"Value flat at {value} for {hours:.1f}h ({flat['count']} readings)",
-            )
-
-        valid_min, valid_max = override.get("valid_min"), override.get("valid_max")
-        out_of_range = detectors.range_check_triggered(value, valid_min, valid_max)
-        state["range_streak"] = state["range_streak"] + 1 if out_of_range else 0
-        if detectors.RANGE in enabled:
-            streak = state["range_streak"]
-            alarms += self._raise(
-                state, detectors.RANGE, streak >= detectors.range_readings_for(interval),
-                reading_time, obs,
-                f"{streak} readings in a row outside the configured range [{valid_min}, {valid_max}], latest {value}",
-            )
+        alarms, entries = [], {}
+        # Rebuilt from the current rules, so a deleted or paused one is forgotten.
+        for rule in channel_config.get("rules", []):
+            settings = [rule.get("valid_min"), rule.get("valid_max"), rule.get("duration_seconds")]
+            entry = state["rules"].get(rule["id"])
+            if entry is None or entry["settings"] != settings:
+                entry = {"streak": 0, "last_raised": None, "condition": None, "settings": settings}
+            entries[rule["id"]] = entry
+            if rule["detector"] == detectors.FLAT_VALUE:
+                holds = detectors.flat_value_triggered(flat, rule["duration_seconds"])
+                message = f"Value flat at {value} for {_span(flat['last'] - flat['since'])} ({flat['count']} readings)"
+            else:
+                valid_min, valid_max = rule["valid_min"], rule["valid_max"]
+                outside = detectors.range_check_triggered(value, valid_min, valid_max)
+                entry["streak"] = entry["streak"] + 1 if outside else 0
+                holds = entry["streak"] >= detectors.range_readings_for(interval)
+                message = f"{entry['streak']} readings in a row {_beyond(valid_min, valid_max)}, latest {value:.10g}"
+            alarms += self._raise(entry, rule, holds, reading_time, obs, message)
+        state["rules"] = entries
 
         if replay:
             return self.release(state, replay=True, extra=alarms)
@@ -147,20 +149,21 @@ class PatternDetector:
         return alarms
 
     @staticmethod
-    def _raise(state: dict, detector: str, holds: bool, reading_time: float, obs: dict, message: str) -> list[dict]:
+    def _raise(entry: dict, rule: dict, holds: bool, reading_time: float, obs: dict, message: str) -> list[dict]:
         """The alarm for a condition holding at `reading_time`, unless one was raised within the repeat interval."""
-        condition, repeat = detectors.track_condition(
-            state["conditions"].get(detector), holds, reading_time, ALARM_REPEAT_SECONDS
+        entry["condition"], repeat = detectors.track_condition(
+            entry["condition"], holds, reading_time, ALARM_REPEAT_SECONDS
         )
-        state["conditions"][detector] = condition
-        if not holds or not detectors.alarm_due(state["last_raised"].get(detector), reading_time, ALARM_REPEAT_SECONDS):
+        if not holds or not detectors.alarm_due(entry["last_raised"], reading_time, ALARM_REPEAT_SECONDS):
             return []
-        state["last_raised"][detector] = float(reading_time)
+        entry["last_raised"] = float(reading_time)
         alarm = {
             "mesh_id": obs["mesh_id"],
             "device_id": obs["device_id"],
             "channel": obs["channel"],
-            "detector": detector,
+            "detector": rule["detector"],
+            "rule_id": rule["id"],
+            "severity": rule["severity"],
             "source": SOURCE_STREAM,
             "value": obs["value"],
             "message": message,

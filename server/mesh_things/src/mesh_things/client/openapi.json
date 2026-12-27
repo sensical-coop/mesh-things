@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.9.13"
+    "version": "0.10.0"
   },
   "paths": {
     "/algorithms": {
@@ -131,7 +131,7 @@
     "/detectors": {
       "get": {
         "operationId": "detectors_list",
-        "description": "List the alarm detectors and what each one needs to trigger.\n\n- `scope`: where a detector is switched on: `measurement` ones go in a\nchannel's `enabled_detectors`, `device` ones in the device's own\n`absence_detection_enabled`.\n- `requires` is the config that must also be set before the\ndetector can trigger in the first place.",
+        "description": "List the alarm detectors and what each one needs to trigger.\n\n- `scope`: whether an alarm of this kind watches one `measurement` channel or\nthe whole `device`.\n- `requires` is the device config that must also be set before the\ndetector can trigger in the first place.",
         "tags": [
           "detectors"
         ],
@@ -526,10 +526,219 @@
         }
       }
     },
+    "/devices/{device_uuid}/alarm-rules": {
+      "get": {
+        "operationId": "devices_alarm_rules_list",
+        "description": "List the alarm rules of a device, on its channels and on the device as a whole.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_uuid",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "devices"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AlarmRule"
+                  }
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "post": {
+        "operationId": "devices_alarm_rules_create",
+        "description": "Create an alarm on one of the device's channels, or on the whole device.\n\nA channel takes up to 10, so one can warn at 30 and another be critical\nat 40. Nothing is saved if the stream tier cannot be notified.\n\nArgs:\n    channel: Channel to watch. Required, except for `absence`, which watches the whole device.\n    detector: What to check. See GET /detectors. Required.\n    name: Name shown in the console and in emails.\n    severity: `critical` alarms are emailed at once, `warning` ones may wait for a summary.\n        Defaults to `warning`.\n    is_enabled: False creates it paused.\n    valid_min: Alarm below this value. `range` needs this, `valid_max` or both.\n    valid_max: Alarm above this value.\n    duration_seconds: How long the same value (`flat_value`) or the silence (`absence`) lasts\n        before it alarms, from 60 seconds to 30 days. Required for both.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_uuid",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "devices"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmRuleCreate"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmRuleCreate"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmRuleCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmRule"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/devices/{device_uuid}/alarm-rules/{rule_id}": {
+      "put": {
+        "operationId": "devices_alarm_rules_update",
+        "description": "Change an alarm, or pause it with `is_enabled`.\n\nFields left out keep their value, and null clears a limit. Its channel\nand detector are fixed. Nothing is saved if the stream tier cannot be\nnotified.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_uuid",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "devices"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmRuleUpdate"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmRuleUpdate"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmRuleUpdate"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmRule"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "delete": {
+        "operationId": "devices_alarm_rules_destroy",
+        "description": "Delete an alarm. Alarms it already raised stay in the history.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_uuid",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "devices"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          }
+        }
+      }
+    },
     "/devices/{device_uuid}/measurements": {
       "get": {
         "operationId": "devices_measurements_list",
-        "description": "List the measurement channels this device produces, measured and computed alike.\n\nEntries appear on their own as telemetry arrives. `enabled_detectors` is set by\nthis device and may be null; `effective_detectors` is the result once\nthe shared catalog default is applied.",
+        "description": "List the measurement channels this device produces, measured and computed alike.\n\nEntries appear on their own as telemetry arrives.",
         "parameters": [
           {
             "in": "path",
@@ -616,72 +825,6 @@
             "description": ""
           }
         }
-      },
-      "put": {
-        "operationId": "devices_measurements_update",
-        "description": "Choose which detectors alarm on this channel, and the range they\ncheck against, for this device.\n\nAlarms are off until enabled. Sending `null` for enabled_detectors\ninherits whatever the shared catalog sets for the channel; sending an\nempty list silences it here regardless of that default. valid_min/\nvalid_max have no catalog default: the range detector remains off\nuntil both are set here.\n\nArgs:\n    enabled_detectors: Detectors to run, or `null` to inherit.\n    valid_min: Lower bound for the range detector. Must be provided together with valid_max.\n    valid_max: Upper bound for the range detector. Must be provided together with valid_min.",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "device_uuid",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "required": true
-          },
-          {
-            "in": "path",
-            "name": "measurement_id",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "required": true
-          }
-        ],
-        "tags": [
-          "devices"
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DeviceMeasurementUpdate"
-              }
-            },
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "$ref": "#/components/schemas/DeviceMeasurementUpdate"
-              }
-            },
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/DeviceMeasurementUpdate"
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "cookieAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceMeasurement"
-                }
-              }
-            },
-            "description": ""
-          }
-        }
       }
     },
     "/devices/{device_uuid}/postprocessings": {
@@ -728,7 +871,7 @@
       },
       "post": {
         "operationId": "devices_postprocessings_create",
-        "description": "Attach a blueprint to a device.\n\nSlots not given in `input_bindings` are bound to the device's channel\nnamed by their `default_channel` when it has one. The derived channels\nthe blueprint produces are registered on the device straight away, so\ndetectors and ranges can be configured on them before any data\narrives. A postprocessing starts disabled unless `is_enabled` is set,\nand can only be enabled once every slot is bound and every step that\nneeds one has a calibration. Changes are rolled back if the stream\ntier cannot be notified.\n\nArgs:\n    blueprint_id: Blueprint to attach, the caller's own or a public one. Required.\n    blueprint_version: Version number. Defaults to the latest.\n    input_bindings: {slot: measurement id of this device}.\n    output_prefix: Prepended to every derived field name, so a blueprint can run twice on one device.\n    tolerance_seconds: Maximum distance between samples joined into one row. Defaults to half the device's\n        reading interval.\n    is_enabled: Start running straight away. Defaults to false.",
+        "description": "Attach a blueprint to a device.\n\nSlots not given in `input_bindings` are bound to the device's channel\nnamed by their `default_channel` when it has one. The derived channels\nthe blueprint produces are registered on the device straight away, so\nalarms can be created on them before any data arrives. A postprocessing\nstarts disabled unless `is_enabled` is set, and can only be enabled\nonce every slot is bound and every step that needs one has a\ncalibration. Changes are rolled back if the stream tier cannot be\nnotified.\n\nArgs:\n    blueprint_id: Blueprint to attach, the caller's own or a public one. Required.\n    blueprint_version: Version number. Defaults to the latest.\n    input_bindings: {slot: measurement id of this device}.\n    output_prefix: Prepended to every derived field name, so a blueprint can run twice on one device.\n    tolerance_seconds: Maximum distance between samples joined into one row. Defaults to half the device's\n        reading interval.\n    is_enabled: Start running straight away. Defaults to false.",
         "parameters": [
           {
             "in": "path",
@@ -1755,10 +1898,10 @@
         }
       }
     },
-    "/meshes/{mesh_id}/detectors": {
+    "/meshes/{mesh_id}/alarm-rules": {
       "get": {
-        "operationId": "meshes_detectors_list",
-        "description": "List the channels of a mesh that have a detector on, on any of its devices.\n\nThese are the channels that can raise an alarm, whether the device chose\nits detectors or they come from the shared catalog default. Absence\ndetection is set on the whole device, so it is on the mesh's devices\ninstead. Rejected registrations are shown only to the mesh's owner.",
+        "operationId": "meshes_alarm_rules_list",
+        "description": "List the alarm rules of every device on a mesh.\n\nRules on rejected registrations are shown only to the mesh's owner.",
         "parameters": [
           {
             "in": "path",
@@ -1788,7 +1931,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/MeshDetector"
+                    "$ref": "#/components/schemas/AlarmRule"
                   }
                 }
               }
@@ -5917,72 +6060,6 @@
             "description": ""
           }
         }
-      },
-      "put": {
-        "operationId": "telemetry_variants_measurements_update",
-        "description": "Set which detectors run by default for a channel. Superusers only.",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "link_id",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "required": true
-          },
-          {
-            "in": "path",
-            "name": "telemetry_variant_id",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "required": true
-          }
-        ],
-        "tags": [
-          "telemetry-variants"
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TelemetryVariantMeasurementUpdate"
-              }
-            },
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "$ref": "#/components/schemas/TelemetryVariantMeasurementUpdate"
-              }
-            },
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/TelemetryVariantMeasurementUpdate"
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "cookieAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TelemetryVariantMeasurementRead"
-                }
-              }
-            },
-            "description": ""
-          }
-        }
       }
     },
     "/terms": {
@@ -6075,6 +6152,17 @@
           "detector": {
             "type": "string"
           },
+          "rule_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "The alarm rule that raised it. Null for alarms from before rules existed."
+          },
+          "severity": {
+            "type": "string",
+            "nullable": true,
+            "description": "`critical` or `warning`. Null for alarms from before rules existed."
+          },
           "value": {
             "type": "number",
             "format": "double",
@@ -6101,6 +6189,8 @@
           "message",
           "node_id",
           "repeat",
+          "rule_id",
+          "severity",
           "source",
           "time",
           "value"
@@ -6142,6 +6232,193 @@
           "start",
           "stop"
         ]
+      },
+      "AlarmRule": {
+        "type": "object",
+        "description": "GET /devices/{uuid}/alarm-rules and GET /meshes/{id}/alarm-rules",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "device_uuid": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "channel": {
+            "type": "string",
+            "readOnly": true,
+            "nullable": true,
+            "description": "The channel it watches, null for the whole device."
+          },
+          "measurement_type": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MeasurementTypeRead"
+              }
+            ],
+            "readOnly": true,
+            "nullable": true
+          },
+          "detector": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DetectorEnum"
+              }
+            ],
+            "readOnly": true
+          },
+          "name": {
+            "type": "string",
+            "readOnly": true
+          },
+          "severity": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AlarmSeverityEnum"
+              }
+            ],
+            "readOnly": true
+          },
+          "is_enabled": {
+            "type": "boolean",
+            "readOnly": true
+          },
+          "valid_min": {
+            "type": "number",
+            "format": "double",
+            "readOnly": true,
+            "nullable": true
+          },
+          "valid_max": {
+            "type": "number",
+            "format": "double",
+            "readOnly": true,
+            "nullable": true
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "readOnly": true,
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
+          }
+        },
+        "required": [
+          "channel",
+          "created_at",
+          "detector",
+          "device_uuid",
+          "duration_seconds",
+          "id",
+          "is_enabled",
+          "measurement_type",
+          "name",
+          "severity",
+          "updated_at",
+          "valid_max",
+          "valid_min"
+        ]
+      },
+      "AlarmRuleCreate": {
+        "type": "object",
+        "description": "POST /devices/{uuid}/alarm-rules. `device` in the context is the device it is created on.",
+        "properties": {
+          "channel": {
+            "type": "string",
+            "writeOnly": true,
+            "nullable": true,
+            "description": "Channel of the device, such as `environment_metrics.temperature`. Leave out for `absence`."
+          },
+          "detector": {
+            "$ref": "#/components/schemas/DetectorEnum"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AlarmSeverityEnum"
+          },
+          "is_enabled": {
+            "type": "boolean"
+          },
+          "valid_min": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "`range` alarms below this value."
+          },
+          "valid_max": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "`range` alarms above this value."
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "maximum": 2592000,
+            "minimum": 60,
+            "nullable": true,
+            "description": "How long the same value (`flat_value`) or the silence (`absence`) lasts before it alarms."
+          }
+        },
+        "required": [
+          "detector"
+        ]
+      },
+      "AlarmRuleUpdate": {
+        "type": "object",
+        "description": "PUT /devices/{uuid}/alarm-rules/{id}",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AlarmSeverityEnum"
+          },
+          "is_enabled": {
+            "type": "boolean"
+          },
+          "valid_min": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "`range` alarms below this value."
+          },
+          "valid_max": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "`range` alarms above this value."
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "maximum": 2592000,
+            "minimum": 60,
+            "nullable": true,
+            "description": "How long the same value (`flat_value`) or the silence (`absence`) lasts before it alarms."
+          }
+        }
+      },
+      "AlarmSeverityEnum": {
+        "enum": [
+          "critical",
+          "warning"
+        ],
+        "type": "string",
+        "description": "* `critical` - critical\n* `warning` - warning"
       },
       "Algorithm": {
         "type": "object",
@@ -6730,12 +7007,13 @@
       },
       "DetectorEnum": {
         "enum": [
+          "absence",
           "completeness",
           "flat_value",
           "range"
         ],
         "type": "string",
-        "description": "* `completeness` - completeness\n* `flat_value` - flat_value\n* `range` - range"
+        "description": "* `absence` - absence\n* `completeness` - completeness\n* `flat_value` - flat_value\n* `range` - range"
       },
       "DeviceCreate": {
         "type": "object",
@@ -6825,29 +7103,6 @@
             "nullable": true,
             "description": "The device postprocessing computing this channel, null for a channel the device reports."
           },
-          "enabled_detectors": {
-            "readOnly": true,
-            "nullable": true
-          },
-          "effective_detectors": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "readOnly": true
-          },
-          "valid_min": {
-            "type": "number",
-            "format": "double",
-            "readOnly": true,
-            "nullable": true
-          },
-          "valid_max": {
-            "type": "number",
-            "format": "double",
-            "readOnly": true,
-            "nullable": true
-          },
           "first_seen": {
             "type": "string",
             "format": "date-time",
@@ -6861,41 +7116,13 @@
           }
         },
         "required": [
-          "effective_detectors",
-          "enabled_detectors",
           "first_seen",
           "id",
           "last_seen",
           "measurement_type",
           "produced_by",
-          "telemetry_variant_id",
-          "valid_max",
-          "valid_min"
+          "telemetry_variant_id"
         ]
-      },
-      "DeviceMeasurementUpdate": {
-        "type": "object",
-        "description": "PUT /devices/{uuid}/measurements/{id}\n\nSets which detectors this channel runs, and the range they check against.\n\nenabled_detectors: null inherits the catalog default; [] silences the\nchannel on this device. valid_min/valid_max have no catalog default,\nand must be set or cleared together.",
-        "properties": {
-          "enabled_detectors": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DetectorEnum"
-            },
-            "nullable": true,
-            "description": "Detectors to run on this channel. See GET /detectors."
-          },
-          "valid_min": {
-            "type": "number",
-            "format": "double",
-            "nullable": true
-          },
-          "valid_max": {
-            "type": "number",
-            "format": "double",
-            "nullable": true
-          }
-        }
       },
       "DevicePostprocessing": {
         "type": "object",
@@ -7164,10 +7391,6 @@
             "readOnly": true,
             "nullable": true
           },
-          "absence_detection_enabled": {
-            "type": "boolean",
-            "readOnly": true
-          },
           "archive_enabled": {
             "type": "boolean",
             "readOnly": true
@@ -7278,7 +7501,6 @@
           }
         },
         "required": [
-          "absence_detection_enabled",
           "created_at",
           "discovered_at",
           "firmware_protocol",
@@ -7412,9 +7634,6 @@
             "maximum": 2147483647,
             "minimum": 0,
             "nullable": true
-          },
-          "absence_detection_enabled": {
-            "type": "boolean"
           },
           "archive_enabled": {
             "type": "boolean",
@@ -8264,89 +8483,6 @@
           "terms_accepted_version",
           "terms_expires_at",
           "updated_at"
-        ]
-      },
-      "MeshDetector": {
-        "type": "object",
-        "description": "GET /meshes/{id}/detectors - a channel with a detector on, and the device it is on",
-        "properties": {
-          "device_uuid": {
-            "type": "string",
-            "format": "uuid",
-            "readOnly": true
-          },
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "readOnly": true
-          },
-          "telemetry_variant_id": {
-            "type": "string",
-            "format": "uuid",
-            "readOnly": true
-          },
-          "measurement_type": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/MeasurementTypeRead"
-              }
-            ],
-            "readOnly": true
-          },
-          "produced_by": {
-            "type": "string",
-            "format": "uuid",
-            "readOnly": true,
-            "nullable": true,
-            "description": "The device postprocessing computing this channel, null for a channel the device reports."
-          },
-          "enabled_detectors": {
-            "readOnly": true,
-            "nullable": true
-          },
-          "effective_detectors": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "readOnly": true
-          },
-          "valid_min": {
-            "type": "number",
-            "format": "double",
-            "readOnly": true,
-            "nullable": true
-          },
-          "valid_max": {
-            "type": "number",
-            "format": "double",
-            "readOnly": true,
-            "nullable": true
-          },
-          "first_seen": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true
-          },
-          "last_seen": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true,
-            "nullable": true
-          }
-        },
-        "required": [
-          "device_uuid",
-          "effective_detectors",
-          "enabled_detectors",
-          "first_seen",
-          "id",
-          "last_seen",
-          "measurement_type",
-          "produced_by",
-          "telemetry_variant_id",
-          "valid_max",
-          "valid_min"
         ]
       },
       "MeshGatewayPair": {
@@ -10856,9 +10992,6 @@
             ],
             "readOnly": true
           },
-          "default_enabled_detectors": {
-            "readOnly": true
-          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -10872,24 +11005,10 @@
         },
         "required": [
           "created_at",
-          "default_enabled_detectors",
           "id",
           "measurement_type",
           "updated_at"
         ]
-      },
-      "TelemetryVariantMeasurementUpdate": {
-        "type": "object",
-        "description": "PUT /telemetry-variants/{id}/measurements/{link_id}. Only\ndefault_enabled_detectors is editable.",
-        "properties": {
-          "default_enabled_detectors": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DetectorEnum"
-            },
-            "description": "Detectors to run on this channel. See GET /detectors."
-          }
-        }
       },
       "TelemetryVariantRead": {
         "type": "object",

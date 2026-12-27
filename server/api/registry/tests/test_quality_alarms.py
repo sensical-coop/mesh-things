@@ -14,7 +14,16 @@ from registry.management.commands.consume_quality_alarms import (
     Command as AlarmCommand,
     redis_client,
 )
-from registry.models import Device, Mesh, Owner
+from registry.models import (
+    AlarmRule,
+    Device,
+    DeviceTelemetryVariant,
+    Measurement,
+    MeasurementType,
+    Mesh,
+    Owner,
+    TelemetryVariant,
+)
 
 from .helpers import SIGNUP_TERMS, RegistryTestCase
 
@@ -26,8 +35,37 @@ def _window(mesh, device_id=1):
     return f"{mesh['id']}:{device_id}"
 
 
-def _alarm(mesh_id, device_id=1, detector="flat_value", channel="env.temperature", **overrides):
+SETTINGS = {"range": {"valid_max": 30}, "flat_value": {"duration_seconds": 3600}, "absence": {"duration_seconds": 900}}
+
+
+def _rule(mesh_id, device_id, detector, channel, **fields):
+    device = Device.objects.get(mesh_id=mesh_id, device_id=device_id)
+    measurement = None
+    if channel:
+        kind, field = channel.split(".")
+        variant, _ = TelemetryVariant.objects.get_or_create(payload_kind=f"telemetry:{kind}")
+        link, _ = DeviceTelemetryVariant.objects.get_or_create(device=device, telemetry_variant=variant)
+        measurement_type, _ = MeasurementType.objects.get_or_create(payload_kind=f"telemetry:{kind}", field_name=field)
+        measurement, _ = Measurement.objects.get_or_create(
+            device_telemetry_variant=link, measurement_type=measurement_type
+        )
+    return AlarmRule.objects.create(
+        device=device, measurement=measurement, detector=detector, **SETTINGS.get(detector, {}), **fields
+    )
+
+
+def _alarm_of(rule, **overrides):
+    return _alarm(rule.device.mesh_id, rule.device.device_id, rule.detector, rule.channel, rule=rule, **overrides)
+
+
+def _alarm(mesh_id, device_id=1, detector="flat_value", channel="env.temperature", rule=None, **overrides):
+    """An event of `rule`, or of the device's only rule with that detector and channel, created on first use."""
+    if rule is None:
+        existing = AlarmRule.objects.filter(device__mesh_id=mesh_id, device__device_id=device_id, detector=detector)
+        rule = next((r for r in existing if r.channel == channel), None) or _rule(mesh_id, device_id, detector, channel)
     event = {
+        "rule_id": str(rule.pk),
+        "severity": rule.severity,
         "mesh_id": str(mesh_id),
         "device_id": device_id,
         "channel": channel,
@@ -188,7 +226,7 @@ class QualityAlarmRoutingTests(RegistryTestCase):
 
         self.assertEqual(len(mail.outbox), 0)
 
-    def test_absence_is_emailed_at_most_once_a_day_per_device(self):
+    def test_absence_is_emailed_at_most_once_a_day_per_rule(self):
         _, mesh = self._device()
         absence = _alarm(mesh["id"], 1, detector="absence", channel=None)
 
@@ -369,7 +407,7 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         from registry.management.commands.consume_quality_alarms import RETRY_KEY_PREFIX
 
         r = redis_client()
-        event = {"detector": "range", "channel": "temperature", "triggered_at": NOW}
+        event = {"rule_id": "r", "detector": "range", "channel": "temperature", "triggered_at": NOW}
         AlarmCommand._hold("window", event, "first")
         r.hset(RETRY_KEY_PREFIX + "window", mapping={"instance": "earlier-summary", "attempts": 1})
 
@@ -560,10 +598,104 @@ class QualityAlarmRoutingTests(RegistryTestCase):
     def test_an_alarm_for_an_unknown_device_or_without_a_mesh_is_skipped(self):
         _, mesh = self._device()
 
-        AlarmCommand._handle(_alarm(mesh["id"], 999))
+        AlarmCommand._handle({**_alarm(mesh["id"], 1), "device_id": 999})
         AlarmCommand._handle({"node_id": 1, "field": "x", "detector": "stuck_value"})
 
         self.assertEqual(len(mail.outbox), 0)
+
+    def test_an_alarm_whose_rule_no_longer_applies_is_skipped(self):
+        _, mesh = self._device()
+        events = {state: _alarm_of(_rule(mesh["id"], 1, "range", "env.temperature")) for state in ("paused", "deleted")}
+        AlarmRule.objects.filter(pk=events["paused"]["rule_id"]).update(is_enabled=False)
+        AlarmRule.objects.filter(pk=events["deleted"]["rule_id"]).delete()
+        # Queued by a version from before rules existed.
+        events["without a rule"] = {k: v for k, v in events["paused"].items() if k != "rule_id"}
+        for state, event in events.items():
+            with self.subTest(state):
+                AlarmCommand._handle(event, now=NOW)
+                self.assertEqual(len(mail.outbox), 0)
+        rejected = _alarm(mesh["id"], 1)
+        Device.objects.update(is_allowed=False)
+        AlarmCommand._handle(rejected, now=NOW)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_a_rules_name_and_severity_lead_its_email(self):
+        _, mesh = self._device()
+
+        AlarmCommand._handle(
+            _alarm_of(_rule(mesh["id"], 1, "range", "env.temperature", name="Fridge open", severity="critical")), now=NOW
+        )
+
+        [sent] = mail.outbox
+        self.assertEqual(sent.subject, "[Mesh Things] Critical: Fridge open - greenhouse")
+        for part in (sent.body, sent.alternatives[0][0]):
+            self.assertIn("Fridge open", part)
+            self.assertIn("Critical", part)
+
+    def test_a_critical_alarm_is_emailed_at_once_during_a_window_but_once_per_rule(self):
+        _, mesh = self._device()
+        critical, other = (_rule(mesh["id"], 1, "range", "env.temperature", severity="critical") for _ in range(2))
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+
+        for n, rule in enumerate((critical, critical, other, other)):
+            AlarmCommand._handle(_alarm_of(rule), now=NOW + 10 + n)
+        self.assertEqual(len(mail.outbox), 3)
+
+        closes = NOW + ALARM_EMAIL_COOLDOWN_SECONDS
+        AlarmCommand.flush_due_windows(now=closes)
+        self.assertEqual(len(mail.outbox), 4)
+        self.assertIn("2 more time(s)", mail.outbox[3].body)
+
+        # The next window starts afresh.
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=closes + 1)
+        AlarmCommand._handle(_alarm_of(critical), now=closes + 2)
+        self.assertEqual(len(mail.outbox), 6)
+
+    def test_a_critical_alarm_that_opens_the_window_is_not_emailed_twice_in_it(self):
+        _, mesh = self._device()
+        critical = _rule(mesh["id"], 1, "range", "env.temperature", severity="critical")
+
+        for n in range(3):
+            AlarmCommand._handle(_alarm_of(critical), now=NOW + n)
+
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_a_critical_alarm_that_cannot_be_sent_is_retried_in_a_minute(self):
+        _, mesh = self._device()
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+
+        with patch.object(EmailMultiAlternatives, "send", side_effect=SMTP_TIMEOUT):
+            AlarmCommand._handle(
+                _alarm_of(_rule(mesh["id"], 1, "range", "env.temperature", severity="critical")), now=NOW + 10
+            )
+        AlarmCommand.flush_due_windows(now=NOW + 10 + RETRY_MIN_SECONDS)
+
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertIn("[Critical]", mail.outbox[1].body)
+
+    def test_two_silence_rules_are_both_emailed(self):
+        _, mesh = self._device()
+
+        for n in range(2):
+            AlarmCommand._handle(_alarm_of(_rule(mesh["id"], 1, "absence", None)), now=NOW + n)
+
+        self.assertEqual(len(mail.outbox), 2)
+
+    def test_a_summary_lists_critical_rules_first_by_name(self):
+        _, mesh = self._device()
+        warm = _rule(mesh["id"], 1, "range", "env.temperature", name="Warm")
+        hot = _rule(mesh["id"], 1, "range", "env.temperature", name="Hot", severity="critical")
+        gone = _rule(mesh["id"], 1, "completeness", "env.temperature", name="Deleted since")
+        for n, rule in enumerate((hot, warm, gone, hot)):
+            AlarmCommand._handle(_alarm_of(rule), now=NOW + n)
+        gone.delete()
+
+        AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
+
+        body = mail.outbox[1].body
+        self.assertLess(body.index("[Critical] Hot (range)"), body.index("[Warning] Warm (range)"))
+        self.assertNotIn("Deleted since", body)
+        self.assertIn("(completeness)", body)
 
     def test_unverified_owner_is_not_emailed(self):
         _, mesh = self._device()

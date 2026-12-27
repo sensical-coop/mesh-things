@@ -5,8 +5,10 @@
   Device:   {{ device_label }} (node {{ device_id }})
             {{ device_link }}
   Mesh:     {{ mesh_label }}
-            {{ mesh_link }}
-  Check:    {{ detector_summary }} ({{ detector }}){% if channel %}
+            {{ mesh_link }}{% if rule_name %}
+  Alarm:    {{ rule_name }}{% endif %}
+  Check:    {{ detector_summary }} ({{ detector }})
+  Severity: {{ severity|capfirst }}{% if channel %}
   Channel:  {{ channel }}{% endif %}
   Detected: {{ triggered_at }}
 

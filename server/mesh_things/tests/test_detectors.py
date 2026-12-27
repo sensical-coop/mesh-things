@@ -23,18 +23,18 @@ def _flat(values_at):
 
 
 def test_flat_value_triggered_after_the_configured_hours():
-    assert flat_value_triggered(_flat([(1.0, 0), (1.0, 6 * HOUR), (1.0, 12 * HOUR)]), hours=12) is True
+    assert flat_value_triggered(_flat([(1.0, 0), (1.0, 6 * HOUR), (1.0, 12 * HOUR)]), seconds=12 * HOUR) is True
 
 def test_flat_value_not_triggered_before_the_configured_hours():
-    assert flat_value_triggered(_flat([(1.0, 0), (1.0, 6 * HOUR), (1.0, 11 * HOUR)]), hours=12) is False
+    assert flat_value_triggered(_flat([(1.0, 0), (1.0, 6 * HOUR), (1.0, 11 * HOUR)]), seconds=12 * HOUR) is False
 
 def test_flat_value_needs_enough_readings_as_well_as_time():
-    assert flat_value_triggered(_flat([(1.0, 0), (1.0, 13 * HOUR)]), hours=12) is False
+    assert flat_value_triggered(_flat([(1.0, 0), (1.0, 13 * HOUR)]), seconds=12 * HOUR) is False
 
 def test_a_changed_value_starts_a_new_flat_stretch():
     state = _flat([(1.0, 0), (1.0, 6 * HOUR), (2.0, 7 * HOUR), (2.0, 12 * HOUR), (2.0, 13 * HOUR)])
     assert state["since"] == 7 * HOUR
-    assert flat_value_triggered(state, hours=12) is False
+    assert flat_value_triggered(state, seconds=12 * HOUR) is False
 
 def test_range_check_triggered_below_min():
     assert range_check_triggered(-5.0, min_value=0.0, max_value=100.0) is True

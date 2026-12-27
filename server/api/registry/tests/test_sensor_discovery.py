@@ -214,20 +214,6 @@ class DeviceChannelEndpointTests(SeededCatalogTestCase):
         for url in (self.variants_url, self.measurements_url):
             self.assertEqual(self.get(url, other).status_code, 404)
 
-    def test_an_owner_sets_their_own_devices_range_and_no_one_else(self):
-        """Unlike the catalog default, this is not superuser-gated: it only affects the owner's device."""
-        _seed_discovery(self.mesh, 1, "telemetry:environment_metrics", ["temperature"])
-        url = f"{self.measurements_url}/{self.get(self.measurements_url).json()[0]['id']}"
-        intruder = self.create_owner(name="Mallory", email="mallory@example.com")
-
-        def put(body, owner=None):
-            return self.client.put(url, body, format="json", **self.auth_headers(owner or self.owner))
-
-        self.assertEqual(put({"valid_min": -40}).status_code, 400)
-        self.assertIn(put({"valid_min": -40, "valid_max": 85}, intruder).status_code, (403, 404))
-        resp = put({"valid_min": -40, "valid_max": 85})
-        self.assertEqual((resp.json()["valid_min"], resp.json()["valid_max"]), (-40, 85))
-
     def test_computed_channels_link_to_the_device_like_measured_ones(self):
         # The worker publishes sensor-discovery events for its computed channels.
         _seed_discovery(self.mesh, 1, "telemetry:environment_metrics", ["temperature"])

@@ -8,20 +8,24 @@ import structlog
 from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections
-from django.db.models import Max, Q
+from django.db.models import Max
 from kafka import KafkaProducer
 
+from mesh_things.detectors import ABSENCE
 from registry.absence import Watched, due_alarms, silences
 from registry.management.commands.consume_quality_alarms import ABSENCE_OPEN_KEY, send_back_online_email
-from registry.models import Device
+from registry.models import AlarmRule, Device
 
 log = structlog.get_logger()
 
 CHECK_SECONDS = 60
-# Hash of device key -> {"last_alarm", "alarmed_for"}, kept across restarts.
-MEMORY_KEY = "registry:absence"
-# Set once the memory has been seeded with the silences found on the first run.
-SEEDED_KEY = "registry:absence:seeded"
+# Hash of rule id -> {"last_alarm", "alarmed_for"}, kept across restarts.
+MEMORY_KEY = "registry:absence-rules"
+# Set once the memory has been seeded, on the first run.
+SEEDED_KEY = "registry:absence-rules:seeded"
+# The memory by device key, from before alarm rules. Read once, to go with the old columns in the next release.
+DEVICE_MEMORY_KEY = "registry:absence"
+DEVICE_SEEDED_KEY = "registry:absence:seeded"
 
 # Replaces one field of a hash, or deletes it when the new value is empty, only while it still holds the old one.
 REPLACE_IF_UNCHANGED = """
@@ -32,24 +36,33 @@ return 1
 """
 
 
-def watched_devices() -> list[Watched]:
-    """Devices with absence detection on and an interval, with their last telemetry."""
+def watched_rules() -> list[Watched]:
+    """The enabled `absence` rules of allowed devices, with each device's last telemetry."""
     rows = (
-        Device.objects.filter(absence_detection_enabled=True, is_allowed=True)
-        .filter(Q(publish_interval_seconds__isnull=False) | Q(reading_interval_seconds__isnull=False))
-        .annotate(last_telemetry=Max("telemetry_variants__last_seen"))
-        .values_list("mesh_id", "device_id", "publish_interval_seconds", "reading_interval_seconds", "last_telemetry")
+        AlarmRule.objects.filter(detector=ABSENCE, is_enabled=True, device__is_allowed=True)
+        .annotate(last_telemetry=Max("device__telemetry_variants__last_seen"))
+        .select_related("device")
     )
     return [
         Watched(
-            mesh_id=str(mesh_id),
-            device_id=device_id,
-            interval_seconds=publish or reading,
-            last_seen_ms=int(last.timestamp() * 1000) if last else None,
+            rule_id=str(rule.id),
+            severity=rule.severity,
+            mesh_id=str(rule.device.mesh_id),
+            device_id=rule.device.device_id,
+            limit_seconds=rule.duration_seconds,
+            last_seen_ms=int(rule.last_telemetry.timestamp() * 1000) if rule.last_telemetry else None,
+            interval_seconds=rule.device.publish_interval_seconds or rule.device.reading_interval_seconds,
         )
-        for mesh_id, device_id, publish, reading, last in rows
-        if publish or reading
+        for rule in rows
     ]
+
+
+def first_memory(store, rules: list[Watched], now_ms: int) -> dict:
+    """What detection already knows on its first run: the memory kept by device, or every current silence."""
+    if not store.exists(DEVICE_SEEDED_KEY):
+        return silences(rules, now_ms)
+    by_device = store.hgetall(DEVICE_MEMORY_KEY)
+    return {rule.rule_id: json.loads(by_device[rule.key]) for rule in rules if rule.key in by_device}
 
 
 class Command(BaseCommand):
@@ -84,29 +97,29 @@ class Command(BaseCommand):
     @staticmethod
     def run_check(store, producer, topic: str, started_ms: int, now_ms: int | None = None) -> list[dict]:
         now_ms = int(time.time() * 1000) if now_ms is None else now_ms
-        devices = watched_devices()
+        rules = watched_rules()
         if not store.exists(SEEDED_KEY):
-            seeded = silences(devices, now_ms)
+            seeded = first_memory(store, rules, now_ms)
             if seeded:
                 store.hset(MEMORY_KEY, mapping={key: json.dumps(value) for key, value in seeded.items()})
             store.set(SEEDED_KEY, now_ms)
-            log.info("Absence memory seeded", silent_devices=len(seeded))
+            log.info("Absence memory seeded", rules=len(seeded))
         memory = {key: json.loads(value) for key, value in store.hgetall(MEMORY_KEY).items()}
-        alarms = due_alarms(devices, now_ms, started_ms, memory)
+        alarms = due_alarms(rules, now_ms, started_ms, memory)
         for alarm in alarms:
             producer.send(topic, value=alarm).get(timeout=10)
-            key = f"{alarm['mesh_id']}:{alarm['device_id']}"
-            store.hset(MEMORY_KEY, key, json.dumps(memory[key]))
-            log.info("Absence alarm", key=key, silent_seconds=alarm["value"])
-        # Devices no longer watched need no memory.
-        stale = set(memory) - {device.key for device in devices}
+            rule_id = alarm["rule_id"]
+            store.hset(MEMORY_KEY, rule_id, json.dumps(memory[rule_id]))
+            log.info("Absence alarm", rule_id=rule_id, node_id=alarm["device_id"], silent_seconds=alarm["value"])
+        # Rules deleted or paused need no memory.
+        stale = set(memory) - {rule.rule_id for rule in rules}
         if stale:
             store.hdel(MEMORY_KEY, *stale)
-        Command.send_back_online(store, devices)
+        Command.send_back_online(store, rules)
         return alarms
 
     @staticmethod
-    def send_back_online(store, devices: list[Watched]) -> int:
+    def send_back_online(store, rules: list[Watched]) -> int:
         """Email the owner of every device that publishes again after an emailed absence.
 
         Once per silence. A device no longer watched is forgotten without an email; one whose
@@ -116,7 +129,7 @@ class Command(BaseCommand):
             # The alarms consumer may have recorded a newer silence since, which stays.
             store.eval(REPLACE_IF_UNCHANGED, 1, ABSENCE_OPEN_KEY, key, read, value)
 
-        watched = {device.key: device for device in devices}
+        watched = {rule.key: rule for rule in rules}
         sent = 0
         for key, read in store.hgetall(ABSENCE_OPEN_KEY).items():
             device = watched.get(key)

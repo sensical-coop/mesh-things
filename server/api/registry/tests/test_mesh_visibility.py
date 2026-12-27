@@ -110,7 +110,7 @@ class WriteTests(MeshVisibilityTestCase):
             ("put", f"/devices/{self.node['uuid']}", {"label": "Mine"}),
             ("delete", f"/devices/{self.node['uuid']}", None),
             ("post", "/devices", {"node_id": 99, "mesh_id": self.mesh["id"], "is_gateway": False}),
-            ("put", measurement_url, {"valid_min": 0}),
+            ("post", f"/devices/{self.node['uuid']}/alarm-rules", {"detector": "absence", "duration_seconds": 60}),
         ]
         for method, path, body in cases:
             with self.subTest(f"{method} {path}"):

@@ -79,10 +79,13 @@ python3 list_alarms.py --mesh-id <mesh id> --start=-7d --no-repeats
 
 Individual alarms are kept for 30 days. Totals per detector for longer periods come from `get_device_health.py`.
 
-`mesh_alarms.py` prints which channels of a mesh have a detector on, and how many alarms were raised on each of the last 371 days:
+`mesh_alarms.py` prints the alarm rules of a mesh, and how many alarms were raised on each of the last 371 days. `registry_alarm_rules.py` creates, pauses and deletes the rules of one of your devices:
 
 ```bash
 python3 mesh_alarms.py --mesh-id <mesh id>
+python3 registry_alarm_rules.py --device-uuid <device uuid> \
+  --channel environment_metrics.temperature --max 40 --name "Too hot" --critical
+python3 registry_alarm_rules.py --device-uuid <device uuid> --pause <rule id>
 ```
 
 ### Mesh traffic and topology
@@ -195,24 +198,19 @@ mosquitto_sub -h mqtt.example.org -p 8883 --capath /etc/ssl/certs \
 
 ## The measurement catalog
 
-The catalog describes the data devices can report: the kinds of telemetry and the measurements in each, with their units. It is shared by every owner, and the instance fills it in from the Meshtastic definitions when it starts. Superusers can complete it, for example with a telemetry type's usual reporting interval. Owners can set the plausible range of a measurement on each of their devices.
+The catalog describes the data devices can report: the kinds of telemetry and the measurements in each, with their units. It is shared by every owner, and the instance fills it in from the Meshtastic definitions when it starts. Superusers can complete it, for example with a telemetry type's usual reporting interval.
 
 ```bash
-# The measurements of a telemetry type, and their defaults
+# The measurements of a telemetry type, and its usual reporting interval
 python3 registry_curate_telemetry_catalog.py --api-key $SUPERUSER_API_KEY \
   --payload-kind telemetry:environment_metrics --list
 
 # The usual reporting interval of this kind of telemetry, in seconds (superusers)
 python3 registry_curate_telemetry_catalog.py --api-key $SUPERUSER_API_KEY \
   --payload-kind telemetry:environment_metrics --default-reading-interval-seconds 900
-
-# The plausible range of one measurement on one of your devices
-python3 registry_curate_telemetry_catalog.py \
-  --payload-kind telemetry:environment_metrics --device-uuid <device uuid> \
-  --field-name temperature --range-min -40 --range-max 85
 ```
 
-These values are not only descriptive: the data quality checks use them as soon as you save them.
+The interval is not only descriptive: the data quality checks use it as soon as you save it.
 
 ## Postprocessing
 
