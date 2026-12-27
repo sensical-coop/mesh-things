@@ -9,11 +9,13 @@ start, after seeding the catalog, with --best-effort.
   python manage.py publish_quality_config [--best-effort]
 """
 import time
+from collections import defaultdict
 
 import structlog
 from django.core.management.base import BaseCommand
+from django.db import transaction
 
-from registry.kafka_publisher import active_stream_rules, get_publisher
+from registry.kafka_publisher import active_stream_rules, get_publisher, lock_node, publish_channel_rules
 from registry.models import Device, Measurement, TelemetryVariantMeasurement
 
 log = structlog.get_logger()
@@ -66,13 +68,25 @@ def publish_all(deadline: float | None = None) -> dict:
     def in_time() -> bool:
         return deadline is None or time.monotonic() < deadline
 
+    def publish_rules(channels) -> bool:
+        """Publish the current rules of (mesh_id, device_id, channel) keys, or stop when the time is up."""
+        by_node = defaultdict(list)
+        for mesh_id, device_id, channel in channels:
+            by_node[mesh_id, device_id].append(channel)
+        for (mesh_id, device_id), names in by_node.items():
+            if not in_time():
+                return False
+            # The API keeps answering meanwhile, so each node's rules are read again under its lock.
+            with transaction.atomic():
+                lock_node(mesh_id, device_id)
+                publish_channel_rules(publisher, mesh_id, device_id, names)
+            counts["channels"] += len(names)
+        return True
+
     # Alarms first, since a slow Kafka may leave no time for the rest.
-    active = active_stream_rules()
-    for (mesh_id, device_id, channel), rules in active.items():
-        if not in_time():
-            return counts
-        publisher.publish_alarm_rules(mesh_id, device_id, channel, rules)
-        counts["channels"] += 1
+    active = active_stream_rules().keys()
+    if not publish_rules(active):
+        return counts
 
     # Only allowed registrations: a rejected one can share its mesh and node number, and so
     # its key, with the allowed one. A device or channel with nothing set is published as a
@@ -94,11 +108,8 @@ def publish_all(deadline: float | None = None) -> dict:
         (m.device_telemetry_variant.device.mesh_id, m.device_telemetry_variant.device.device_id, str(m.measurement_type))
         for m in measurements
     }
-    for mesh_id, device_id, channel in channels - active.keys():
-        if not in_time():
-            return counts
-        publisher.publish_alarm_rules(mesh_id, device_id, channel, [])
-        counts["channels"] += 1
+    if not publish_rules(channels - active):
+        return counts
 
     counts["complete"] = True
     return counts

@@ -323,6 +323,16 @@ def active_stream_rules(**device_filter) -> dict[tuple, list[AlarmRule]]:
     return dict(by_channel)
 
 
+def lock_node(mesh_id, device_id: int) -> list[Device]:
+    """Lock every registration of a node until the transaction ends.
+
+    They share their Kafka keys, so whoever changes or publishes their rules holds this lock
+    from the read to the publication, or an older state could reach the stream last.
+    """
+    nodes = Device.objects.filter(mesh_id=mesh_id, device_id=device_id)
+    return list(nodes.select_for_update(no_key=True).order_by("pk"))
+
+
 def publish_channel_rules(publisher: KeyEventPublisher, mesh_id, device_id: int, channels: list[str]) -> None:
     """Publish the current rules of some channels of a node. A channel without any is published as a delete."""
     if not channels:

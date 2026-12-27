@@ -45,7 +45,7 @@ from .emqx_client import get_emqx_client
 from .exceptions import BadGateway, Conflict
 from .filters import DeviceFilterSet, OptInLimitOffsetPagination, TelemetryVariantFilterSet
 from .gateways import save_gateway
-from .kafka_publisher import get_publisher, publish_channel_rules, publish_gateway_state
+from .kafka_publisher import get_publisher, lock_node, publish_channel_rules, publish_gateway_state
 from mesh_things import node_ids, protocols
 from mesh_things.detectors import DETECTOR_SPECS, STREAM_DETECTORS
 from mesh_things.env import env_str
@@ -1606,6 +1606,8 @@ class DeviceDetailView(APIView):
         sinks_published = False
         try:
             with transaction.atomic():
+                if "is_allowed" in serializer.validated_data:
+                    previous_allowed = _lock_registration(device).is_allowed
                 updated = serializer.save()
 
                 override_fields = []
@@ -1643,6 +1645,10 @@ class DeviceDetailView(APIView):
                         )
                     except Exception as e:
                         raise BadGateway(f"Failed to tell the decoder about the device, nothing changed: {e}")
+
+                if allowed_changed:
+                    # The stream runs the rules of the allowed registration only.
+                    _publish_alarm_rules_or_log(updated, _stream_rule_channels(updated))
         except IntegrityError:
             raise Conflict(f"Device with device_id {device.device_id} already has an allowed registration")
         except BadGateway:
@@ -1656,10 +1662,6 @@ class DeviceDetailView(APIView):
 
         if archive_changed:
             sinks.record_archive_instruction(updated, request.user)
-
-        if allowed_changed:
-            # The stream runs the rules of the allowed registration only.
-            _publish_alarm_rules_or_log(updated, _stream_rule_channels(updated))
 
         if any(k in request.data for k in ("reading_interval_seconds", "publish_interval_seconds")):
             try:
@@ -1703,9 +1705,11 @@ class DeviceDetailView(APIView):
         except Exception as e:
             raise BadGateway(f"Failed to publish device deletion, device NOT removed: {e}")
         had_postprocessing = device.postprocessings.exists()
-        alarm_channels = _stream_rule_channels(device)
-        device.delete()
-        _publish_alarm_rules_or_log(device, alarm_channels)
+        with transaction.atomic():
+            _lock_registration(device)
+            alarm_channels = _stream_rule_channels(device)
+            device.delete()
+            _publish_alarm_rules_or_log(device, alarm_channels)
         if had_postprocessing:
             postprocessing.unpublish_devices([device])
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -1841,13 +1845,18 @@ class DeviceAlarmRuleDetailView(APIView):
 
 
 def _lock_editable_device(request, device_uuid) -> Device:
-    """Lock the device's row, so that two changes to its alarms are published in the order they are saved."""
+    """Lock a device whose alarms the caller may change."""
     device = _get_device_or_404(device_uuid)
     _require_mesh_ownership(device.mesh, request.user)
-    try:
-        return Device.objects.select_for_update().get(pk=device.pk)
-    except Device.DoesNotExist:
-        raise NotFound("Device not found")
+    return _lock_registration(device)
+
+
+def _lock_registration(device: Device) -> Device:
+    """Lock the device's node, so that changes to its rules are published in order, and return the device as saved."""
+    for locked in lock_node(device.mesh_id, device.device_id):
+        if locked.pk == device.pk:
+            return locked
+    raise NotFound("Device not found")
 
 
 def _get_alarm_rule_or_404(device: Device, rule_id) -> AlarmRule:

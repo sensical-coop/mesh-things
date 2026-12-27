@@ -228,6 +228,25 @@ class PublishTests(AlarmRuleTestCase):
                 self.assertLess(self.send(method, url, body).status_code, 300)
                 self.assertEqual(self.published(), [(7, CHANNEL, limits)])
 
+    def test_every_change_locks_the_node_until_its_rules_are_published(self):
+        """Or of two changes at once, the older state could be published last."""
+        rule = self.rule_on(self.device)
+        depths = []
+        self.fake_publisher.publish_alarm_rules.side_effect = lambda *_: depths.append(len(connection.savepoint_ids))
+        url = f"/devices/{self.device.pk}"
+
+        for method, path, body in (
+            ("put", f"{url}/alarm-rules/{rule.pk}", {"valid_max": 31}),
+            ("put", url, {"is_allowed": False}),
+            ("delete", url, None),
+        ):
+            with self.subTest(method=method, path=path), CaptureQueriesContext(connection) as queries:
+                self.assertLess(self.send(method, path, body).status_code, 300)
+                [lock] = [q["sql"] for q in queries if "FOR NO KEY UPDATE" in q["sql"]]
+                self.assertIn('"device_id" = 7', lock)
+                # Inside the view's transaction, one deeper than the test's own.
+                self.assertGreater(depths.pop(), len(connection.savepoint_ids))
+
     def test_an_unrelated_edit_publishes_no_rules(self):
         self.rule_on(self.device)
 

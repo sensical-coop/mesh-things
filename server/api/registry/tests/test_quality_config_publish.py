@@ -135,6 +135,22 @@ class PublishQualityConfigCommandTests(SeededCatalogTestCase):
         # Its channel is still cleared, for rules published before it was rejected.
         self.assertEqual([c.args[3] for c in self.fake_publisher.publish_alarm_rules.call_args_list], [[]])
 
+    def test_rules_edited_during_the_command_are_published_as_edited(self):
+        owner = self.create_owner()
+        mesh = self.create_mesh(owner)
+        for device_id in (1, 2):
+            self.channel(self.create_node(owner, mesh, device_id=device_id), {"detector": "range", "valid_max": 30})
+        published = []
+
+        def publish(_, node_id, __, rules):
+            published.append([rule.valid_max for rule in rules])
+            AlarmRule.objects.exclude(device__device_id=node_id).update(valid_max=99)
+
+        self.fake_publisher.publish_alarm_rules.side_effect = publish
+        call_command("publish_quality_config", stdout=StringIO())
+
+        self.assertEqual(published, [[30], [99]])
+
     def test_a_kafka_failure_stops_the_command_unless_best_effort(self):
         self.fake_publisher.publish_variant_measurement_config.side_effect = RuntimeError("kafka down")
 
