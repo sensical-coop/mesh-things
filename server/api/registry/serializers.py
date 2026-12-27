@@ -351,6 +351,22 @@ class PlanLimitHitListSerializer(PlanLimitHitSerializer):
         fields = ["owner_id", "owner_name", "owner_email", "plan", *PlanLimitHitSerializer.Meta.fields]
 
 
+class EndedPlanSerializer(serializers.Serializer):
+    """A plan the owner started, which has since ended."""
+
+    code = serializers.CharField(source="plan.code")
+    name = serializers.CharField(source="plan.name")
+    started_at = serializers.DateTimeField()
+    ended_at = serializers.DateTimeField()
+
+
+class PlanReadingsDeletionSerializer(serializers.Serializer):
+    """A pending deletion of the readings the account's plan no longer keeps."""
+
+    delete_after = serializers.DateTimeField(help_text="When they are deleted, unless a plan that keeps them starts first.")
+    data_until = serializers.DateTimeField(help_text="Readings older than this are deleted.")
+
+
 class OwnerPlanSerializer(serializers.Serializer):
     """An account's plan, its effective limits and what it uses."""
 
@@ -365,6 +381,12 @@ class OwnerPlanSerializer(serializers.Serializer):
     granted_at = serializers.DateTimeField(allow_null=True, help_text="When the plan was granted or started.")
     ends_at = serializers.DateTimeField(
         allow_null=True, help_text="When the account returns to Free. Null while the plan has no end."
+    )
+    ended_plan = EndedPlanSerializer(
+        allow_null=True, help_text="On Free, the last plan the owner started, now ended. Null otherwise."
+    )
+    readings_deletion = PlanReadingsDeletionSerializer(
+        allow_null=True, help_text="Set while a move to a plan that keeps less has readings waiting to be deleted."
     )
     note = serializers.CharField(allow_blank=True, help_text="The superuser's note on the grant.")
     limit_hits = PlanLimitHitSerializer(
@@ -414,12 +436,16 @@ class PlanRequestSerializer(serializers.ModelSerializer):
     awaiting_start = serializers.BooleanField(
         read_only=True, help_text="Approved and not started yet: its owner starts it, and its months count from then."
     )
+    ended_at = serializers.DateTimeField(
+        read_only=True, allow_null=True,
+        help_text="When the plan it started stopped: its months ran out, it was revoked, or another plan replaced it.",
+    )
 
     class Meta:
         model = PlanRequest
         fields = [
             "id", "plan", "plan_name", "reason", "months", "status", "decision_note", "decided_at",
-            "awaiting_start", "started_at", "created_at",
+            "awaiting_start", "started_at", "ended_at", "created_at",
         ]
         read_only_fields = fields
 

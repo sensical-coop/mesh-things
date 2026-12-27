@@ -37,6 +37,7 @@ from .data_lifecycle import (
     cancel_mesh_deletions,
     email_plan_change,
     grant_plan,
+    pending_plan_deletion,
     revoke_plan,
     record_acceptance,
     reschedule_plan_retention_for,
@@ -659,6 +660,9 @@ class PlanDetailView(APIView):
 
 def _owner_plan(owner) -> dict:
     plan, granted = plans.plan_of(owner)
+    ended = None
+    if granted is None:
+        ended = owner.plan_requests.filter(ended_at__isnull=False).select_related("plan").order_by("-ended_at").first()
     return {
         "plan": PlanSerializer(plan).data,
         "limits": plans.limits_for(owner, plan, granted),
@@ -668,6 +672,8 @@ def _owner_plan(owner) -> dict:
         "granted": granted is not None,
         "granted_at": granted.granted_at if granted else None,
         "ends_at": granted.ends_at if granted else None,
+        "ended_plan": ended,
+        "readings_deletion": pending_plan_deletion(owner) if plans.is_limited(owner) else None,
         "note": granted.note if granted else "",
         "limit_hits": PlanLimitHit.objects.filter(owner=owner, plan=plan),
     }
@@ -685,6 +691,10 @@ class OwnerPlanView(APIView):
         never limited. `limit_hits` lists the limits of the current plan the
         account reached: the first time for each, its owner is emailed an offer
         of a higher plan.
+
+        `usage` can be over `limits` after a plan ends. Nothing is removed for
+        it: what the account holds keeps working, and only new meshes, devices,
+        sources and sinks are refused until it is back under the limit.
         """
         return Response(OwnerPlanSerializer(_owner_plan(request.user)).data)
 
@@ -827,12 +837,13 @@ class OwnerPlanRequestStartView(APIView):
             )
             if plan_request is None:
                 raise Conflict("No approved plan request is waiting to start")
-            plan_request.started_at = timezone.now()
-            plan_request.save(update_fields=["started_at"])
             change = grant_plan(
                 request.user, plan_request.plan, by=plan_request.decided_by, note=plan_request.decision_note,
                 months=plan_request.months,
             )
+            # After the grant, which ends the request started before this one.
+            plan_request.started_at = timezone.now()
+            plan_request.save(update_fields=["started_at"])
         log.info("Plan started", owner_id=str(request.user.id), plan=plan_request.plan_id, months=plan_request.months)
         email_plan_change(request.user, change, "started", note=plan_request.decision_note)
         return Response(OwnerPlanSerializer(_owner_plan(request.user)).data)

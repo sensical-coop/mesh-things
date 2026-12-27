@@ -682,6 +682,7 @@ def grant_plan(owner: Owner, plan: Plan, *, by: Owner | None, note: str = "", mo
         Owner.objects.select_for_update().filter(pk=owner.pk).first()
         plan = Plan.objects.select_for_update().get(pk=plan.pk)
         old_retention = plans.plan_of(owner)[0].retention_days
+        _end_started_request(owner)
         AccountPlan.objects.update_or_create(
             owner=owner,
             defaults={
@@ -696,6 +697,11 @@ def grant_plan(owner: Owner, plan: Plan, *, by: Owner | None, note: str = "", mo
         )
         reschedule_plan_retention(owner, old_retention, plan.retention_days)
         return plan_change(owner)
+
+
+def _end_started_request(owner: Owner) -> None:
+    """Record that the plan the owner started from a request, if any, stops now."""
+    owner.plan_requests.filter(started_at__isnull=False, ended_at__isnull=True).update(ended_at=timezone.now())
 
 
 def revoke_plan(owner: Owner, ended_by: datetime | None = None) -> dict | None:
@@ -714,6 +720,7 @@ def revoke_plan(owner: Owner, ended_by: datetime | None = None) -> dict | None:
         revoked, _ = grants.delete()
         if not revoked:
             return None
+        _end_started_request(owner)
         reschedule_plan_retention(owner, old_retention, plans.plan_of(owner)[0].retention_days)
         return plan_change(owner)
 

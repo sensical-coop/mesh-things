@@ -360,6 +360,48 @@ class PlanRequestTests(PlanTestCase):
         # A started plan cannot be started again, nor is there anything else to start.
         self.assertEqual(self.start().status_code, 409)
 
+    @LIMITED
+    def test_a_started_plan_is_shown_as_ended_however_it_stops(self):
+        def grant_large():
+            self.client.put(
+                f"/owners/{self.owner['id']}/plan", {"plan": "large"}, format="json", **self.auth_headers(self.admin)
+            )
+
+        def renew():
+            self.approve(self.ask().json()["id"])
+            self.start()
+
+        stops = {
+            "its months ran out": (lambda: data_lifecycle.expire_plans(timezone.now() + timedelta(days=200)), "free"),
+            "revoked": (
+                lambda: self.client.delete(f"/owners/{self.owner['id']}/plan", **self.auth_headers(self.admin)), "free"
+            ),
+            "replaced by a grant": (grant_large, "large"),
+            "renewed": (renew, "medium"),
+        }
+        mesh = self.new_mesh().json()
+        for name, (stop, plan_after) in stops.items():
+            with self.subTest(name):
+                cache.clear()
+                PlanRequest.objects.all().delete()
+                request_id = self.ask().json()["id"]
+                self.approve(request_id)
+                started = self.start().json()
+                self.assertIsNone(PlanRequest.objects.get(pk=request_id).ended_at)
+                self.assertEqual((started["ended_plan"], started["readings_deletion"]), (None, None))
+
+                stop()
+
+                self.assertIsNotNone(PlanRequest.objects.get(pk=request_id).ended_at)
+                now_on = self.client.get("/owners/me/plan", **self.auth_headers(self.owner)).json()
+                self.assertEqual(now_on["plan"]["code"], plan_after)
+                if plan_after == "free":
+                    self.assertEqual(now_on["ended_plan"]["name"], "Medium")
+                    deletion = DataDeletion.objects.get(mesh_id=mesh["id"], status="pending")
+                    self.assertEqual(now_on["readings_deletion"]["delete_after"][:19], deletion.delete_after.isoformat()[:19])
+                else:
+                    self.assertEqual((now_on["ended_plan"], now_on["readings_deletion"]), (None, None))
+
     def test_only_an_approved_request_can_be_started(self):
         self.assertEqual(self.start().status_code, 409)
         request_id = self.ask().json()["id"]

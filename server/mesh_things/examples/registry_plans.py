@@ -21,6 +21,11 @@ def show_plan(plan: dict) -> None:
         print("This instance does not limit accounts.")
     if plan["ends_at"]:
         print(f"Ends on {plan['ends_at'][:10]}, when the account returns to Free")
+    if plan["ended_plan"]:
+        print(f"Your {plan['ended_plan']['name']} plan ended on {plan['ended_plan']['ended_at'][:10]}")
+    if plan["readings_deletion"]:
+        print(f"Readings from before {plan['readings_deletion']['data_until'][:10]} are deleted on "
+              f"{plan['readings_deletion']['delete_after'][:10]}")
     for kind in ("meshes", "active_devices", "sources", "sinks"):
         limit = "unlimited" if limits[kind] is None else limits[kind]
         print(f"  {kind.replace('_', ' '):15} {usage[kind]} of {limit}")

@@ -2978,7 +2978,7 @@
     "/owners/me/plan": {
       "get": {
         "operationId": "owners_me_plan_retrieve",
-        "description": "Return the caller's plan, its limits, and how much of each the account uses.\n\nAn account without a plan granted by a superuser is on Free. When\n`limits_enabled` is false the instance limits nobody, and superusers are\nnever limited. `limit_hits` lists the limits of the current plan the\naccount reached: the first time for each, its owner is emailed an offer\nof a higher plan.",
+        "description": "Return the caller's plan, its limits, and how much of each the account uses.\n\nAn account without a plan granted by a superuser is on Free. When\n`limits_enabled` is false the instance limits nobody, and superusers are\nnever limited. `limit_hits` lists the limits of the current plan the\naccount reached: the first time for each, its owner is emailed an offer\nof a higher plan.\n\n`usage` can be over `limits` after a plan ends. Nothing is removed for\nit: what the account holds keeps working, and only new meshes, devices,\nsources and sinks are refused until it is back under the limit.",
         "tags": [
           "owners"
         ],
@@ -7938,6 +7938,32 @@
           "sent_24h"
         ]
       },
+      "EndedPlan": {
+        "type": "object",
+        "description": "A plan the owner started, which has since ended.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "code",
+          "ended_at",
+          "name",
+          "started_at"
+        ]
+      },
       "Export": {
         "type": "object",
         "properties": {
@@ -9690,6 +9716,24 @@
             "nullable": true,
             "description": "When the account returns to Free. Null while the plan has no end."
           },
+          "ended_plan": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EndedPlan"
+              }
+            ],
+            "nullable": true,
+            "description": "On Free, the last plan the owner started, now ended. Null otherwise."
+          },
+          "readings_deletion": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PlanReadingsDeletion"
+              }
+            ],
+            "nullable": true,
+            "description": "Set while a move to a plan that keeps less has readings waiting to be deleted."
+          },
           "note": {
             "type": "string",
             "description": "The superuser's note on the grant."
@@ -9703,6 +9747,7 @@
           }
         },
         "required": [
+          "ended_plan",
           "ends_at",
           "granted",
           "granted_at",
@@ -9711,6 +9756,7 @@
           "limits_enabled",
           "note",
           "plan",
+          "readings_deletion",
           "unlimited",
           "usage"
         ]
@@ -10356,6 +10402,26 @@
           "sources"
         ]
       },
+      "PlanReadingsDeletion": {
+        "type": "object",
+        "description": "A pending deletion of the readings the account's plan no longer keeps.",
+        "properties": {
+          "delete_after": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When they are deleted, unless a plan that keeps them starts first."
+          },
+          "data_until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Readings older than this are deleted."
+          }
+        },
+        "required": [
+          "data_until",
+          "delete_after"
+        ]
+      },
       "PlanRequest": {
         "type": "object",
         "description": "A plan request as its requester sees it.",
@@ -10410,6 +10476,13 @@
             "readOnly": true,
             "nullable": true
           },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true,
+            "description": "When the plan it started stopped: its months ran out, it was revoked, or another plan replaced it."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -10421,6 +10494,7 @@
           "created_at",
           "decided_at",
           "decision_note",
+          "ended_at",
           "id",
           "months",
           "plan",
@@ -10484,6 +10558,13 @@
             "readOnly": true,
             "nullable": true
           },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true,
+            "description": "When the plan it started stopped: its months ran out, it was revoked, or another plan replaced it."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -10516,6 +10597,7 @@
           "decided_at",
           "decided_by_id",
           "decision_note",
+          "ended_at",
           "id",
           "months",
           "owner_email",

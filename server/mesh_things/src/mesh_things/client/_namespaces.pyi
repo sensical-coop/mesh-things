@@ -587,6 +587,10 @@ class Owners:
         never limited. `limit_hits` lists the limits of the current plan the
         account reached: the first time for each, its owner is emailed an offer
         of a higher plan.
+
+        `usage` can be over `limits` after a plan ends. Nothing is removed for
+        it: what the account holds keeps working, and only new meshes, devices,
+        sources and sinks are refused until it is back under the limit.
         """
 
     def me_plan_request_create(self, *, body: dict[str, Any]) -> Any:
@@ -2027,6 +2031,10 @@ class AsyncOwners:
         never limited. `limit_hits` lists the limits of the current plan the
         account reached: the first time for each, its owner is emailed an offer
         of a higher plan.
+
+        `usage` can be over `limits` after a plan ends. Nothing is removed for
+        it: what the account holds keeps working, and only new meshes, devices,
+        sources and sinks are refused until it is back under the limit.
         """
 
     async def me_plan_request_create(self, *, body: dict[str, Any]) -> Any:

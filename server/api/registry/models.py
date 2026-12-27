@@ -278,6 +278,8 @@ class PlanRequest(models.Model):
     decided_at = models.DateTimeField(null=True, blank=True)
     # Set once the owner starts an approved request; its months count from then and cannot be paused.
     started_at = models.DateTimeField(null=True, blank=True)
+    # Set once the plan it started stops: its months ran out, it was revoked, or another plan replaced it.
+    ended_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
