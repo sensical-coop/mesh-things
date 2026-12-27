@@ -1,4 +1,5 @@
 """Plans hold each account to its limits, owners ask for higher ones for some months, and superusers grant them."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -7,6 +8,7 @@ from dateutil.relativedelta import relativedelta
 from django.conf import settings
 from django.core import mail
 from django.core.cache import cache
+from django.db import OperationalError, connection, transaction
 from django.test import override_settings
 from django.utils import timezone
 
@@ -566,6 +568,33 @@ class PlanRetentionTests(PlanTestCase):
         deletion.refresh_from_db()
         self.assertEqual(deletion.status, "cancelled")
         self.fake_store.delete_mesh_readings.assert_not_called()
+
+    @LIMITED
+    def test_a_plan_cannot_be_edited_while_a_downgrade_deletion_runs(self):
+        self.revoke(self.paying)
+        deletion = DataDeletion.objects.get(mesh_id=self.paying_mesh["id"])
+
+        def lock_free():
+            # On a connection of its own, as an edit would be.
+            try:
+                with transaction.atomic():
+                    Plan.objects.select_for_update(nowait=True).get(pk="free")
+                return "free to edit"
+            except OperationalError:
+                return "locked"
+            finally:
+                connection.close()
+
+        def from_another_connection(*args):
+            with ThreadPoolExecutor(1) as pool:
+                seen.append(pool.submit(lock_free).result())
+
+        seen = []
+        from_another_connection()
+        self.fake_store.delete_mesh_readings.side_effect = from_another_connection
+        data_lifecycle.purge_due_deletions(deletion.delete_after)
+
+        self.assertEqual(seen, ["free to edit", "locked"])
 
     @LIMITED
     def test_the_trim_uses_the_plans_retention_as_it_is_when_it_deletes(self):

@@ -419,16 +419,17 @@ def run_deletion(deletion: DataDeletion, now: datetime) -> bool:
 
     Only the lifecycle worker runs deletions, so two never run at once. A renewal can still
     cancel one in between, so its status is read again first, and the outcome is only
-    written while it is still pending. A plan retention deletion runs under its owner's lock,
-    which plan changes take first, so no grant can land between the check that the plan
-    still drops the readings and their deletion.
+    written while it is still pending. A plan retention deletion holds its owner's row, then
+    their plan's, in the order grants take them, so neither a grant nor an edit of the plan's
+    retention can land between the check that the plan still drops the readings and their deletion.
     """
     if deletion.reason != DataDeletionReason.PLAN_RETENTION:
         return _run_deletion(deletion, now)
     with transaction.atomic():
         owner_id = Mesh.objects.filter(pk=deletion.mesh_id).values_list("owner_id", flat=True).first()
-        if owner_id is not None:
-            Owner.objects.select_for_update().filter(pk=owner_id).first()
+        owner = Owner.objects.select_for_update().filter(pk=owner_id).first()
+        if owner is not None:
+            Plan.objects.select_for_update().get(pk=plans.plan_of(owner)[0].pk)
         return _run_deletion(deletion, now)
 
 
