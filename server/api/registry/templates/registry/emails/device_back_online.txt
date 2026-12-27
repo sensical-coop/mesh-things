@@ -1,0 +1,10 @@
+{% autoescape off %}Hi {{ name }},
+
+One of your devices is publishing again, after a silence of {{ silent_for }}.
+
+{% for row in details %}  {{ row.label }}: {{ row.value }}{% if row.href %}
+            {{ row.href }}{% endif %}
+{% endfor %}
+If it batches readings, the silent period may still arrive. Its data completeness shows
+whether anything from it is missing.
+{% endautoescape %}

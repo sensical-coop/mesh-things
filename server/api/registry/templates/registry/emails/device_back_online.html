@@ -1,0 +1,10 @@
+{% extends "emails/base.html" %}
+{% block content %}
+{% include "emails/_chip.html" with label="Resolved" tone="accent" %}
+<h1 style="margin:12px 0 8px 0;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-0.02em;color:#1b1c1f;">Publishing again</h1>
+<p style="margin:0;font-size:15px;line-height:22px;color:#1b1c1f;">Hi {{ name }}, {{ device_label }} is publishing again, after a silence of {{ silent_for }}.</p>
+{% include "emails/_details.html" %}
+<p style="margin:0 0 12px 0;font-size:14px;line-height:21px;color:#1b1c1f;">If it batches readings, the silent period may still arrive. Its data completeness shows whether anything from it is missing.</p>
+{% include "emails/_button.html" with href=device_link label="Open the device" %}
+{% endblock %}
+{% block footer %}You are receiving this because absence detection is on for this device.{% endblock %}
