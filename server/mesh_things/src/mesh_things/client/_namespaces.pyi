@@ -80,22 +80,16 @@ class Devices:
         Rejected registrations are visible only to the mesh's owner.
         """
 
-    def list(self, *, has_postprocessing: bool | None = None, is_allowed: bool | None = None, is_gateway: bool | None = None, mesh_id: str | None = None, telemetry_variant: str | None = None) -> Any:
+    def list(self, *, archive_enabled: bool | None = None, has_postprocessing: bool | None = None, is_allowed: bool | None = None, is_gateway: bool | None = None, limit: int | None = None, mesh_id: str | None = None, mesh_id__in: str | list[str] | None = None, mesh_id__not_in: str | list[str] | None = None, offset: int | None = None, ordering: str | list[Literal['-created_at', '-last_seen', '-name', '-node_id', 'created_at', 'last_seen', 'name', 'node_id']] | None = None, search: str | None = None, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
         """List the devices the caller may read, or every device for a superuser.
 
         Alongside devices on their own meshes, this includes those on public
         meshes. Rejected registrations are shown only to the mesh's owner.
 
-        Args:
-            mesh_id: Restrict to devices on one mesh.
-            is_gateway: Restrict to gateways, or to plain nodes when false.
-            is_allowed: Restrict to allowed registrations, or to rejected ones
-                when false.
-            has_postprocessing: Restrict to devices with a postprocessing
-                attached, or to those without one when false.
-            telemetry_variant: Restrict by reported telemetry variants, as
-                `has_any_of`, `has_all_of` or `has_none_of` followed by `:` and
-                variant ids separated by `|`. Bare ids mean `has_any_of`.
+        Without `limit` the response is the whole list. With it, the response is
+        one page: `results`, the total `count` after the filters, and the `next`
+        and `previous` page links. `limit` is capped at 500, and a `limit` that is
+        not a positive integer is ignored, returning the whole list.
         """
 
     def measurements_get(self, device_uuid: str, measurement_id: str) -> Any:
@@ -320,16 +314,12 @@ class Meshes:
         grace period, so export them first if they are needed.
         """
 
-    def devices_list(self, mesh_id: str, *, telemetry_variant: str | None = None) -> Any:
+    def devices_list(self, mesh_id: str, *, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
         """List every device registered on this mesh, gateways and nodes alike.
 
         A public mesh's devices are readable without credentials. Rejected
-        registrations and admin keys are shown only to the mesh's owner.
-
-        Args:
-            telemetry_variant: Restrict by reported telemetry variants, as
-                `has_any_of`, `has_all_of` or `has_none_of` followed by `:` and
-                variant ids separated by `|`. Bare ids mean `has_any_of`.
+        registrations and admin keys are shown only to the mesh's owner. The
+        list is always complete, for maps that need every device at once.
         """
 
     def get(self, mesh_id: str) -> Any:
@@ -555,8 +545,13 @@ class Owners:
         editable by superusers only.
         """
 
-    def me_devices_get(self) -> Any:
-        """List the devices the authenticated owner may access."""
+    def me_devices_get(self, *, owned: bool | None = None) -> Any:
+        """List the devices the authenticated owner may access, across all their meshes.
+
+        Args:
+            owned: Restrict to devices on meshes the caller owns. Defaults to false,
+                which adds those on public meshes, or every device for a superuser.
+        """
 
     def me_gateway_broker_get(self) -> Any:
         """Return the MQTT broker and login a gateway uses to send its mesh's traffic here.
@@ -950,6 +945,28 @@ class Readings:
         an operator, and to superusers.
         """
 
+    def devices_alarms_get(self, device_uuid: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
+        """List the alarms raised on one device, newest first, addressed by its registration ID.
+
+        Each alarm is the moment a detector found a condition, or raised it again
+        while it held, not when it cleared. Alarms are kept one by one for 30 days.
+        A device on a public mesh is readable without credentials.
+
+        Args:
+            start: Start of the range, as a relative duration such as `-24h`, a date
+                such as `2026-09-01`, or a timestamp. Defaults to `-24h`.
+            stop: End of the range, in the same forms as `start`, or `now()`.
+                Defaults to `now()`.
+            detector: Only alarms from this detector, for example `absence`.
+            channel: Only alarms on this channel, for example
+                `environment_metrics.temperature`.
+            repeats: `false` leaves out the re-raises of a condition already
+                alarmed. Defaults to `true`.
+            before: Only alarms raised before this time. Pass the previous page's
+                `next_before` to read further back.
+            limit: Number of alarms to return, up to 500. Defaults to 100.
+        """
+
     def devices_get(self, device_uuid: str, *, agg: Literal['count', 'first', 'last', 'max', 'mean', 'min', 'sum'] | None = None, channel: str | None = None, payload_kind: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None, window: str | None = None) -> Any:
         """Readings over a time range, addressed by the device's registration ID.
 
@@ -1000,6 +1017,31 @@ class Readings:
         A ready export becomes `expired` 24 hours after it finished, when its file
         is deleted; request it again to rebuild it. Empty on an instance without
         object storage.
+        """
+
+    def meshes_alarms_get(self, mesh_id: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
+        """List the alarms raised on a mesh, newest first.
+
+        Each alarm is the moment a detector found a condition, or raised it again
+        while it held, not when it cleared, so this shows what fired rather than
+        what is active now. Alarms are kept one by one for 30 days, and older ones
+        are not listed. A public mesh's alarms are readable without credentials,
+        like its readings.
+
+        Args:
+            start: Start of the range, as a relative duration such as `-24h`, a date
+                such as `2026-09-01`, or a timestamp. Defaults to `-24h`.
+            stop: End of the range, in the same forms as `start`, or `now()`.
+                Defaults to `now()`.
+            detector: Only alarms from this detector, for example `range`.
+            channel: Only alarms on this channel, for example
+                `environment_metrics.temperature`.
+            repeats: `false` leaves out the re-raises of a condition already
+                alarmed, so a condition that holds for hours is one alarm. Defaults
+                to `true`.
+            before: Only alarms raised before this time. Pass the previous page's
+                `next_before` to read further back.
+            limit: Number of alarms to return, up to 500. Defaults to 100.
         """
 
     def meshes_exports_create(self, mesh_id: str, *, body: dict[str, Any]) -> Any:
@@ -1145,6 +1187,20 @@ class Readings:
         Args:
             range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.
                 Defaults to `24h`.
+        """
+
+    def meshes_uptime_get(self, mesh_id: str) -> Any:
+        """Return how many hours of each of the last 90 days a mesh was heard.
+
+        An hour counts as heard when at least one of the mesh's gateways received a
+        packet in it. Days are UTC. The figures start at the first hour heard within
+        the 90 days, and earlier days are left out: there is no telling a mesh that
+        was silent then from one that did not exist or whose history is no longer
+        kept. The current hour counts only once it has been heard. A mesh not heard
+        at all has no days.
+
+        Results are computed at most once a minute per mesh. A public mesh is
+        readable without credentials.
         """
 
 class Sinks:
@@ -1464,22 +1520,16 @@ class AsyncDevices:
         Rejected registrations are visible only to the mesh's owner.
         """
 
-    async def list(self, *, has_postprocessing: bool | None = None, is_allowed: bool | None = None, is_gateway: bool | None = None, mesh_id: str | None = None, telemetry_variant: str | None = None) -> Any:
+    async def list(self, *, archive_enabled: bool | None = None, has_postprocessing: bool | None = None, is_allowed: bool | None = None, is_gateway: bool | None = None, limit: int | None = None, mesh_id: str | None = None, mesh_id__in: str | list[str] | None = None, mesh_id__not_in: str | list[str] | None = None, offset: int | None = None, ordering: str | list[Literal['-created_at', '-last_seen', '-name', '-node_id', 'created_at', 'last_seen', 'name', 'node_id']] | None = None, search: str | None = None, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
         """List the devices the caller may read, or every device for a superuser.
 
         Alongside devices on their own meshes, this includes those on public
         meshes. Rejected registrations are shown only to the mesh's owner.
 
-        Args:
-            mesh_id: Restrict to devices on one mesh.
-            is_gateway: Restrict to gateways, or to plain nodes when false.
-            is_allowed: Restrict to allowed registrations, or to rejected ones
-                when false.
-            has_postprocessing: Restrict to devices with a postprocessing
-                attached, or to those without one when false.
-            telemetry_variant: Restrict by reported telemetry variants, as
-                `has_any_of`, `has_all_of` or `has_none_of` followed by `:` and
-                variant ids separated by `|`. Bare ids mean `has_any_of`.
+        Without `limit` the response is the whole list. With it, the response is
+        one page: `results`, the total `count` after the filters, and the `next`
+        and `previous` page links. `limit` is capped at 500, and a `limit` that is
+        not a positive integer is ignored, returning the whole list.
         """
 
     async def measurements_get(self, device_uuid: str, measurement_id: str) -> Any:
@@ -1704,16 +1754,12 @@ class AsyncMeshes:
         grace period, so export them first if they are needed.
         """
 
-    async def devices_list(self, mesh_id: str, *, telemetry_variant: str | None = None) -> Any:
+    async def devices_list(self, mesh_id: str, *, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
         """List every device registered on this mesh, gateways and nodes alike.
 
         A public mesh's devices are readable without credentials. Rejected
-        registrations and admin keys are shown only to the mesh's owner.
-
-        Args:
-            telemetry_variant: Restrict by reported telemetry variants, as
-                `has_any_of`, `has_all_of` or `has_none_of` followed by `:` and
-                variant ids separated by `|`. Bare ids mean `has_any_of`.
+        registrations and admin keys are shown only to the mesh's owner. The
+        list is always complete, for maps that need every device at once.
         """
 
     async def get(self, mesh_id: str) -> Any:
@@ -1939,8 +1985,13 @@ class AsyncOwners:
         editable by superusers only.
         """
 
-    async def me_devices_get(self) -> Any:
-        """List the devices the authenticated owner may access."""
+    async def me_devices_get(self, *, owned: bool | None = None) -> Any:
+        """List the devices the authenticated owner may access, across all their meshes.
+
+        Args:
+            owned: Restrict to devices on meshes the caller owns. Defaults to false,
+                which adds those on public meshes, or every device for a superuser.
+        """
 
     async def me_gateway_broker_get(self) -> Any:
         """Return the MQTT broker and login a gateway uses to send its mesh's traffic here.
@@ -2334,6 +2385,28 @@ class AsyncReadings:
         an operator, and to superusers.
         """
 
+    async def devices_alarms_get(self, device_uuid: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
+        """List the alarms raised on one device, newest first, addressed by its registration ID.
+
+        Each alarm is the moment a detector found a condition, or raised it again
+        while it held, not when it cleared. Alarms are kept one by one for 30 days.
+        A device on a public mesh is readable without credentials.
+
+        Args:
+            start: Start of the range, as a relative duration such as `-24h`, a date
+                such as `2026-09-01`, or a timestamp. Defaults to `-24h`.
+            stop: End of the range, in the same forms as `start`, or `now()`.
+                Defaults to `now()`.
+            detector: Only alarms from this detector, for example `absence`.
+            channel: Only alarms on this channel, for example
+                `environment_metrics.temperature`.
+            repeats: `false` leaves out the re-raises of a condition already
+                alarmed. Defaults to `true`.
+            before: Only alarms raised before this time. Pass the previous page's
+                `next_before` to read further back.
+            limit: Number of alarms to return, up to 500. Defaults to 100.
+        """
+
     async def devices_get(self, device_uuid: str, *, agg: Literal['count', 'first', 'last', 'max', 'mean', 'min', 'sum'] | None = None, channel: str | None = None, payload_kind: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None, window: str | None = None) -> Any:
         """Readings over a time range, addressed by the device's registration ID.
 
@@ -2384,6 +2457,31 @@ class AsyncReadings:
         A ready export becomes `expired` 24 hours after it finished, when its file
         is deleted; request it again to rebuild it. Empty on an instance without
         object storage.
+        """
+
+    async def meshes_alarms_get(self, mesh_id: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
+        """List the alarms raised on a mesh, newest first.
+
+        Each alarm is the moment a detector found a condition, or raised it again
+        while it held, not when it cleared, so this shows what fired rather than
+        what is active now. Alarms are kept one by one for 30 days, and older ones
+        are not listed. A public mesh's alarms are readable without credentials,
+        like its readings.
+
+        Args:
+            start: Start of the range, as a relative duration such as `-24h`, a date
+                such as `2026-09-01`, or a timestamp. Defaults to `-24h`.
+            stop: End of the range, in the same forms as `start`, or `now()`.
+                Defaults to `now()`.
+            detector: Only alarms from this detector, for example `range`.
+            channel: Only alarms on this channel, for example
+                `environment_metrics.temperature`.
+            repeats: `false` leaves out the re-raises of a condition already
+                alarmed, so a condition that holds for hours is one alarm. Defaults
+                to `true`.
+            before: Only alarms raised before this time. Pass the previous page's
+                `next_before` to read further back.
+            limit: Number of alarms to return, up to 500. Defaults to 100.
         """
 
     async def meshes_exports_create(self, mesh_id: str, *, body: dict[str, Any]) -> Any:
@@ -2529,6 +2627,20 @@ class AsyncReadings:
         Args:
             range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.
                 Defaults to `24h`.
+        """
+
+    async def meshes_uptime_get(self, mesh_id: str) -> Any:
+        """Return how many hours of each of the last 90 days a mesh was heard.
+
+        An hour counts as heard when at least one of the mesh's gateways received a
+        packet in it. Days are UTC. The figures start at the first hour heard within
+        the 90 days, and earlier days are left out: there is no telling a mesh that
+        was silent then from one that did not exist or whose history is no longer
+        kept. The current hour counts only once it has been heard. A mesh not heard
+        at all has no days.
+
+        Results are computed at most once a minute per mesh. A public mesh is
+        readable without credentials.
         """
 
 class AsyncSinks:

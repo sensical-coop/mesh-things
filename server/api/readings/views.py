@@ -23,9 +23,11 @@ from registry.models import Device, visible_meshes_for
 from .influx_client import get_client
 from .measurement_catalog import get_measurement_types
 from .serializers import (
+    AlarmListResponseSerializer,
     DeviceQualityResponseSerializer,
     LatestReadingsResponseSerializer,
     MeshStatsResponseSerializer,
+    MeshUptimeResponseSerializer,
     NodeTrafficResponseSerializer,
     ReadingsResponseSerializer,
 )
@@ -505,6 +507,53 @@ class MeshStatsView(ReadingsAPIView):
         return Response(body)
 
 
+UPTIME_DAYS = 90
+HOUR = timedelta(hours=1)
+# An hour is written a few minutes after it ends, so a missing one means nothing before then.
+UPTIME_WRITE_DELAY = timedelta(minutes=5)
+
+
+def _mesh_uptime(mesh_id: str, now: datetime) -> dict:
+    since = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=UPTIME_DAYS - 1)
+    heard = {datetime.fromisoformat(t) for t in get_client().heard_hours(mesh_id, since.strftime("%Y-%m-%dT%H:%M:%SZ"))}
+    days: dict = {}
+    hour = min(heard, default=now)
+    while hour < now:
+        if hour in heard or hour + HOUR + UPTIME_WRITE_DELAY <= now:
+            day = days.setdefault(hour.date(), {"date": hour.date(), "hours_heard": 0, "hours": 0})
+            day["hours"] += 1
+            day["hours_heard"] += hour in heard
+        hour += HOUR
+    return {"mesh_id": mesh_id, "generated_at": now, "days": list(days.values())}
+
+
+class MeshUptimeView(ReadingsAPIView):
+    """Return how many hours of each of the last 90 days a mesh was heard.
+
+    An hour counts as heard when at least one of the mesh's gateways received a
+    packet in it. Days are UTC. The figures start at the first hour heard within
+    the 90 days, and earlier days are left out: there is no telling a mesh that
+    was silent then from one that did not exist or whose history is no longer
+    kept. The current hour counts only once it has been heard. A mesh not heard
+    at all has no days.
+
+    Results are computed at most once a minute per mesh. A public mesh is
+    readable without credentials.
+    """
+
+    permission_classes = [AllowAny]
+
+    @extend_schema(responses=MeshUptimeResponseSerializer)
+    def get(self, request, mesh_id):
+        _require_visible_mesh(request, mesh_id)
+        key = f"mesh-uptime:{mesh_things.__version__}:{mesh_id}"
+        body = cache.get(key)
+        if body is None:
+            body = MeshUptimeResponseSerializer(_mesh_uptime(str(mesh_id), datetime.now(timezone.utc))).data
+            cache.set(key, body, MESH_STATS_CACHE_SECONDS)
+        return Response(body)
+
+
 def _node_traffic(mesh_id: str, node_id: int, range_: str, now: datetime) -> dict:
     hourly_start = _hourly_start(range_, now)
     window = NODE_TRAFFIC_WINDOWS[range_]
@@ -598,6 +647,119 @@ class DeviceTrafficView(NodeTrafficView):
     def get(self, request, device_uuid):
         mesh_id, node_id = _resolve_device_uuid(request, device_uuid)
         return super().get(request, mesh_id, node_id)
+
+
+ALARM_PAGE = 100
+ALARM_PAGE_MAX = 500
+ALARM_PARAMS = [
+    _query("start", f"Start of the range, as {_TIME_FORMS}.", default="-24h"),
+    _query("stop", "End of the range, in the same forms as `start`, or `now()`.", default="now()"),
+    _query("detector", "Only alarms from this detector, for example `range` or `absence`."),
+    _query("channel", "Only alarms on this channel, for example `environment_metrics.temperature`."),
+    _query("repeats", "`true` (the default) or `false` to leave out the re-raises of a condition already alarmed."),
+    _query("before", "Only alarms raised before this time, or the previous page's `next_before` for the next page."),
+    OpenApiParameter(
+        "limit", OpenApiTypes.INT, OpenApiParameter.QUERY,
+        description=f"Number of alarms to return, up to {ALARM_PAGE_MAX}.", default=ALARM_PAGE,
+    ),
+]
+
+
+def _alarm_page(request, mesh_id, node_id=None) -> Response:
+    params = request.query_params
+    start = params.get("start", "-24h")
+    stop = params.get("stop", "now()")
+    repeats = params.get("repeats", "true")
+    if repeats not in ("true", "false"):
+        raise ValidationError({"repeats": "Must be true or false."})
+    try:
+        limit = int(params.get("limit", ALARM_PAGE))
+    except ValueError:
+        raise ValidationError({"limit": "Must be a number."})
+    if not 1 <= limit <= ALARM_PAGE_MAX:
+        raise ValidationError({"limit": f"Must be between 1 and {ALARM_PAGE_MAX}."})
+    try:
+        rows, next_before = get_client().alarms(
+            str(mesh_id), start, stop, node_id=node_id, detector=params.get("detector"),
+            channel=params.get("channel"), repeats=repeats == "true", before=params.get("before"), limit=limit,
+        )
+    except ValueError as e:
+        raise ValidationError(str(e))
+    registrations = _registrations(mesh_id)
+    for row in rows:
+        row["device_uuid"] = registrations.get(row["node_id"])
+    body = {
+        "mesh_id": str(mesh_id),
+        "node_id": node_id,
+        "start": start,
+        "stop": stop,
+        "alarms": rows,
+        "next_before": next_before,
+    }
+    return Response(AlarmListResponseSerializer(body).data)
+
+
+class MeshAlarmsView(ReadingsAPIView):
+    """List the alarms raised on a mesh, newest first.
+
+    Each alarm is the moment a detector found a condition, or raised it again
+    while it held, not when it cleared, so this shows what fired rather than
+    what is active now. Alarms are kept one by one for 30 days, and older ones
+    are not listed. A public mesh's alarms are readable without credentials,
+    like its readings.
+
+    Args:
+        start: Start of the range, as a relative duration such as `-24h`, a date
+            such as `2026-09-01`, or a timestamp. Defaults to `-24h`.
+        stop: End of the range, in the same forms as `start`, or `now()`.
+            Defaults to `now()`.
+        detector: Only alarms from this detector, for example `range`.
+        channel: Only alarms on this channel, for example
+            `environment_metrics.temperature`.
+        repeats: `false` leaves out the re-raises of a condition already
+            alarmed, so a condition that holds for hours is one alarm. Defaults
+            to `true`.
+        before: Only alarms raised before this time. Pass the previous page's
+            `next_before` to read further back.
+        limit: Number of alarms to return, up to 500. Defaults to 100.
+    """
+
+    permission_classes = [AllowAny]
+
+    @extend_schema(parameters=ALARM_PARAMS, responses=AlarmListResponseSerializer)
+    def get(self, request, mesh_id):
+        _require_visible_mesh(request, mesh_id)
+        return _alarm_page(request, mesh_id)
+
+
+class DeviceAlarmsView(ReadingsAPIView):
+    """List the alarms raised on one device, newest first, addressed by its registration ID.
+
+    Each alarm is the moment a detector found a condition, or raised it again
+    while it held, not when it cleared. Alarms are kept one by one for 30 days.
+    A device on a public mesh is readable without credentials.
+
+    Args:
+        start: Start of the range, as a relative duration such as `-24h`, a date
+            such as `2026-09-01`, or a timestamp. Defaults to `-24h`.
+        stop: End of the range, in the same forms as `start`, or `now()`.
+            Defaults to `now()`.
+        detector: Only alarms from this detector, for example `absence`.
+        channel: Only alarms on this channel, for example
+            `environment_metrics.temperature`.
+        repeats: `false` leaves out the re-raises of a condition already
+            alarmed. Defaults to `true`.
+        before: Only alarms raised before this time. Pass the previous page's
+            `next_before` to read further back.
+        limit: Number of alarms to return, up to 500. Defaults to 100.
+    """
+
+    permission_classes = [AllowAny]
+
+    @extend_schema(parameters=ALARM_PARAMS, responses=AlarmListResponseSerializer)
+    def get(self, request, device_uuid):
+        mesh_id, node_id = _resolve_device_uuid(request, device_uuid)
+        return _alarm_page(request, mesh_id, node_id)
 
 
 class DeviceQualityView(QualityView):

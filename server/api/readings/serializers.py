@@ -59,6 +59,32 @@ class DeviceQualityResponseSerializer(serializers.Serializer):
     channels = ChannelQualitySerializer(many=True)
 
 
+class AlarmSerializer(serializers.Serializer):
+    time = serializers.DateTimeField(help_text="When the condition started, or was raised again.")
+    node_id = serializers.IntegerField(allow_null=True)
+    device_uuid = serializers.UUIDField(allow_null=True, help_text="The node's registration. Null when it has none.")
+    channel = serializers.CharField(
+        allow_null=True, help_text="The channel that alarmed. Null for an alarm on the whole device, such as absence."
+    )
+    detector = serializers.CharField()
+    value = serializers.FloatField(allow_null=True, help_text="The reading that raised it, when there is one.")
+    message = serializers.CharField()
+    source = serializers.CharField(allow_null=True, help_text="`stream` or `batch` detection.")
+    repeat = serializers.BooleanField(help_text="Whether it continues a condition already alarmed.")
+
+
+class AlarmListResponseSerializer(serializers.Serializer):
+    mesh_id = serializers.CharField()
+    node_id = serializers.IntegerField(allow_null=True)
+    start = serializers.CharField()
+    stop = serializers.CharField()
+    alarms = AlarmSerializer(many=True)
+    next_before = serializers.CharField(
+        allow_null=True,
+        help_text="Pass it unchanged as `before` for the next, older page. Null on the last page.",
+    )
+
+
 class MeshStatsSummarySerializer(serializers.Serializer):
     packets = serializers.IntegerField(help_text="Distinct packets, counted once however many gateways heard them.")
     receptions = serializers.IntegerField(help_text="Packets counted once per gateway that heard them.")
@@ -152,6 +178,18 @@ class MeshRelaySerializer(serializers.Serializer):
 class MeshActivitySerializer(serializers.Serializer):
     nodes = PointSerializer(many=True, help_text="Nodes that sent at least one packet, per `activity_window`.")
     gateways = PointSerializer(many=True, help_text="Gateways that heard at least one packet, per `activity_window`.")
+
+
+class MeshUptimeDaySerializer(serializers.Serializer):
+    date = serializers.DateField(help_text="UTC day.")
+    hours_heard = serializers.IntegerField(help_text="Hours in which a gateway received at least one packet.")
+    hours = serializers.IntegerField(help_text="Hours that count: 24, or fewer on the first day and today.")
+
+
+class MeshUptimeResponseSerializer(serializers.Serializer):
+    mesh_id = serializers.CharField()
+    generated_at = serializers.DateTimeField()
+    days = MeshUptimeDaySerializer(many=True, help_text="Oldest first.")
 
 
 class MeshStatsResponseSerializer(serializers.Serializer):

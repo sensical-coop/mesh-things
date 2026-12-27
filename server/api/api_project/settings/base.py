@@ -42,6 +42,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "rest_framework",
     "drf_spectacular",
+    "django_filters",
 ]
 MIDDLEWARE = [
     "api_project.middleware.InternalHostSecurityMiddleware",

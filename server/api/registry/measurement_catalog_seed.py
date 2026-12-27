@@ -1,8 +1,55 @@
-"""Units and descriptions for the Meshtastic Telemetry fields.
+"""Names, units and descriptions for the Meshtastic Telemetry variants and fields.
 
 For now, manually generated...
 """
+import re
+
 from mesh_things.units import OTHER, PHYSICAL_PROPERTY, RATIO, quantity_kind_for
+
+# payload_kind -> (description, default reading interval in seconds). The description names the
+# Telemetry module setting that turns the variant on; the interval is the firmware default
+# (https://meshtastic.org/docs/configuration/module/telemetry), None where the firmware has none.
+VARIANT_SEED: dict[str, tuple[str, int | None]] = {
+    "telemetry:device_metrics": (
+        "Battery, voltage, channel utilization and airtime. Every node sends them "
+        "(telemetry.device_update_interval).",
+        1800,
+    ),
+    "telemetry:environment_metrics": (
+        "Temperature, humidity, pressure, light, wind and other I2C environment sensors "
+        "(telemetry.environment_measurement_enabled).",
+        1800,
+    ),
+    "telemetry:air_quality_metrics": (
+        "Particulate matter, CO2, VOC and NOx from an air quality sensor (telemetry.air_quality_enabled).",
+        1800,
+    ),
+    "telemetry:power_metrics": (
+        "Voltage and current of up to 8 channels from an INA power sensor (telemetry.power_measurement_enabled).",
+        1800,
+    ),
+    "telemetry:health_metrics": (
+        "Heart rate, SpO2 and body temperature (telemetry.health_measurement_enabled, "
+        "on firmware built with health telemetry).",
+        1800,
+    ),
+    "telemetry:local_stats": ("The node's own radio and packet counters.", None),
+    "telemetry:host_metrics": ("Memory, disk and load of the Linux host running meshtasticd.", None),
+    "telemetry:traffic_management_stats": (
+        "Counters of the firmware's traffic management: deduplication, cache hits and rate limits.",
+        None,
+    ),
+    "telemetry:soil_water_metrics": (
+        "Soil and water chemistry: pH, conductivity, nutrients, dissolved oxygen.",
+        None,
+    ),
+}
+
+
+def variant_name(message_name: str) -> str:
+    """Meshtastic's name for a variant, from its protobuf message: AirQualityMetrics -> Air Quality Metrics."""
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", message_name)
+
 
 # (payload_kind, field_name) -> (native_unit, description)
 MEASUREMENT_TYPE_SEED: dict[tuple[str, str], tuple[str | None, str]] = {
@@ -196,10 +243,47 @@ QUANTITY_KIND_WITHOUT_UNIT: dict[tuple[str, str], str] = {
 }
 
 
+# Field name tokens that do not read as plain words. None drops one the unit already says.
+_TOKENS: dict[str, str | None] = {
+    "adc": "ADC", "co2": "CO2", "iaq": "IAQ", "ir": "IR", "uv": "UV", "voc": "VOC", "nox": "NOx",
+    "orp": "ORP", "ph": "pH", "spo2": "SpO2", "tx": "TX", "rx": "RX", "pm": "PM", "nodeinfo": "NodeInfo",
+    "util": "utilization", "idx": "index", "dupe": "duplicates", "tps": "typical size",
+    "form": "formaldehyde sensor", "freemem": "free memory",
+    "num": None, "seconds": None, "bytes": None, "km": None,
+}
+_TOKEN_PATTERNS = (
+    (re.compile(r"pm(\d+)"), lambda m: f"PM{int(m[1]) / 10:.1f}"),  # pm25 -> PM2.5
+    (re.compile(r"(\d+)um"), lambda m: f"{int(m[1]) / 10:.1f} µm"),  # 03um -> 0.3 µm
+    (re.compile(r"ch(\d)"), lambda m: f"Ch{m[1]}"),
+    (re.compile(r"(\d+)h"), lambda m: f"{m[1]} h"),
+    (re.compile(r"load(\d+)"), lambda m: f"load {m[1]} min"),
+    (re.compile(r"diskfree(\d)"), lambda m: f"disk free {m[1]}"),
+)
+_DISPLAY_NAMES = {"heart_bpm": "Heart rate", "form_formaldehyde": "Formaldehyde"}
+
+
+def _word(token: str) -> str | None:
+    for pattern, render in _TOKEN_PATTERNS:
+        if match := pattern.fullmatch(token):
+            return render(match)
+    return _TOKENS.get(token, token)
+
+
+def display_name_for(field_name: str) -> str:
+    """A sentence-case label for a protobuf field: pm25_standard -> PM2.5 standard."""
+    if field_name in _DISPLAY_NAMES:
+        return _DISPLAY_NAMES[field_name]
+    words = [word for word in map(_word, field_name.lower().split("_")) if word] or [field_name]
+    if words[0].islower():
+        words[0] = words[0][0].upper() + words[0][1:]
+    return " ".join(words)
+
+
 def defaults_for(payload_kind: str, field_name: str) -> dict:
-    """Curated column values for one catalog row, all None for an unknown field."""
+    """Curated column values for one catalog row, all but display_name None for an unknown field."""
     native_unit, description = MEASUREMENT_TYPE_SEED.get((payload_kind, field_name), (None, None))
     return {
+        "display_name": display_name_for(field_name),
         "native_unit": native_unit,
         "quantity_kind": quantity_kind_for(native_unit)
         or QUANTITY_KIND_WITHOUT_UNIT.get((payload_kind, field_name)),

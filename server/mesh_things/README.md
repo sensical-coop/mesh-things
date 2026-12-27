@@ -51,6 +51,7 @@ temperature = api.readings.devices_get(
 quality = api.readings.devices_quality_get(device_uuid, start="-7d")
 traffic = api.readings.devices_traffic_get(device_uuid, range="7d")
 stats = api.readings.meshes_stats_get(mesh_id, range="24h")
+uptime = api.readings.meshes_uptime_get(mesh_id)  # hours heard on each of the last 90 days
 
 # Radio links between the nodes of a mesh
 links = api.meshes.links_list(mesh_id, since="7d")
@@ -96,7 +97,16 @@ api.download_partition(mesh["id"], "2026-10-24", 13, "13.parquet")
 # Go through every traceroute, page after page
 for traceroute in api.traceroutes(mesh["id"], node_id="!19ba4462"):
     print(traceroute["heard_at"])
+
+# Go through your gateways whose name contains "hill", most recently heard first
+for device in api.all_devices(is_gateway=True, search="hill", ordering="-last_seen"):
+    print(device["node_id"], device["name"])
+
+# Or fetch one page yourself: `results` holds the devices, `count` the total
+page = api.devices.list(limit=50, offset=100, mesh_id__not_in=[mesh["id"]])
 ```
+
+The device list follows the conventions of django-filter and Django REST framework: one value per filter, `__in` and `__not_in` for several, `ordering` with `-` for descending, and `limit` with `offset` for a page. A list you pass, to `mesh_id__in` or `ordering` for example, is sent comma-separated. Without `limit`, `api.devices.list()` returns the whole list.
 
 Download links are signed on their own, so your API key is never sent with them.
 

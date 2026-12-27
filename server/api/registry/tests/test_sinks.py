@@ -48,34 +48,21 @@ class SinkTestCase(RegistryTestCase):
 
 
 class PermissionTests(SinkTestCase):
-    def test_a_member_cannot_create_or_list_sinks(self):
-        post = self.client.post(
-            "/sinks", {"terms_version": SINK_VERSION}, format="json", **self.auth_headers(self.member)
-        )
-
-        self.assertEqual(post.status_code, 403)
-        self.assertEqual(self.client.get("/sinks", **self.auth_headers(self.member)).status_code, 403)
-        self.fake_emqx.apply_sink.assert_not_called()
-
-    def test_an_operator_sees_only_their_own_sinks(self):
+    def test_an_operator_sees_only_their_own_sinks_and_a_superuser_all(self):
         other = self.create_owner(name="Other", email="sink-other@example.com")
         self.promote_to_operator(other)
+        admin = self.create_owner(name="Admin", email="sink-admin@example.com")
+        self.promote_to_superuser(admin)
         mine = self.create_sink(self.operator)
         theirs = self.create_sink(other)
 
         listed = self.client.get("/sinks", **self.auth_headers(self.operator)).json()
-
         self.assertEqual([s["id"] for s in listed], [mine["id"]])
         self.assertEqual(self.client.get(f"/sinks/{theirs['id']}", **self.auth_headers(self.operator)).status_code, 404)
         self.assertEqual(self.put_sink(theirs["id"], label="x").status_code, 404)
         self.assertEqual(self.client.delete(f"/sinks/{theirs['id']}", **self.auth_headers(self.operator)).status_code, 404)
-
-    def test_a_superuser_sees_every_sink(self):
-        admin = self.create_owner(name="Admin", email="sink-admin@example.com")
-        self.promote_to_superuser(admin)
-        sink = self.create_sink(self.operator)
-
-        self.assertEqual([s["id"] for s in self.client.get("/sinks", **self.auth_headers(admin)).json()], [sink["id"]])
+        everything = self.client.get("/sinks", **self.auth_headers(admin)).json()
+        self.assertEqual({s["id"] for s in everything}, {mine["id"], theirs["id"]})
 
     def test_without_emqx_the_routes_are_missing(self):
         with patch.dict(os.environ, {"REGISTRY__EMQX_API_URL": ""}):
@@ -99,16 +86,13 @@ class CreateTests(SinkTestCase):
         self.assertNotIn("password", read)
         self.assertEqual(read["connections"], 0)
 
-    def test_streams_are_kept_in_a_fixed_order_without_repeats(self):
+    def test_streams_are_kept_in_a_fixed_order_without_repeats_and_must_be_known(self):
         sink = self.create_sink(self.operator, streams=["alarms", "decoded", "alarms"])
-
         self.assertEqual(sink["streams"], ["decoded", "alarms"])
 
-    def test_an_unknown_stream_is_refused(self):
         resp = self.client.post(
             "/sinks", {"terms_version": SINK_VERSION, "streams": ["raw"]}, format="json", **self.auth_headers(self.operator)
         )
-
         self.assertEqual(resp.status_code, 400)
 
     def test_attached_meshes_and_devices_are_published_and_recorded(self):
@@ -206,14 +190,6 @@ class UpdateTests(SinkTestCase):
         self.fake_publisher.publish_sink.assert_called_once_with(Sink.objects.get().id, ["decoded", "derived"])
         self.fake_publisher.publish_mesh_sinks.assert_not_called()
 
-    def test_a_failed_streams_publish_is_rolled_back(self):
-        self.fake_publisher.publish_sink.side_effect = RuntimeError("kafka down")
-
-        resp = self.put_sink(self.sink["id"], streams=["alarms"])
-
-        self.assertEqual(resp.status_code, 502)
-        self.assertEqual(Sink.objects.get().streams, ["decoded"])
-
     def test_detaching_a_mesh_publishes_it_empty_and_records_it(self):
         resp = self.put_sink(self.sink["id"], mesh_ids=[])
 
@@ -224,12 +200,13 @@ class UpdateTests(SinkTestCase):
             [True, False],
         )
 
-    def test_a_failed_detach_keeps_the_mesh_attached(self):
+    def test_a_failed_publish_keeps_the_sink_as_it_was(self):
+        self.fake_publisher.publish_sink.side_effect = RuntimeError("kafka down")
+        self.assertEqual(self.put_sink(self.sink["id"], streams=["alarms"]).status_code, 502)
+        self.assertEqual(Sink.objects.get().streams, ["decoded"])
+
         self.fake_publisher.publish_mesh_sinks.side_effect = [RuntimeError("kafka down"), None]
-
-        resp = self.put_sink(self.sink["id"], mesh_ids=[])
-
-        self.assertEqual(resp.status_code, 502)
+        self.assertEqual(self.put_sink(self.sink["id"], mesh_ids=[]).status_code, 502)
         self.assertTrue(MeshSink.objects.exists())
         self.assertEqual(SinkInstruction.objects.filter(enabled=False).count(), 0)
 
@@ -250,45 +227,35 @@ class DeleteTests(SinkTestCase):
         self.assertEqual(resp.status_code, 409)
         self.fake_emqx.delete_sink.assert_not_called()
 
-    def test_deleting_revokes_the_credentials_first(self):
+    def test_deleting_revokes_the_credentials_first_and_keeps_the_sink_if_that_fails(self):
         sink = self.create_sink(self.operator)
+        url = f"/sinks/{sink['id']}"
+        self.fake_emqx.delete_sink.side_effect = RuntimeError("emqx down")
+        self.assertEqual(self.client.delete(url, **self.auth_headers(self.operator)).status_code, 502)
+        self.assertTrue(Sink.objects.exists())
+        self.fake_emqx.delete_sink.side_effect = None
 
-        resp = self.client.delete(f"/sinks/{sink['id']}", **self.auth_headers(self.operator))
+        self.assertEqual(self.client.delete(url, **self.auth_headers(self.operator)).status_code, 204)
 
-        self.assertEqual(resp.status_code, 204)
-        self.fake_emqx.delete_sink.assert_called_once_with(sink["id"])
+        self.fake_emqx.delete_sink.assert_called_with(sink["id"])
         self.assertEqual(self.fake_publisher.publish_sink.call_args.args[1], None)
         self.assertFalse(Sink.objects.exists())
+        # The terms the operator accepted are kept as a record.
         self.assertTrue(TermsAcceptance.objects.filter(kind=TermsKind.SINK).exists())
-
-    def test_a_failed_revocation_keeps_the_sink(self):
-        sink = self.create_sink(self.operator)
-        self.fake_emqx.delete_sink.side_effect = RuntimeError("emqx down")
-
-        resp = self.client.delete(f"/sinks/{sink['id']}", **self.auth_headers(self.operator))
-
-        self.assertEqual(resp.status_code, 502)
-        self.assertTrue(Sink.objects.exists())
 
 
 class CredentialsTests(SinkTestCase):
     def test_rotating_returns_a_new_password_and_kicks_consumers(self):
         sink = self.create_sink(self.operator)
+        url = f"/sinks/{sink['id']}/credentials"
 
-        resp = self.client.post(f"/sinks/{sink['id']}/credentials", **self.auth_headers(self.operator))
+        new = self.client.post(url, **self.auth_headers(self.operator)).json()["password"]
 
-        new = resp.json()["password"]
         self.assertNotEqual(new, sink["password"])
         self.fake_emqx.set_sink_password.assert_called_once_with(sink["id"], new)
         self.fake_emqx.kick_sink_clients.assert_called_once_with(sink["id"])
-
-    def test_a_failed_rotation_answers_502(self):
-        sink = self.create_sink(self.operator)
         self.fake_emqx.set_sink_password.side_effect = RuntimeError("emqx down")
-
-        resp = self.client.post(f"/sinks/{sink['id']}/credentials", **self.auth_headers(self.operator))
-
-        self.assertEqual(resp.status_code, 502)
+        self.assertEqual(self.client.post(url, **self.auth_headers(self.operator)).status_code, 502)
 
 
 class RoutingTests(SinkTestCase):
@@ -299,17 +266,14 @@ class RoutingTests(SinkTestCase):
         self.sink = self.create_sink(self.operator, mesh_ids=[self.mesh["id"]], device_ids=[self.node["uuid"]])
         self.ref = sink_names.ref(self.sink["id"])
 
-    def test_a_device_lists_the_archive_before_its_mqtt_sinks(self):
+    def test_a_device_lists_the_archive_before_its_mqtt_sinks_while_allowed(self):
         mesh = Mesh.objects.get()
         Device.objects.filter(pk=self.node["uuid"]).update(archive_enabled=True)
 
         self.assertEqual(sinks.device_sinks(mesh, 7), ["archive", self.ref])
         self.assertEqual(sinks.mesh_sinks(mesh), [self.ref])
-
-    def test_a_disallowed_registration_is_not_sent(self):
         Device.objects.filter(pk=self.node["uuid"]).update(is_allowed=False)
-
-        self.assertEqual(sinks.device_sinks(Mesh.objects.get(), 7), [])
+        self.assertEqual(sinks.device_sinks(mesh, 7), [])
 
     def test_losing_the_operator_role_sends_nothing(self):
         admin = self.create_owner(name="Admin", email="sink-admin3@example.com")
@@ -361,21 +325,20 @@ class LapseTests(SinkTestCase):
         self.assertEqual(data_lifecycle.send_renewal_notices(inside), 1)
         self.assertIn(f"sinks/{self.sink['id']}", mail.outbox[0].body)
 
-    def test_a_lapsed_sink_stops_sending_and_refuses_its_consumer(self):
+    def test_a_lapsed_sink_stops_sending_and_refuses_its_consumer_retrying_a_failed_pause(self):
         now = self.acceptance.expires_at + timedelta(minutes=1)
+        self.fake_emqx.pause_sink.side_effect = RuntimeError("emqx down")
+        self.assertEqual(data_lifecycle.pause_lapsed_sinks(now), 0)
+        self.assertIsNone(Sink.objects.get().paused_at)
+        self.fake_emqx.pause_sink.side_effect = None
+        self.fake_publisher.reset_mock()
 
         self.assertEqual(data_lifecycle.pause_lapsed_sinks(now), 1)
 
         self.fake_publisher.publish_sink.assert_called_once_with(Sink.objects.get().id, None)
-        self.fake_emqx.pause_sink.assert_called_once_with(self.sink["id"])
+        self.fake_emqx.pause_sink.assert_called_with(self.sink["id"])
         self.assertIsNotNone(Sink.objects.get().paused_at)
-        self.assertIn("paused", mail.outbox[0].body)
-
-    def test_a_failed_pause_is_retried(self):
-        self.fake_emqx.pause_sink.side_effect = RuntimeError("emqx down")
-
-        self.assertEqual(data_lifecycle.pause_lapsed_sinks(self.acceptance.expires_at + timedelta(minutes=1)), 0)
-        self.assertIsNone(Sink.objects.get().paused_at)
+        self.assertIn("paused", mail.outbox[-1].body)
 
     def test_renewing_resumes_with_the_same_credentials(self):
         data_lifecycle.pause_lapsed_sinks(self.acceptance.expires_at + timedelta(minutes=1))

@@ -62,46 +62,33 @@ class ExportRequestTests(ExportTestCase):
         self.assertIsNone(job["url"])
         self.assertEqual(exports.store().lrange("exports:queue", 0, -1), [job["id"]])
 
-    def test_repeating_the_request_returns_the_same_export(self):
+    def test_an_owner_has_one_export_at_a_time_and_repeating_it_returns_the_same(self):
         first = self.request_export()
 
-        second = self.request_export(expect=200)
-
-        self.assertEqual(second["id"], first["id"])
+        self.assertEqual(self.request_export(expect=200)["id"], first["id"])
         self.assertEqual(exports.store().llen("exports:queue"), 1)
-
-    def test_another_export_waits_for_the_first(self):
-        self.request_export()
-
         self.request_export(stop="2026-09-03", expect=429)
-
-    def test_a_finished_export_frees_the_owner_for_another(self):
-        job = exports.get(self.request_export()["id"])
-        exports.fail(job, "boom")
-
+        exports.fail(exports.get(first["id"]), "boom")
         self.request_export(stop="2026-09-03")
 
-    def test_a_public_mesh_is_exported_only_by_its_owner(self):
+    def test_who_may_export_what(self):
+        admin = self.owner("admin@example.com", is_superuser=True)
         self.member_mesh.is_public = True
         self.member_mesh.save()
-
-        self.request_export(owner=self.operator, expect=404)
-
-    def test_a_superuser_exports_any_mesh(self):
-        admin = self.owner("admin@example.com", is_superuser=True)
-
-        self.request_export(owner=admin)
+        cases = [
+            ("a public mesh, by someone else", {"owner": self.operator}, 404),
+            ("parquet, by a member", {"format": "parquet"}, 403),
+            ("stop before start", {"start": "2026-09-02", "stop": "2026-09-01"}, 400),
+            ("too long a range", {"start": "2026-09-01", "stop": "2026-10-15"}, 400),
+            ("any mesh, by a superuser", {"owner": admin}, 202),
+        ]
+        for label, fields, status in cases:
+            with self.subTest(label):
+                self.request_export(expect=status, **fields)
 
     @override_settings(ARCHIVE_BUCKET="")
     def test_an_instance_without_a_bucket_has_no_exports(self):
         self.request_export(expect=404)
-
-    def test_invalid_ranges_are_refused(self):
-        self.request_export(start="2026-09-02", stop="2026-09-01", expect=400)
-        self.request_export(start="2026-09-01", stop="2026-10-15", expect=400)
-
-    def test_parquet_needs_the_operator_role(self):
-        self.request_export(format="parquet", expect=403)
 
     @patch.object(archive, "list_partitions", return_value=[HOUR])
     def test_an_operator_exports_parquet_of_the_whole_mesh(self, _):

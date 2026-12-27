@@ -71,14 +71,21 @@ completeness = api.readings.devices_get(device_uuid, channel="quality.completene
 alarms = api.readings.devices_get(device_uuid, channel="alarms.message", start="-7d")
 ```
 
+`list_alarms.py` lists the alarms themselves, newest first, for a mesh or one of its devices, page by page:
+
+```bash
+python3 list_alarms.py --mesh-id <mesh id> --start=-7d --no-repeats
+```
+
 Individual alarms are kept for 30 days. Totals per detector for longer periods come from `get_device_health.py`.
 
 ### Mesh traffic and topology
 
-`mesh_stats.py` summarises a mesh's radio traffic: totals, packets by type, the busiest nodes, each gateway's share and signal, and how many hops packets took. `registry_mesh_topology.py` shows the radio links between nodes, longest first, followed by the newest traceroutes. A public mesh can be read without an API key.
+`mesh_stats.py` summarises a mesh's radio traffic: totals, packets by type, the busiest nodes, each gateway's share and signal, and how many hops packets took. `mesh_uptime.py` prints how many hours of each of the last 90 days the mesh was heard. `registry_mesh_topology.py` shows the radio links between nodes, longest first, followed by the newest traceroutes. A public mesh can be read without an API key.
 
 ```bash
 python3 mesh_stats.py --mesh-id <mesh id> --range 7d
+python3 mesh_uptime.py --mesh-id <mesh id>
 python3 registry_mesh_topology.py --mesh-id <mesh id> --since 7d
 python3 registry_mesh_topology.py --mesh-id <mesh id> --node-id '!334af480'
 ```
@@ -127,6 +134,9 @@ python3 registry_add_admin_key.py --node-id 111222333 --admin-key-b64 QUFBQQ==
 
 # 6. List the owners on the instance, and your own meshes and gateways
 python3 registry_list_owners_meshes_and_gateways.py
+
+#    Or search and sort your devices on the server, a page at a time
+python3 registry_list_devices.py --search hill --ordering=-last_seen
 
 # 7. Make the mesh public, then private again. Anyone can then read the mesh, its devices
 #    and their latest readings, but nobody else can change them or see the channel key.
