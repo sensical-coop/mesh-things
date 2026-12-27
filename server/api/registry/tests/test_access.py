@@ -15,7 +15,7 @@ from django.urls import URLPattern, URLResolver, get_resolver
 from django.utils import timezone
 
 from registry.auth import hash_api_key
-from registry.models import Owner, OwnerRole
+from registry.models import ApiKey, Owner, OwnerRole
 
 from .helpers import RegistryTestCase
 
@@ -109,12 +109,12 @@ class RouteAccessTests(RegistryTestCase):
         return getattr(self.client, method.lower())(path, {}, format="json", **headers).status_code
 
     def caller(self, role=None) -> str:
-        """A fresh verified owner's key, so no call can be affected by another (a rotated or deleted key)."""
+        """A fresh verified owner's key, so no call can be affected by another (a revoked key)."""
         key = f"key-{Owner.objects.count()}"
         owner = Owner.objects.create_user(
-            email=f"{key}@example.com", name="Caller", api_key_hash=hash_api_key(key),
-            is_active=True, email_verified_at=timezone.now(),
+            email=f"{key}@example.com", name="Caller", is_active=True, email_verified_at=timezone.now(),
         )
+        ApiKey.objects.create(owner=owner, name="Test", key_hash=hash_api_key(key))
         if role == OPERATOR:
             owner.role = OwnerRole.OPERATOR
         elif role == SUPERUSER:

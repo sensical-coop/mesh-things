@@ -13,7 +13,7 @@ from rest_framework.test import APIClient, APITestCase
 
 from readings import archive
 from registry.auth import hash_api_key
-from registry.models import Mesh, Owner, OwnerRole
+from registry.models import ApiKey, Mesh, Owner, OwnerRole
 
 ARCHIVE = {
     "ARCHIVE_BUCKET": "meshtastic-telemetry",
@@ -46,9 +46,9 @@ class ArchiveTestCase(APITestCase):
 
     @staticmethod
     def owner(email, role=OwnerRole.MEMBER, is_superuser=False):
-        return Owner.objects.create_user(
-            email=email, name=email, api_key_hash=hash_api_key(email), role=role, is_superuser=is_superuser
-        )
+        owner = Owner.objects.create_user(email=email, name=email, role=role, is_superuser=is_superuser)
+        ApiKey.objects.create(owner=owner, name="Test", key_hash=hash_api_key(email))
+        return owner
 
     @staticmethod
     def auth(owner):

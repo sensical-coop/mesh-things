@@ -10,7 +10,7 @@ from rest_framework.test import APITestCase
 
 from readings import influx_client, views
 from registry.auth import hash_api_key
-from registry.models import Device, MeasurementType, Mesh, Owner
+from registry.models import ApiKey, Device, MeasurementType, Mesh, Owner
 
 
 @override_settings(ROOT_URLCONF="api_project.urls_readings")
@@ -27,9 +27,8 @@ class ReadingsTestCase(APITestCase):
         super().setUp()
         cache.clear()
 
-        self.owner = Owner.objects.create_user(
-            email="owner@example.com", name="Owner", api_key_hash=hash_api_key(self.VALID_TOKEN)
-        )
+        self.owner = Owner.objects.create_user(email="owner@example.com", name="Owner")
+        ApiKey.objects.create(owner=self.owner, name="Test", key_hash=hash_api_key(self.VALID_TOKEN))
         self.mesh = Mesh.objects.create(owner=self.owner, channel_id="LongFast", psk_b64="AQ==")
         self.device = Device.objects.create(mesh=self.mesh, device_id=self.NODE_ID, is_gateway=False)
         self.mesh_id = str(self.mesh.id)
@@ -116,7 +115,8 @@ class DeviceScopingTests(ReadingsTestCase):
         shared = Device.objects.create(mesh=public, device_id=888, is_gateway=False)
         rejected = Device.objects.create(mesh=public, device_id=889, is_gateway=False, is_allowed=False)
         superuser_key = "superuser-key"
-        Owner.objects.create_user(email="admin@example.com", name="Admin", api_key_hash=hash_api_key(superuser_key), is_superuser=True)
+        admin = Owner.objects.create_user(email="admin@example.com", name="Admin", is_superuser=True)
+        ApiKey.objects.create(owner=admin, name="Test", key_hash=hash_api_key(superuser_key))
         unknown = "99999999-9999-9999-9999-999999999999"
 
         def node(mesh, node_id):
@@ -598,7 +598,7 @@ class AlarmListTests(ReadingsTestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_only_visible_meshes_alarms_are_listed(self):
-        other = Owner.objects.create_user(email="alarms-other@example.com", name="Other", api_key_hash=hash_api_key("other-key"))
+        other = Owner.objects.create_user(email="alarms-other@example.com", name="Other")
         other_mesh = Mesh.objects.create(owner=other, channel_id=self.OTHER_CHANNEL, psk_b64="AQ==")
 
         self.assertEqual(self.client.get(f"/readings/meshes/{other_mesh.id}/alarms", **self.auth_headers()).status_code, 404)

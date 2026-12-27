@@ -19,7 +19,7 @@ The scripts read their settings from these environment variables, so you only ne
 | Variable | Description |
 |---|---|
 | `MESH_THINGS_URL` | The address of your instance. Defaults to `http://localhost`, a local stack started with `docker compose`. |
-| `MESH_THINGS_API_KEY` | Your API key. You receive it when you sign up with `registry_create_owner.py`. |
+| `MESH_THINGS_API_KEY` | Your API key. You receive it when you sign up with `registry_create_owner.py`, or create one with `registry_api_keys.py` or in the console. |
 | `SUPERUSER_API_KEY` | A superuser's key, only needed for the few scripts that manage the instance. |
 
 ## Reading data
@@ -95,6 +95,23 @@ python3 mesh_uptime.py --mesh-id <mesh id>
 python3 registry_mesh_topology.py --mesh-id <mesh id> --since 7d
 python3 registry_mesh_topology.py --mesh-id <mesh id> --node-id '!334af480'
 ```
+
+## Managing your API keys
+
+An account can hold several keys, so each script or service can have its own. A key works for 24 hours, 7 days, 30 days, or until you revoke it. We suggest one that expires whenever you can, because anyone who gets hold of a key that never expires can use your account until you revoke it.
+
+```bash
+# Your keys and when each one expires
+python3 registry_api_keys.py
+
+# Create a key. It is printed once and cannot be shown again.
+python3 registry_api_keys.py --create "Notebook" --expires-in 7d
+
+# Revoke a key, which stops working immediately
+python3 registry_api_keys.py --revoke <key id>
+```
+
+A key that expires can do most of what your account can. It cannot create or revoke keys, change your email address or password, or issue credentials for a sink.
 
 ## Setting up a mesh
 

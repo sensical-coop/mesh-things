@@ -7,8 +7,8 @@ This creates the bearer API key Owners
     --email you@example.com --name "You"
 
 If the owner already exists, it just grants superuser (--name is ignored) and
-creates an API key if they don't already have one.
-Re-running against an existing superuser with a key does nothing.
+creates an API key if they don't already have one that never expires.
+Re-running against an existing superuser with such a key does nothing.
 
 A superuser also gets a Django admin-panel login. Never touched on a re-run unless
 --password is passed explicitly.
@@ -17,8 +17,7 @@ import secrets
 
 from django.core.management.base import BaseCommand, CommandError
 
-from registry.auth import generate_api_key, hash_api_key
-from registry.models import Owner
+from registry.models import ApiKey, Owner
 
 
 class Command(BaseCommand):
@@ -48,9 +47,8 @@ class Command(BaseCommand):
             owner.save(update_fields=["is_superuser", "is_staff"])
             self.stdout.write(self.style.SUCCESS(f"Granted superuser to {email}."))
 
-        if not owner.api_key_hash:
-            api_key = generate_api_key()
-            owner.api_key_hash = hash_api_key(api_key)
+        if not owner.api_keys.filter(expires_at=None).exists():
+            _, api_key = ApiKey.issue(owner, "Superuser key")
             self.stdout.write("Save this API key - it is never shown again:")
             self.stdout.write(f"  export OWNER_API_KEY={api_key}")
 

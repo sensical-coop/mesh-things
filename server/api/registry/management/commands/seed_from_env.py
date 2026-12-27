@@ -5,9 +5,8 @@ import os
 import structlog
 from django.core.management.base import BaseCommand
 
-from registry.auth import generate_api_key, hash_api_key
 from registry.kafka_publisher import get_publisher
-from registry.models import Device, Mesh, Owner
+from registry.models import ApiKey, Device, Mesh, Owner
 
 log = structlog.get_logger()
 
@@ -27,10 +26,8 @@ class Command(BaseCommand):
 
         owner = Owner.objects.filter(email=seed_owner_email).first()
         if owner is None:
-            api_key = generate_api_key()
-            owner = Owner.objects.create_user(
-                email=seed_owner_email, name=seed_owner_name, api_key_hash=hash_api_key(api_key)
-            )
+            owner = Owner.objects.create_user(email=seed_owner_email, name=seed_owner_name)
+            _, api_key = ApiKey.issue(owner, "Seed key")
             # Only chance to ever see this key in plaintext - it's not stored.
             self.stdout.write(f"Seeded bootstrap owner {seed_owner_email} - api_key={api_key}")
 

@@ -14,6 +14,8 @@ from django.utils.functional import cached_property
 from mesh_things import node_ids, protocols
 from mesh_things.channels import DERIVED_KIND, channel_name
 
+from .auth import generate_api_key, hash_api_key
+
 
 class OwnerManager(BaseUserManager):
     """Owners authenticate via bearer API key"""
@@ -47,7 +49,8 @@ class Owner(AbstractBaseUser, PermissionsMixin):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     email = models.EmailField(unique=True)
     name = models.CharField(max_length=255)
-    # sha256 hex digest
+    # shortcut: unused, ApiKey holds the keys. Kept so the previous release still runs after
+    # going back to it. Drop it, and the two places clearing it, one release later.
     api_key_hash = models.CharField(max_length=64, unique=True, db_index=True, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     is_staff = models.BooleanField(default=False)
@@ -139,6 +142,36 @@ class Owner(AbstractBaseUser, PermissionsMixin):
         return {
             str(pk): (str(mesh_id), device_id) for pk, mesh_id, device_id in self._device_addresses()
         }
+
+
+class ApiKey(models.Model):
+    """A key that signs requests in as its owner. Only its hash is stored."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(Owner, on_delete=models.CASCADE, related_name="api_keys")
+    name = models.CharField(max_length=100)
+    # sha256 hex digest
+    key_hash = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    # Null never expires.
+    expires_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "api_keys"
+
+    def __str__(self) -> str:
+        return self.name
+
+    @classmethod
+    def issue(cls, owner: Owner, name: str, lifetime: timedelta | None = None) -> tuple["ApiKey", str]:
+        """Create a key and return it with its plaintext, which is not kept anywhere."""
+        plaintext = generate_api_key()
+        expires_at = None if lifetime is None else timezone.now() + lifetime
+        return cls.objects.create(owner=owner, name=name, key_hash=hash_api_key(plaintext), expires_at=expires_at), plaintext
+
+    @property
+    def is_expired(self) -> bool:
+        return self.expires_at is not None and self.expires_at <= timezone.now()
 
 
 def visible_meshes_for(user):

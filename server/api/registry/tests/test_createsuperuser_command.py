@@ -1,10 +1,11 @@
+from datetime import timedelta
 from io import StringIO
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase
 
-from registry.models import Owner
+from registry.models import ApiKey, Owner
 
 
 class CreateSuperuserCommandTests(TestCase):
@@ -19,7 +20,7 @@ class CreateSuperuserCommandTests(TestCase):
         owner = Owner.objects.get(email="new@example.com")
         self.assertTrue(owner.is_superuser)
         self.assertTrue(owner.is_staff)
-        self.assertIsNotNone(owner.api_key_hash)
+        self.assertEqual(owner.api_keys.count(), 1)
         self.assertIn("Save this API key", output)
         self.assertIn("Admin-panel login password", output)
 
@@ -30,25 +31,24 @@ class CreateSuperuserCommandTests(TestCase):
     def test_promotes_existing_owner_and_mints_a_key(self):
         existing = Owner.objects.create_user(email="x@example.com", name="X")
         self.assertFalse(existing.is_superuser)
-        self.assertIsNone(existing.api_key_hash)
+        ApiKey.issue(existing, "Notebook", timedelta(days=1))
 
         output = self._run(email="x@example.com")
 
         existing.refresh_from_db()
         self.assertTrue(existing.is_superuser)
-        self.assertIsNotNone(existing.api_key_hash)
+        # The key that expires does not count: a service would end up configured with it.
+        self.assertEqual(existing.api_keys.filter(expires_at=None).count(), 1)
         self.assertIn("Granted superuser", output)
         self.assertIn("Save this API key", output)
 
     def test_is_idempotent_and_does_not_mint_a_second_key(self):
         self._run(email="y@example.com", name="Y")
         owner = Owner.objects.get(email="y@example.com")
-        first_hash = owner.api_key_hash
 
         output = self._run(email="y@example.com")
 
-        owner.refresh_from_db()
-        self.assertEqual(owner.api_key_hash, first_hash)
+        self.assertEqual(owner.api_keys.count(), 1)
         self.assertIn("already a superuser", output)
         self.assertNotIn("Save this API key", output)
 
