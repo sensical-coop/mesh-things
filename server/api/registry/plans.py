@@ -64,6 +64,15 @@ def plan_of(owner: Owner) -> tuple[Plan, AccountPlan | None]:
     return Plan.objects.get(code=FREE), None
 
 
+def lock_plans() -> None:
+    """Hold every plan until the transaction ends, as each grant, revocation and plan edit does.
+
+    One at a time, none compares retentions with a plan another is changing. A caller that
+    also locks an owner locks it first.
+    """
+    list(Plan.objects.select_for_update().order_by("code"))
+
+
 def limits_for(owner: Owner, plan: Plan | None = None, granted: AccountPlan | None = None) -> dict[str, int | None]:
     """Each limit of the owner's plan, with the grant's overrides applied; None is unlimited.
 

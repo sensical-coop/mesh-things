@@ -646,8 +646,8 @@ class PlanDetailView(APIView):
         """
         _require_superuser(request)
         with transaction.atomic():
-            # Locked, so a concurrent edit cannot write back a retention read before this one.
-            plan = Plan.objects.select_for_update().filter(pk=plan_code).first()
+            plans.lock_plans()
+            plan = Plan.objects.filter(pk=plan_code).first()
             if plan is None:
                 raise NotFound("No such plan")
             serializer = PlanSerializer(plan, data=request.data, partial=True)
@@ -724,8 +724,10 @@ class OwnerPlanGrantView(APIView):
         schedules. Nothing the account already holds is removed if the new limits
         are lower; only new meshes, devices, sources and sinks are refused. A
         plan that keeps readings for less time schedules the older ones for
-        deletion after the grace period, while plans are enforced; one that
-        keeps them longer cancels any such deletion still pending.
+        deletion after the grace period, while plans are enforced. A plan that
+        keeps every reading cancels any such deletion still pending. One that
+        only keeps them longer leaves its date, and deletes only what that plan
+        does not keep by then.
 
         Args:
             plan: Code of the plan. Required.

@@ -705,8 +705,10 @@ class Owners:
         schedules. Nothing the account already holds is removed if the new limits
         are lower; only new meshes, devices, sources and sinks are refused. A
         plan that keeps readings for less time schedules the older ones for
-        deletion after the grace period, while plans are enforced; one that
-        keeps them longer cancels any such deletion still pending.
+        deletion after the grace period, while plans are enforced. A plan that
+        keeps every reading cancels any such deletion still pending. One that
+        only keeps them longer leaves its date, and deletes only what that plan
+        does not keep by then.
 
         Args:
             plan: Code of the plan. Required.
@@ -2181,8 +2183,10 @@ class AsyncOwners:
         schedules. Nothing the account already holds is removed if the new limits
         are lower; only new meshes, devices, sources and sinks are refused. A
         plan that keeps readings for less time schedules the older ones for
-        deletion after the grace period, while plans are enforced; one that
-        keeps them longer cancels any such deletion still pending.
+        deletion after the grace period, while plans are enforced. A plan that
+        keeps every reading cancels any such deletion still pending. One that
+        only keeps them longer leaves its date, and deletes only what that plan
+        does not keep by then.
 
         Args:
             plan: Code of the plan. Required.

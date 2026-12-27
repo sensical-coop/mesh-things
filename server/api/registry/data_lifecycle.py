@@ -704,7 +704,8 @@ def grant_plan(owner: Owner, plan: Plan, *, by: Owner | None, note: str = "", mo
         # Locked first, as the retention pass and other grants lock it, so each reads the
         # retention the last of them left; the plan is reloaded under the lock plan edits take.
         Owner.objects.select_for_update().filter(pk=owner.pk).first()
-        plan = Plan.objects.select_for_update().get(pk=plan.pk)
+        plans.lock_plans()
+        plan = Plan.objects.get(pk=plan.pk)
         old_retention = plans.plan_of(owner)[0].retention_days
         _end_started_request(owner)
         AccountPlan.objects.update_or_create(
@@ -736,6 +737,7 @@ def revoke_plan(owner: Owner, ended_by: datetime | None = None) -> dict | None:
     """
     with transaction.atomic():
         Owner.objects.select_for_update().filter(pk=owner.pk).first()
+        plans.lock_plans()
         grants = AccountPlan.objects.filter(owner=owner)
         if ended_by is not None:
             # Read again under the lock: a superuser may have granted a new plan since.

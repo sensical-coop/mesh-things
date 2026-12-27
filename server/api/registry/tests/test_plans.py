@@ -528,7 +528,8 @@ class PlanRetentionTests(PlanTestCase):
         super().setUp()
         self.free_mesh = self.new_mesh(channel_id="A").json()
         self.paying = self.create_owner(name="Paying", email="plan-paying@example.com")
-        self.client.put(f"/owners/{self.paying['id']}/plan", {"plan": "medium"}, format="json", **self.auth_headers(self.admin))
+        # Not through the API, which locks the plans until the test's transaction ends.
+        AccountPlan.objects.create(owner_id=self.paying["id"], plan_id="medium")
         self.paying_mesh = self.new_mesh(owner=self.paying, channel_id="A").json()
         self.admin_mesh = self.new_mesh(owner=self.admin, channel_id="A").json()
         self.fake_store.delete_mesh_readings.reset_mock()
@@ -648,32 +649,60 @@ class PlanRetentionTests(PlanTestCase):
         self.assertEqual(data_lifecycle.recheck_done_deletions(timezone.now()), 0)
         self.fake_store.delete_mesh_readings.assert_not_called()
 
-    @LIMITED
-    def test_a_plan_cannot_be_edited_while_a_downgrade_deletion_runs(self):
-        self.revoke(self.paying)
-        deletion = DataDeletion.objects.get(mesh_id=self.paying_mesh["id"])
+    def locked_plans(self) -> set[str]:
+        """The plans another connection cannot lock now, as an edit would."""
 
-        def lock_free():
-            # On a connection of its own, as an edit would be.
+        def locked(code):
             try:
                 with transaction.atomic():
-                    Plan.objects.select_for_update(nowait=True).get(pk="free")
-                return "free to edit"
+                    Plan.objects.select_for_update(nowait=True).get(pk=code)
+                return False
             except OperationalError:
-                return "locked"
+                return True
+
+        def try_each():
+            try:
+                return {code for code in Plan.objects.values_list("code", flat=True) if locked(code)}
             finally:
                 connection.close()
 
-        def from_another_connection(*args):
-            with ThreadPoolExecutor(1) as pool:
-                seen.append(pool.submit(lock_free).result())
+        with ThreadPoolExecutor(1) as pool:
+            return pool.submit(try_each).result()
 
-        seen = []
-        from_another_connection()
-        self.fake_store.delete_mesh_readings.side_effect = from_another_connection
+    @LIMITED
+    def test_a_plan_cannot_be_edited_while_a_downgrade_deletion_runs(self):
+        granted = AccountPlan.objects.get(owner_id=self.paying["id"])
+        owner = granted.owner
+        granted.delete()
+        data_lifecycle.reschedule_plan_retention(owner, None, 180)
+        deletion = DataDeletion.objects.get(mesh_id=self.paying_mesh["id"])
+
+        seen = [self.locked_plans()]
+        self.fake_store.delete_mesh_readings.side_effect = lambda *args: seen.append(self.locked_plans())
         data_lifecycle.purge_due_deletions(deletion.delete_after)
 
-        self.assertEqual(seen, ["free to edit", "locked"])
+        self.assertEqual(seen, [set(), {"free"}])
+
+    @LIMITED
+    def test_no_plan_can_be_edited_while_another_plan_change_schedules_its_deletions(self):
+        changes = {
+            "grant": lambda: self.grant(self.paying, "large"),
+            "edit": lambda: self.client.patch(
+                "/plans/medium", {"retention_days": 365}, format="json", **self.auth_headers(self.admin)
+            ),
+            "revocation": lambda: self.revoke(self.paying),
+        }
+        for name, change in changes.items():
+            seen = [self.locked_plans()]
+            with self.subTest(change=name), patch(
+                "registry.data_lifecycle.reschedule_plan_retention",
+                side_effect=lambda *args: seen.append(self.locked_plans()) or 0,
+            ):
+                with transaction.atomic():
+                    change()
+                    # Undone, so the next change starts with no plan locked.
+                    transaction.set_rollback(True)
+                self.assertEqual(seen, [set(), {"free", "medium", "large", "custom"}])
 
     @LIMITED
     def test_the_trim_uses_the_plans_retention_as_it_is_when_it_deletes(self):
