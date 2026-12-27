@@ -176,8 +176,20 @@ class MeshRelaySerializer(serializers.Serializer):
 
 
 class MeshActivitySerializer(serializers.Serializer):
-    nodes = PointSerializer(many=True, help_text="Nodes that sent at least one packet, per `activity_window`.")
-    gateways = PointSerializer(many=True, help_text="Gateways that heard at least one packet, per `activity_window`.")
+    nodes = PointSerializer(
+        many=True, help_text="Nodes that sent at least one packet, per `activity_window`. 0 where none did."
+    )
+    gateways = PointSerializer(
+        many=True, help_text="Gateways that heard at least one packet, per `activity_window`. 0 where none did."
+    )
+
+
+class MeshSilenceSerializer(serializers.Serializer):
+    start = serializers.DateTimeField()
+    stop = serializers.DateTimeField(help_text="End of the last silent hour.")
+    server_receiving = serializers.BooleanField(
+        help_text="Whether the server received a packet from another mesh in each of these hours."
+    )
 
 
 class MeshUptimeDaySerializer(serializers.Serializer):
@@ -211,6 +223,9 @@ class MeshStatsResponseSerializer(serializers.Serializer):
     gateway_pairs = MeshGatewayPairSerializer(many=True)
     relays = MeshRelaySerializer(many=True)
     activity = MeshActivitySerializer()
+    silences = MeshSilenceSerializer(
+        many=True, help_text="Whole hours in which no gateway of the mesh delivered a packet, oldest first."
+    )
 
 
 class NodePortSerializer(serializers.Serializer):

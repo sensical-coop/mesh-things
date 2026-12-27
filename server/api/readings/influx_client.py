@@ -401,6 +401,21 @@ from(bucket: "{MESH_STATS_BUCKET}")
             point["time"] for point in self._active(mesh_id, MESH_GATEWAY_TRAFFIC, "receptions", "gateway_id", since, "1h")
         ]
 
+    def received_hours(self, since: str) -> list[str]:
+        """Start of each hour since `since` in which a gateway of any mesh received a packet, oldest first."""
+        since = _validate_range_bound(since, "since")
+        flux = f'''
+from(bucket: "{MESH_STATS_BUCKET}")
+  |> range(start: {since})
+  |> filter(fn: (r) => r._measurement == "{MESH_GATEWAY_TRAFFIC}" and r._field == "receptions")
+  |> group()
+  |> aggregateWindow(every: 1h, fn: sum, createEmpty: false, timeSrc: "_start")
+  |> filter(fn: (r) => r._value > 0)
+'''
+        return [
+            record.get_time().isoformat() for table in self._query_api.query(flux) for record in table.records
+        ]
+
     def node_traffic(self, mesh_id: str, node_id: int, hourly_start: str, window: str) -> dict:
         """One node's packets by portnum and over time, and the gateways that heard it, from the hourly mesh stats.
 

@@ -368,6 +368,15 @@ class HeardHoursTests(MeshStatsTests):
         self.assertIn("range(start: 2026-07-06T00:00:00Z)", flux)
         self.assertIn('every: 1h, fn: sum, createEmpty: false, timeSrc: "_start"', flux)
 
+    def test_reads_the_hours_any_mesh_was_heard(self):
+        self.client._query_api.query.side_effect = [[self._table({"_value": 9})]]
+
+        self.assertEqual(self.client.received_hours("2026-09-30T13:00:00Z"), [self.T0.isoformat()])
+        flux = self.client._query_api.query.call_args.args[0]
+        self.assertIn('r._measurement == "mesh_gateway_traffic"', flux)
+        self.assertIn("range(start: 2026-09-30T13:00:00Z)", flux)
+        self.assertNotIn("mesh_id", flux)
+
 
 class NodeTrafficTests(MeshStatsTests):
     def test_filters_every_query_to_the_node(self):
