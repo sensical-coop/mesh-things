@@ -1,5 +1,6 @@
 import json
 import uuid
+from datetime import datetime, timezone
 from smtplib import SMTPServerDisconnected
 from unittest.mock import patch
 
@@ -720,10 +721,13 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         mail.outbox.clear()
         _rule(mesh["id"], 1, "range", "env.temperature", name="Copied")
         _rule(mesh["id"], 1, "range", "env.humidity", is_enabled=False)
-        for channel in ("env.temperature", "env.humidity"):
+        # Before the migration that copied them. The copy for pressure was deleted since.
+        AlarmRule.objects.update(created_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+        channels = ("env.temperature", "env.humidity", "env.pressure")
+        for channel in channels:
             _rule(mesh["id"], 1, "range", channel, name="Added since")
         old_key = CHANNEL_HELD_KEY_PREFIX + _window(mesh)
-        for channel in ("env.temperature", "env.humidity"):
+        for channel in channels:
             entry = {
                 "count": 3,
                 "first_triggered_at": "2026-09-06T12:00:00+00:00",
@@ -741,7 +745,7 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         self.assertIn("3 more time(s)", summary.body)
         self.assertIn("env.temperature is over 30", summary.body)
         self.assertIn("Copied", summary.body)
-        for left_out in ("env.humidity", "Added since"):
+        for left_out in ("env.humidity", "env.pressure", "Added since"):
             self.assertNotIn(left_out, summary.body)
         self.assertFalse(redis_client().exists(old_key))
 

@@ -49,6 +49,7 @@ import redis
 import structlog
 from django.conf import settings
 from django.core.management.base import BaseCommand
+from django.db.migrations.recorder import MigrationRecorder
 
 from kafka import KafkaConsumer
 
@@ -129,20 +130,22 @@ class Command(BaseCommand):
     def adopt_channel_held() -> None:
         """Move the alarms the previous version held to the rules copied from their settings."""
         r = redis_client()
+        # Rules created since then are not copies, even when they share a channel with one.
+        copied_at = MigrationRecorder.Migration.objects.get(
+            app="registry", name__endswith="_copy_alarm_rules"
+        ).applied
         for key in r.scan_iter(match=CHANNEL_HELD_KEY_PREFIX + "*"):
             window = key.removeprefix(CHANNEL_HELD_KEY_PREFIX)
             mesh_id, device_id = window.rsplit(":", 1)
             rules = AlarmRule.objects.select_related("measurement__measurement_type").filter(
-                device__mesh_id=mesh_id, device__device_id=int(device_id), device__is_allowed=True
+                device__mesh_id=mesh_id, device__device_id=int(device_id), device__is_allowed=True,
+                is_enabled=True, created_at__lte=copied_at,
             )
-            # The copied rule is the oldest one, which newer ones on the channel must not replace.
-            by_field = {}
-            for rule in rules.order_by("created_at", "pk"):
-                by_field.setdefault(f"{rule.detector}|{rule.channel or ''}", rule)
+            by_field = {f"{rule.detector}|{rule.channel or ''}": rule for rule in rules}
             pipe = r.pipeline()
             for field, raw in r.hgetall(key).items():
                 rule = by_field.get(field)
-                if rule is None or not rule.is_enabled:
+                if rule is None:
                     continue
                 entry = {**json.loads(raw), "detector": rule.detector, "channel": rule.channel, "severity": rule.severity}
                 pipe.hsetnx(HELD_KEY_PREFIX + window, str(rule.pk), json.dumps(entry))
