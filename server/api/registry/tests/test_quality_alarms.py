@@ -699,6 +699,11 @@ class QualityAlarmRoutingTests(RegistryTestCase):
                 AlarmCommand._handle(raised, now=closed + 1)
                 self.assertEqual(len(mail.outbox), 0)
 
+                # Lowered and raised again, it is a new critical alarm.
+                AlarmCommand._handle(_alarm_of(rule, repeat=True), now=closed + 2)
+                AlarmCommand._handle(raised, now=closed + 3)
+                self.assertEqual(len(mail.outbox), 1)
+
     def test_critical_rules_already_emailed_are_remembered_until_the_window_closes(self):
         """Without an expiry of their own, since the owner may lengthen the window while it is open."""
         _, mesh = self._device()
@@ -713,8 +718,10 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         _, mesh = self._device()
         AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
         mail.outbox.clear()
-        _rule(mesh["id"], 1, "range", "env.temperature")
+        _rule(mesh["id"], 1, "range", "env.temperature", name="Copied")
         _rule(mesh["id"], 1, "range", "env.humidity", is_enabled=False)
+        for channel in ("env.temperature", "env.humidity"):
+            _rule(mesh["id"], 1, "range", channel, name="Added since")
         old_key = CHANNEL_HELD_KEY_PREFIX + _window(mesh)
         for channel in ("env.temperature", "env.humidity"):
             entry = {
@@ -733,7 +740,9 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         [summary] = mail.outbox
         self.assertIn("3 more time(s)", summary.body)
         self.assertIn("env.temperature is over 30", summary.body)
-        self.assertNotIn("env.humidity", summary.body)
+        self.assertIn("Copied", summary.body)
+        for left_out in ("env.humidity", "Added since"):
+            self.assertNotIn(left_out, summary.body)
         self.assertFalse(redis_client().exists(old_key))
 
     def test_two_silence_rules_are_both_emailed(self):

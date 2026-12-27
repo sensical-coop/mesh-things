@@ -133,13 +133,16 @@ class Command(BaseCommand):
             window = key.removeprefix(CHANNEL_HELD_KEY_PREFIX)
             mesh_id, device_id = window.rsplit(":", 1)
             rules = AlarmRule.objects.select_related("measurement__measurement_type").filter(
-                device__mesh_id=mesh_id, device__device_id=int(device_id), device__is_allowed=True, is_enabled=True
+                device__mesh_id=mesh_id, device__device_id=int(device_id), device__is_allowed=True
             )
-            by_field = {f"{rule.detector}|{rule.channel or ''}": rule for rule in rules}
+            # The copied rule is the oldest one, which newer ones on the channel must not replace.
+            by_field = {}
+            for rule in rules.order_by("created_at", "pk"):
+                by_field.setdefault(f"{rule.detector}|{rule.channel or ''}", rule)
             pipe = r.pipeline()
             for field, raw in r.hgetall(key).items():
                 rule = by_field.get(field)
-                if rule is None:
+                if rule is None or not rule.is_enabled:
                     continue
                 entry = {**json.loads(raw), "detector": rule.detector, "channel": rule.channel, "severity": rule.severity}
                 pipe.hsetnx(HELD_KEY_PREFIX + window, str(rule.pk), json.dumps(entry))
@@ -193,6 +196,8 @@ class Command(BaseCommand):
         critical = event.get("severity") == CRITICAL
         if repeat and critical and detector != ABSENCE and Command._was_warning(window, event):
             repeat = False
+        elif repeat and not critical:
+            Command._lower_severity(window, event)
         opened, urgent = False, detector == ABSENCE
         if cooldown_seconds > 0:
             r = redis_client()
@@ -274,6 +279,15 @@ class Command(BaseCommand):
         records = (r.hget(HELD_KEY_PREFIX + window, event["rule_id"]), r.get(Command._condition_key(window, event)))
         severities = [json.loads(raw).get("severity") for raw in records if raw]
         return bool(severities) and CRITICAL not in severities
+
+    @staticmethod
+    def _lower_severity(window: str, event: dict) -> None:
+        """Note that a condition emailed as critical is a warning now, so that raising its rule again is emailed."""
+        r = redis_client()
+        key = Command._condition_key(window, event)
+        record = json.loads(r.get(key) or "{}")
+        if record.get("severity") == CRITICAL:
+            r.set(key, json.dumps({**record, "severity": event.get("severity")}), keepttl=True)
 
     @staticmethod
     def _remember(window: str, event: dict, now: float) -> None:
