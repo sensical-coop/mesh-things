@@ -5,7 +5,8 @@ the Free plan{% if enforced %}: nothing you have is removed, but new meshes, dev
 beyond the Free limits are refused, and readings older than Free keeps are scheduled
 for deletion after the grace period, if this plan keeps them longer{% endif %}.
 
-To keep the plan, request it again from your plan page before then:
+{% if requestable %}To keep the plan, request it again from your plan page before then:{% else %}To keep the plan, contact the administrators of this instance before then.
+Your plan page shows what you use:{% endif %}
 
 {{ plan_link }}
 {% endautoescape %}

@@ -426,11 +426,16 @@ def run_deletion(deletion: DataDeletion, now: datetime) -> bool:
     if deletion.reason != DataDeletionReason.PLAN_RETENTION:
         return _run_deletion(deletion, now)
     with transaction.atomic():
-        owner_id = Mesh.objects.filter(pk=deletion.mesh_id).values_list("owner_id", flat=True).first()
-        owner = Owner.objects.select_for_update().filter(pk=owner_id).first()
-        if owner is not None:
-            Plan.objects.select_for_update().get(pk=plans.plan_of(owner)[0].pk)
+        _lock_plan_of(deletion)
         return _run_deletion(deletion, now)
+
+
+def _lock_plan_of(deletion: DataDeletion) -> None:
+    """Hold the deletion's owner, then their plan, until the transaction ends."""
+    owner_id = Mesh.objects.filter(pk=deletion.mesh_id).values_list("owner_id", flat=True).first()
+    owner = Owner.objects.select_for_update().filter(pk=owner_id).first()
+    if owner is not None:
+        Plan.objects.select_for_update().get(pk=plans.plan_of(owner)[0].pk)
 
 
 def _run_deletion(deletion: DataDeletion, now: datetime) -> bool:
@@ -460,19 +465,25 @@ def recheck_done_deletions(now: datetime) -> int:
 
     Writers can still hold a mesh's readings when its deletion runs: the archive writer buffers
     them until its next flush, and either writer can lag behind Kafka. A deletion is repeated up
-    to its own cutoff, or up to `now` for a mesh that no longer exists. It stays done either way;
-    a failure is logged and tried again the next day.
+    to its own cutoff, or up to `now` for a mesh that no longer exists. A plan retention deletion
+    is left alone once the owner's plan keeps the readings again. It stays done either way; a
+    failure is logged and tried again the next day.
     """
     since = now - timedelta(days=RECHECK_DONE_DELETIONS_DAYS)
     store = get_data_store()
     rechecked = 0
     for deletion in DataDeletion.objects.filter(status=DataDeletionStatus.DONE, completed_at__gte=since):
-        if Mesh.objects.filter(pk=deletion.mesh_id).exists():
-            until = deletion.data_until or deletion.completed_at
-        else:
-            until = now
         try:
-            store.delete_mesh_readings(str(deletion.mesh_id), until)
+            with transaction.atomic():
+                if deletion.reason == DataDeletionReason.PLAN_RETENTION:
+                    _lock_plan_of(deletion)
+                    if not _plan_retention_still_due(deletion):
+                        continue
+                if Mesh.objects.filter(pk=deletion.mesh_id).exists():
+                    until = deletion.data_until or deletion.completed_at
+                else:
+                    until = now
+                store.delete_mesh_readings(str(deletion.mesh_id), until)
         except Exception as e:
             log.warning("data_deletion_recheck_failed", deletion_id=str(deletion.id), error=str(e))
             continue

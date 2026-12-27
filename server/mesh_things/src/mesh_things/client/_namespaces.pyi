@@ -776,8 +776,9 @@ class PlanRequests:
         """Approve or reject a pending plan request. Superusers only.
 
         Approving does not change the requester's plan yet: they are emailed to
-        start it from their plan page, and its months count from then. The
-        decision stands even if that email fails.
+        start it from their plan page, and its months count from then. Until
+        they do, rejecting the approved request withdraws it. The decision
+        stands even if the email fails.
 
         Args:
             decision: `approve` or `reject`. Required.
@@ -2220,8 +2221,9 @@ class AsyncPlanRequests:
         """Approve or reject a pending plan request. Superusers only.
 
         Approving does not change the requester's plan yet: they are emailed to
-        start it from their plan page, and its months count from then. The
-        decision stands even if that email fails.
+        start it from their plan page, and its months count from then. Until
+        they do, rejecting the approved request withdraws it. The decision
+        stands even if the email fails.
 
         Args:
             decision: `approve` or `reject`. Required.

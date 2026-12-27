@@ -362,9 +362,9 @@ class PlanRequestTests(PlanTestCase):
 
     @LIMITED
     def test_a_started_plan_is_shown_as_ended_however_it_stops(self):
-        def grant_large():
+        def grant(code):
             self.client.put(
-                f"/owners/{self.owner['id']}/plan", {"plan": "large"}, format="json", **self.auth_headers(self.admin)
+                f"/owners/{self.owner['id']}/plan", {"plan": code}, format="json", **self.auth_headers(self.admin)
             )
 
         def renew():
@@ -376,7 +376,8 @@ class PlanRequestTests(PlanTestCase):
             "revoked": (
                 lambda: self.client.delete(f"/owners/{self.owner['id']}/plan", **self.auth_headers(self.admin)), "free"
             ),
-            "replaced by a grant": (grant_large, "large"),
+            "replaced by a grant": (lambda: grant("large"), "large"),
+            "replaced by a grant of Free": (lambda: grant("free"), "free"),
             "renewed": (renew, "medium"),
         }
         mesh = self.new_mesh().json()
@@ -419,6 +420,23 @@ class PlanRequestTests(PlanTestCase):
         self.assertEqual(PlanRequest.objects.get(pk=request_id).status, "rejected")
         again = self.client.put(f"/plan-requests/{request_id}", {"decision": "approve"}, format="json", **self.auth_headers(self.admin))
         self.assertEqual(again.status_code, 409)
+
+    def test_an_approval_can_be_withdrawn_until_the_plan_is_started(self):
+        def reject(request_id):
+            return self.client.put(
+                f"/plan-requests/{request_id}", {"decision": "reject"}, format="json", **self.auth_headers(self.admin)
+            )
+
+        withdrawn = self.ask().json()["id"]
+        self.approve(withdrawn)
+        self.assertEqual(reject(withdrawn).status_code, 200)
+        self.assertEqual(self.start().status_code, 409)
+
+        started = self.ask().json()["id"]
+        self.approve(started)
+        self.start()
+        self.assertEqual(reject(started).status_code, 409)
+        self.assertEqual(plans.plan_of(self.owner_row())[0].code, "medium")
 
     def test_only_superusers_list_and_decide(self):
         request_id = self.ask().json()["id"]
@@ -612,6 +630,21 @@ class PlanRetentionTests(PlanTestCase):
         self.fake_store.delete_mesh_readings.assert_not_called()
 
     @LIMITED
+    def test_a_done_downgrade_deletion_is_repeated_only_while_the_plan_drops_the_readings(self):
+        self.revoke(self.paying)
+        deletion = DataDeletion.objects.get(mesh_id=self.paying_mesh["id"])
+        data_lifecycle.purge_due_deletions(deletion.delete_after)
+        self.fake_store.delete_mesh_readings.reset_mock()
+
+        self.assertEqual(data_lifecycle.recheck_done_deletions(timezone.now()), 1)
+        self.assertEqual(self.trimmed(), {self.paying_mesh["id"]: deletion.data_until})
+
+        self.fake_store.delete_mesh_readings.reset_mock()
+        self.grant(self.paying, "medium")
+        self.assertEqual(data_lifecycle.recheck_done_deletions(timezone.now()), 0)
+        self.fake_store.delete_mesh_readings.assert_not_called()
+
+    @LIMITED
     def test_a_plan_cannot_be_edited_while_a_downgrade_deletion_runs(self):
         self.revoke(self.paying)
         deletion = DataDeletion.objects.get(mesh_id=self.paying_mesh["id"])
@@ -703,10 +736,15 @@ class PlanRetentionTests(PlanTestCase):
 
         self.assertEqual(data_lifecycle.enforce_plan_retention(timezone.now()), 1)
 
-    def test_a_retention_too_long_to_compute_is_refused(self):
-        resp = self.client.patch("/plans/free", {"retention_days": 1_000_000}, format="json", **self.auth_headers(self.admin))
-
-        self.assertEqual(resp.status_code, 400)
+    def test_values_too_large_to_compute_or_store_are_refused(self):
+        limits = ("max_meshes", "max_active_devices", "max_sources", "max_sinks")
+        cases = [(self.client.patch, "/plans/free", {"retention_days": 1_000_000})]
+        cases += [(self.client.patch, "/plans/free", {limit: 2**31}) for limit in limits]
+        grant = f"/owners/{self.paying['id']}/plan"
+        cases += [(self.client.put, grant, {"plan": "medium", limit: 2**31}) for limit in limits]
+        for send, path, body in cases:
+            with self.subTest(path=path, body=body):
+                self.assertEqual(send(path, body, format="json", **self.auth_headers(self.admin)).status_code, 400)
 
     def test_nothing_is_trimmed_while_plans_are_not_enforced(self):
         self.assertEqual(data_lifecycle.enforce_plan_retention(timezone.now()), 0)
@@ -881,6 +919,19 @@ class PlanEndTests(PlanTestCase):
         data_lifecycle.send_plan_end_notices(self.granted().ends_at - timedelta(days=10))
 
         self.assertIn("beyond the Free limits are refused", mail.outbox[0].body)
+
+    def test_the_notice_says_how_to_keep_the_plan(self):
+        Plan.objects.filter(code="custom").update(is_public=False)
+        for plan, how in (("medium", "request it again"), ("custom", "contact the administrators")):
+            with self.subTest(plan):
+                self.grant(months=1, plan=plan)
+                mail.outbox.clear()
+
+                data_lifecycle.send_plan_end_notices(self.granted().ends_at - timedelta(days=10))
+
+                [email] = mail.outbox
+                self.assertIn(how, email.body)
+                self.assertIn(how, email.alternatives[0][0])
 
     def test_a_grant_replacing_the_one_being_noticed_keeps_its_own_notice(self):
         self.grant(months=1)

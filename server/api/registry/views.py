@@ -661,7 +661,7 @@ class PlanDetailView(APIView):
 def _owner_plan(owner) -> dict:
     plan, granted = plans.plan_of(owner)
     ended = None
-    if granted is None:
+    if plan.code == plans.FREE:
         ended = owner.plan_requests.filter(ended_at__isnull=False).select_related("plan").order_by("-ended_at").first()
     return {
         "plan": PlanSerializer(plan).data,
@@ -932,8 +932,9 @@ class PlanRequestDetailView(APIView):
         """Approve or reject a pending plan request. Superusers only.
 
         Approving does not change the requester's plan yet: they are emailed to
-        start it from their plan page, and its months count from then. The
-        decision stands even if that email fails.
+        start it from their plan page, and its months count from then. Until
+        they do, rejecting the approved request withdraws it. The decision
+        stands even if the email fails.
 
         Args:
             decision: `approve` or `reject`. Required.
@@ -948,11 +949,13 @@ class PlanRequestDetailView(APIView):
         approve = serializer.validated_data["decision"] == "approve"
         with transaction.atomic():
             plan_request = (
-                PlanRequest.objects.select_for_update().select_related("owner", "plan").filter(pk=request_id).first()
+                PlanRequest.objects.select_for_update(of=("self",)).select_related("owner", "plan")
+                .filter(pk=request_id).first()
             )
             if plan_request is None:
                 raise NotFound("Plan request not found")
-            if plan_request.status != OperatorRequestStatus.PENDING:
+            withdraws = not approve and plan_request.awaiting_start
+            if plan_request.status != OperatorRequestStatus.PENDING and not withdraws:
                 raise Conflict(f"This request was already {plan_request.status}")
             plan_request.status = OperatorRequestStatus.APPROVED if approve else OperatorRequestStatus.REJECTED
             plan_request.decision_note = serializer.validated_data["note"]

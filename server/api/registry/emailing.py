@@ -297,6 +297,7 @@ def send_plan_ending_email(owner, plan, ends_at, enforced: bool) -> None:
             "plan": plan.name,
             "ends_on": ends_at.date().isoformat(),
             "enforced": enforced,
+            "requestable": plan.is_public,
             "plan_link": console_url("plan"),
         },
     )

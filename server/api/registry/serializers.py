@@ -283,16 +283,18 @@ class OperatorRequestDecisionSerializer(serializers.Serializer):
 
 
 _LIMIT_HELP = "Null is unlimited."
+# The largest value PostgreSQL's integer columns hold.
+_LIMIT_MAX = 2_147_483_647
 
 
 class PlanSerializer(serializers.ModelSerializer):
-    max_meshes = serializers.IntegerField(allow_null=True, min_value=0, required=False, help_text=_LIMIT_HELP)
+    max_meshes = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, help_text=_LIMIT_HELP)
     max_active_devices = serializers.IntegerField(
-        allow_null=True, min_value=0, required=False,
+        allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False,
         help_text="Allowed devices heard or registered within the active period. Null is unlimited.",
     )
-    max_sources = serializers.IntegerField(allow_null=True, min_value=0, required=False, help_text=_LIMIT_HELP)
-    max_sinks = serializers.IntegerField(allow_null=True, min_value=0, required=False, help_text=_LIMIT_HELP)
+    max_sources = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, help_text=_LIMIT_HELP)
+    max_sinks = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, help_text=_LIMIT_HELP)
     retention_days = serializers.IntegerField(
         allow_null=True, min_value=1, max_value=36500, required=False,
         help_text=(
@@ -396,10 +398,10 @@ class OwnerPlanSerializer(serializers.Serializer):
 
 class PlanGrantSerializer(serializers.Serializer):
     plan = serializers.SlugRelatedField(slug_field="code", queryset=Plan.objects.all())
-    max_meshes = serializers.IntegerField(allow_null=True, min_value=0, required=False, default=None)
-    max_active_devices = serializers.IntegerField(allow_null=True, min_value=0, required=False, default=None)
-    max_sources = serializers.IntegerField(allow_null=True, min_value=0, required=False, default=None)
-    max_sinks = serializers.IntegerField(allow_null=True, min_value=0, required=False, default=None)
+    max_meshes = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, default=None)
+    max_active_devices = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, default=None)
+    max_sources = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, default=None)
+    max_sinks = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, default=None)
     note = serializers.CharField(required=False, allow_blank=True, default="", max_length=2000)
     months = serializers.IntegerField(
         min_value=1, max_value=PLAN_MONTHS_MAX, required=False, allow_null=True, default=None,

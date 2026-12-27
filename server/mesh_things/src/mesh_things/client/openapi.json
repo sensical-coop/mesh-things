@@ -3498,7 +3498,7 @@
       },
       "put": {
         "operationId": "plan_requests_update",
-        "description": "Approve or reject a pending plan request. Superusers only.\n\nApproving does not change the requester's plan yet: they are emailed to\nstart it from their plan page, and its months count from then. The\ndecision stands even if that email fails.\n\nArgs:\n    decision: `approve` or `reject`. Required.\n    note: Message to the requester, included in the email and kept on\n        the grant. Optional.\n    months: Months to approve, from 1 to 36, in place of those asked\n        for. Defaults to the requested months.",
+        "description": "Approve or reject a pending plan request. Superusers only.\n\nApproving does not change the requester's plan yet: they are emailed to\nstart it from their plan page, and its months count from then. Until\nthey do, rejecting the approved request withdraws it. The decision\nstands even if the email fails.\n\nArgs:\n    decision: `approve` or `reject`. Required.\n    note: Message to the requester, included in the email and kept on\n        the grant. Optional.\n    months: Months to approve, from 1 to 36, in place of those asked\n        for. Defaults to the requested months.",
         "parameters": [
           {
             "in": "path",
@@ -10136,24 +10136,28 @@
           },
           "max_meshes": {
             "type": "integer",
+            "maximum": 2147483647,
             "minimum": 0,
             "nullable": true,
             "description": "Null is unlimited."
           },
           "max_active_devices": {
             "type": "integer",
+            "maximum": 2147483647,
             "minimum": 0,
             "nullable": true,
             "description": "Allowed devices heard or registered within the active period. Null is unlimited."
           },
           "max_sources": {
             "type": "integer",
+            "maximum": 2147483647,
             "minimum": 0,
             "nullable": true,
             "description": "Null is unlimited."
           },
           "max_sinks": {
             "type": "integer",
+            "maximum": 2147483647,
             "minimum": 0,
             "nullable": true,
             "description": "Null is unlimited."
@@ -10192,24 +10196,28 @@
           },
           "max_meshes": {
             "type": "integer",
+            "maximum": 2147483647,
             "minimum": 0,
             "nullable": true,
             "description": "Null is unlimited."
           },
           "max_active_devices": {
             "type": "integer",
+            "maximum": 2147483647,
             "minimum": 0,
             "nullable": true,
             "description": "Allowed devices heard or registered within the active period. Null is unlimited."
           },
           "max_sources": {
             "type": "integer",
+            "maximum": 2147483647,
             "minimum": 0,
             "nullable": true,
             "description": "Null is unlimited."
           },
           "max_sinks": {
             "type": "integer",
+            "maximum": 2147483647,
             "minimum": 0,
             "nullable": true,
             "description": "Null is unlimited."
@@ -10243,21 +10251,25 @@
           },
           "max_meshes": {
             "type": "integer",
+            "maximum": 2147483647,
             "minimum": 0,
             "nullable": true
           },
           "max_active_devices": {
             "type": "integer",
+            "maximum": 2147483647,
             "minimum": 0,
             "nullable": true
           },
           "max_sources": {
             "type": "integer",
+            "maximum": 2147483647,
             "minimum": 0,
             "nullable": true
           },
           "max_sinks": {
             "type": "integer",
+            "maximum": 2147483647,
             "minimum": 0,
             "nullable": true
           },
