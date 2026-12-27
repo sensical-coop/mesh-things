@@ -29,18 +29,29 @@ for source in "$@"; do
 	mkdir -p "$dir"
 	# No --delete and --ignore-existing: a server that is wiped or taken over must not be
 	# able to remove or replace the copies already here.
-	if ! rsync -t --dirs --ignore-existing --include='*.age' --exclude='*' \
+	# Both limits, so that a stalled server cannot keep the others from being copied.
+	if ! timeout 1h rsync -t --dirs --ignore-existing --timeout=120 \
+		--exclude='*/' --include='*.age' --exclude='*' \
 		-e "ssh -4 -i $SSH_KEY -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20" \
 		"${source#*=}:./" "$dir/"; then
 		log "error: could not fetch the backups of $name"
 		status=1
 	fi
+	# A date in the future would keep a copy past its limit, and make it count as new until then.
+	future=$(find "$dir" -maxdepth 1 -type f -name '*.age' -newermt '1 hour' -printf '%f ' -exec touch {} +)
+	if [ -n "$future" ]; then
+		log "error: backups of $name dated in the future, now dated today: $future"
+		status=1
+	fi
 	# An hour short of the limit, so that a daily run never leaves a copy for an extra day.
-	find "$dir" -maxdepth 1 -name '*.age' -mmin "+$((RETENTION_DAYS * 1440 - 60))" -delete
-	if [ -z "$(find "$dir" -maxdepth 1 -name '*.age' -mmin -1560 -print -quit)" ]; then
+	if ! find "$dir" -maxdepth 1 -type f -name '*.age' -mmin "+$((RETENTION_DAYS * 1440 - 60))" -delete; then
+		log "error: could not delete the old backups of $name"
+		status=1
+	fi
+	if [ -z "$(find "$dir" -maxdepth 1 -type f -name '*.age' -mmin -1560 -print -quit)" ]; then
 		log "error: the newest backup of $name is more than 26 hours old"
 		status=1
 	fi
-	log "$name: $(find "$dir" -maxdepth 1 -name '*.age' | wc -l) backups, $(du -sh "$dir" | cut -f1)"
+	log "$name: $(find "$dir" -maxdepth 1 -type f -name '*.age' | wc -l) backups, $(du -sh "$dir" | cut -f1)"
 done
 exit "$status"
