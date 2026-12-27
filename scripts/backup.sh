@@ -87,9 +87,9 @@ if wants influx; then
 fi
 
 log "pruning backups older than ${RETENTION_DAYS}d in $BACKUP_DIR..."
-# -mtime +N matches files at least N+1 whole days old, so N-1 keeps no dump past N days.
+# An hour short of the limit, so that a daily run never leaves a dump for an extra day.
 # *.gz also prunes the unencrypted dumps written before encryption.
 find "$BACKUP_DIR" -maxdepth 1 \( -name '*.age' -o -name '*.gz' -o -name '*.partial' \) \
-	-mtime "+$((RETENTION_DAYS - 1))" -delete
+	-mmin "+$((RETENTION_DAYS * 1440 - 60))" -delete
 
 log "done: $(find "$BACKUP_DIR" -maxdepth 1 -name "*-$DATE.*" -printf '%f ')"
