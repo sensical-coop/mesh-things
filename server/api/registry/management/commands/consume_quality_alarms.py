@@ -25,6 +25,9 @@ Exceptions:
 - Alarms marked `replay` come from history being reprocessed, not from a
   device reporting now, and are never emailed.
 
+An absence that is emailed is remembered in Redis, so run_absence_detection
+emails the owner once the device publishes again (send_back_online_email).
+
 When the mail server fails, nothing is sent again straight away. A summary that
 fails stays open and is retried after a delay that doubles each time, up to an hour,
 with the same Message-ID, and the alarms that arrive meanwhile join it. A first
@@ -59,6 +62,8 @@ ALARM_EMAIL_COOLDOWN_SECONDS = default_alarm_email_cooldown_seconds()
 WINDOWS_KEY = "registry:alarm-windows"
 HELD_KEY_PREFIX = "registry:alarm-held:"
 ABSENCE_EMAILED_KEY_PREFIX = "registry:absence-emailed:"
+# Hash of device key -> the absence emailed for its current silence, until it publishes again.
+ABSENCE_OPEN_KEY = "registry:absence-open"
 ABSENCE_EMAIL_INTERVAL_SECONDS = 24 * 3600
 # The last email time of each ongoing condition ("<window>|<detector>|<channel>"), and
 # the time it started. Refreshed by its hourly re-raises, so it lapses once they stop.
@@ -368,6 +373,22 @@ class Command(BaseCommand):
             throttled=True,
         )
         log.info("Sent quality alarm email", detector=detector, device_id=device.device_id)
+        if detector == ABSENCE and not reminder:
+            Command._open_silence(device, event)
+
+    @staticmethod
+    def _open_silence(device: Device, event: dict) -> None:
+        """Remember an emailed absence, so its owner is told when the device publishes again."""
+        try:
+            triggered = datetime.fromisoformat(event["triggered_at"])
+            silent_for = int(event.get("value") or 0)
+            redis_client().hset(ABSENCE_OPEN_KEY, f"{device.mesh_id}:{device.device_id}", json.dumps({
+                "alarmed_at": triggered.isoformat(),
+                "silent_since": datetime.fromtimestamp(triggered.timestamp() - silent_for, timezone.utc).isoformat(),
+            }))
+        except (KeyError, TypeError, ValueError, redis.RedisError) as e:
+            # The absence email went out; only the one saying it is back is lost.
+            log.warning("Absence not remembered for its back online email", device_id=device.device_id, error=str(e))
 
     @staticmethod
     def _send_summary_email(window: str, held: dict, now: float | None = None) -> None:
@@ -425,6 +446,37 @@ class Command(BaseCommand):
                 {"detector": alarm["detector"], "channel": alarm["channel"], "triggered_at": alarm["first_triggered_at"]},
                 time.time() if now is None else now,
             )
+
+
+def send_back_online_email(device: Device, opened: dict, back_at: datetime) -> None:
+    """Tell a device's owner it publishes again, after the silence an absence email reported.
+
+    Args:
+        opened: What the absence email recorded: `alarmed_at` and `silent_since`, as ISO times.
+        back_at: When its first telemetry after the silence arrived.
+
+    Raises:
+        EmailPaused: The email was not tried; the caller keeps the silence and tries again.
+    """
+    since = datetime.fromisoformat(opened["silent_since"])
+    minutes = max(1, round((back_at - since).total_seconds() / 60))
+    silent_for = f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
+    send_templated_email(
+        to_email=device.mesh.owner.email,
+        subject=f"[Mesh Things] Publishing again - {_device_label(device)}",
+        template_name="device_back_online",
+        context={
+            **_device_context(device),
+            "silent_for": silent_for,
+            "details": _device_details(device) + [
+                {"label": "Silent since", "value": _when(opened["silent_since"])},
+                {"label": "Publishing again", "value": _when(back_at.isoformat())},
+                {"label": "Silent for", "value": silent_for},
+            ],
+        },
+        throttled=True,
+    )
+    log.info("Sent back online email", device_id=device.device_id)
 
 
 def _device_label(device: Device) -> str:

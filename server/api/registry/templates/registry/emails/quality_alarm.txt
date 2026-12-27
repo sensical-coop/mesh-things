@@ -14,6 +14,7 @@
 {% if detector == "absence" %}
 This means the device has not published data recently. If your device batches
 readings, it may still deliver this period later, so check data completeness.
+You will get an email when it publishes again.
 {% endif %}{% if detector == "flat_value" or detector == "range" %}{% if reminder_hours %}
 While it lasts, you will get a reminder like this every {{ reminder_hours|floatformat:"-1" }} hours.
 {% else %}

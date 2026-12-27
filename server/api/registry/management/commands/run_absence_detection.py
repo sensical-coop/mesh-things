@@ -1,6 +1,7 @@
 import json
 import os
 import time
+from datetime import datetime, timezone
 
 import redis
 import structlog
@@ -11,6 +12,7 @@ from django.db.models import Max, Q
 from kafka import KafkaProducer
 
 from registry.absence import Watched, due_alarms, silences
+from registry.management.commands.consume_quality_alarms import ABSENCE_OPEN_KEY, send_back_online_email
 from registry.models import Device
 
 log = structlog.get_logger()
@@ -92,4 +94,41 @@ class Command(BaseCommand):
         stale = set(memory) - {device.key for device in devices}
         if stale:
             store.hdel(MEMORY_KEY, *stale)
+        Command.send_back_online(store, devices)
         return alarms
+
+    @staticmethod
+    def send_back_online(store, devices: list[Watched]) -> int:
+        """Email the owner of every device that publishes again after an emailed absence.
+
+        Once per silence. A device no longer watched is forgotten without an email; one whose
+        email fails stays, and is tried again on the next check.
+        """
+        opened = {key: json.loads(value) for key, value in store.hgetall(ABSENCE_OPEN_KEY).items()}
+        if not opened:
+            return 0
+        watched = {device.key: device for device in devices}
+        gone = [key for key in opened if key not in watched]
+        if gone:
+            store.hdel(ABSENCE_OPEN_KEY, *gone)
+        sent = 0
+        for key, silence in opened.items():
+            device = watched.get(key)
+            alarmed_ms = int(datetime.fromisoformat(silence["alarmed_at"]).timestamp() * 1000)
+            if device is None or device.last_seen_ms is None or device.last_seen_ms <= alarmed_ms:
+                continue
+            registration = (
+                Device.objects.select_related("mesh__owner")
+                .filter(mesh_id=device.mesh_id, device_id=device.device_id).first()
+            )
+            owner = registration.mesh.owner if registration else None
+            if owner is not None and owner.email and owner.is_active:
+                back_at = datetime.fromtimestamp(device.last_seen_ms / 1000, timezone.utc)
+                try:
+                    send_back_online_email(registration, silence, back_at)
+                except Exception as e:
+                    log.warning("Back online email not sent, tried again next check", key=key, error=str(e))
+                    continue
+                sent += 1
+            store.hdel(ABSENCE_OPEN_KEY, key)
+        return sent

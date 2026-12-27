@@ -1,13 +1,17 @@
-"""Absence detection: the alarm timeline of one device, and the command that runs it."""
+"""Absence detection: the alarm timeline of one device, the command that runs it, and the email once it is back."""
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
+from django.core import mail
 from django.core.management import call_command
 from django.test import SimpleTestCase
 
+from registry import email_health
+
 from registry.absence import Watched, due_alarms, silences
 from registry.management.commands.run_absence_detection import MEMORY_KEY, SEEDED_KEY, Command
-from registry.management.commands.consume_quality_alarms import redis_client
+from registry.management.commands.consume_quality_alarms import ABSENCE_OPEN_KEY, redis_client
+from registry.management.commands.consume_quality_alarms import Command as AlarmCommand
 from registry.models import Device, DeviceTelemetryVariant, TelemetryVariant
 
 from .helpers import RegistryTestCase
@@ -124,7 +128,7 @@ class RunAbsenceDetectionTests(RegistryTestCase):
     def setUp(self):
         super().setUp()
         self.store = redis_client()
-        self.store.delete(MEMORY_KEY, SEEDED_KEY)
+        self.store.delete(MEMORY_KEY, SEEDED_KEY, ABSENCE_OPEN_KEY)
         self.producer = MagicMock()
         owner = self.create_owner()
         mesh = self.create_mesh(owner)
@@ -137,7 +141,7 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         self.link = DeviceTelemetryVariant.objects.create(device=self.device, telemetry_variant=self.variant)
 
     def tearDown(self):
-        self.store.delete(MEMORY_KEY, SEEDED_KEY)
+        self.store.delete(MEMORY_KEY, SEEDED_KEY, ABSENCE_OPEN_KEY)
         super().tearDown()
 
     def last_seen(self, ms):
@@ -189,3 +193,49 @@ class RunAbsenceDetectionTests(RegistryTestCase):
 
         self.assertEqual(self.check(at(12, 0)), [])
         self.assertEqual(self.store.hgetall(MEMORY_KEY), {})
+
+    def silence_emailed(self):
+        """A silence from 09:55, alarmed at 10:10 and emailed by the alarms consumer, as in production."""
+        self.last_seen(at(9, 55))
+        self.check(at(10, 0))
+        [alarm] = self.check(at(10, 10))
+        AlarmCommand._handle(alarm)
+        self.assertIn("You will get an email when it publishes again", mail.outbox[-1].body)
+        mail.outbox.clear()
+
+    def test_a_device_publishing_after_an_emailed_silence_is_reported_once(self):
+        self.silence_emailed()
+        self.check(at(10, 30))
+        self.assertEqual(mail.outbox, [])
+
+        self.last_seen(at(10, 40))
+        self.check(at(10, 41))
+        self.check(at(10, 42))
+
+        [email] = mail.outbox
+        self.assertIn("Publishing again", email.subject)
+        self.assertIn("after a silence of 45 min", email.body)
+        self.assertEqual(self.store.hgetall(ABSENCE_OPEN_KEY), {})
+
+    def test_a_silence_that_was_not_emailed_gets_no_email_when_it_ends(self):
+        self.last_seen(at(9, 55))
+        self.check(at(10, 0))
+        self.check(at(10, 10))
+        mail.outbox.clear()
+
+        self.last_seen(at(10, 40))
+        self.check(at(10, 41))
+
+        self.assertEqual(mail.outbox, [])
+
+    def test_an_email_that_cannot_go_now_is_sent_on_a_later_check(self):
+        self.silence_emailed()
+        self.last_seen(at(10, 40))
+
+        with patch.object(email_health, "paused_until", return_value=at(11, 0) / 1000):
+            self.check(at(10, 41))
+        self.assertEqual(mail.outbox, [])
+        self.check(at(10, 42))
+
+        self.assertEqual(len(mail.outbox), 1)
+
