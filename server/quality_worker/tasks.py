@@ -72,14 +72,18 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _reported_silences(influx, mesh_id: str, device_id: int, start: datetime, stop: datetime) -> list[tuple]:
+def _reported_silences(
+    influx, mesh_id: str, device_id: int, registered_at: datetime, start: datetime, stop: datetime
+) -> list[tuple]:
     """The silences of a device between two instants that an absence alarm reported.
 
     One reported before `start` counts from then if the device was still silent.
+    Alarms from before `registered_at` are of an earlier device with the same node number.
     """
-    alarms = influx.read_alarms(
-        ALARMS_BUCKET, start - ALARMS_RETENTION_DAYS * DAY, stop, detector=ABSENCE, device=(mesh_id, device_id)
-    )
+    since = max(registered_at, start - ALARMS_RETENTION_DAYS * DAY)
+    if since >= stop:
+        return []
+    alarms = influx.read_alarms(ALARMS_BUCKET, since, stop, detector=ABSENCE, device=(mesh_id, device_id))
     times = [alarm["time"] for alarm in alarms]
     raised = [time for time in times if time >= start]
     earlier = [time for time in times if time < start]
@@ -88,6 +92,10 @@ def _reported_silences(influx, mesh_id: str, device_id: int, start: datetime, st
     if not raised:
         return []
     return reported_silences(influx.reading_times(mesh_id, str(device_id), start, stop), start, raised)
+
+
+def _gap_key(rule: dict, end: datetime) -> str:
+    return f"gap:{rule['id']}:{int(end.timestamp())}"
 
 
 def _reading_interval_for(device: dict, payload_kind: str | None, variant_intervals: dict) -> int | None:
@@ -181,7 +189,10 @@ def check_completeness(device_uuid: str, lookback: str | None = None) -> dict:
     rules = registry.device_alarm_rules(device_uuid)
     completeness_rules = {rule["channel"]: rule for rule in rules if rule["detector"] == COMPLETENESS}
     window_start = now - timedelta(seconds=window)
-    silences = _reported_silences(influx, mesh_id, device_id, window_start, now) if completeness_rules else []
+    silences = []
+    if completeness_rules:
+        registered_at = datetime.fromisoformat(device["created_at"])
+        silences = _reported_silences(influx, mesh_id, device_id, registered_at, window_start, now)
     bindings = {}
     if any(row.get("produced_by") for row in rows):
         bindings = {pp["id"]: pp["input_bindings"] for pp in registry.device_postprocessings(device_uuid)}
@@ -227,7 +238,7 @@ def check_completeness(device_uuid: str, lookback: str | None = None) -> dict:
         new_gaps = [
             (start, end)
             for start, end in gaps_over(series, gap_limit)
-            if memory.first_time(f"gap:{rule['id']}:{int(end.timestamp())}", ttl_seconds=window)
+            if memory.first_time(_gap_key(rule, end), ttl_seconds=window)
             and (end - start).total_seconds() - silent_seconds(start, end, silences, absence_limit) > gap_limit
         ]
         if not rule["is_enabled"]:
@@ -239,38 +250,30 @@ def check_completeness(device_uuid: str, lookback: str | None = None) -> dict:
         ratio = min(1.0, stats["observed"] / expected)
         if ratio < COMPLETENESS_THRESHOLD and expected >= RATIO_MIN_EXPECTED and not silent_now:
             # By severity, so raising the rule to critical is not silent until tomorrow.
-            if not memory.first_time(f"ratio:{rule['id']}:{rule['severity']}", ttl_seconds=RATIO_ALARM_REPEAT_SECONDS):
+            ratio_key = f"ratio:{rule['id']}:{rule['severity']}"
+            if not memory.first_time(ratio_key, ttl_seconds=RATIO_ALARM_REPEAT_SECONDS):
                 continue
-            publisher.publish(
-                build_alarm(
-                    mesh_id,
-                    device_id,
-                    channel,
-                    rule,
-                    value=ratio,
-                    message=(
-                        f"Only {stats['observed']} of ~{expected} expected readings in "
-                        f"{lookback} ({ratio:.0%}) - the device published, but its "
-                        f"history has gaps at the configured {interval}s reading interval"
-                    ),
-                )
+            keys, value = [ratio_key], ratio
+            message = (
+                f"Only {stats['observed']} of ~{expected} expected readings in "
+                f"{lookback} ({ratio:.0%}) - the device published, but its "
+                f"history has gaps at the configured {interval}s reading interval"
             )
         elif new_gaps:
             start, end = max(new_gaps, key=lambda gap: gap[1] - gap[0])
             gap_seconds = (end - start).total_seconds()
-            publisher.publish(
-                build_alarm(
-                    mesh_id,
-                    device_id,
-                    channel,
-                    rule,
-                    value=gap_seconds,
-                    message=(
-                        f"No readings from {start.isoformat()} to {end.isoformat()} "
-                        f"({gap_seconds:.0f}s, limit {gap_limit:.0f}s at the {interval}s reading interval)"
-                    ),
-                )
+            keys, value = [_gap_key(rule, end) for _, end in new_gaps], gap_seconds
+            message = (
+                f"No readings from {start.isoformat()} to {end.isoformat()} "
+                f"({gap_seconds:.0f}s, limit {gap_limit:.0f}s at the {interval}s reading interval)"
             )
+        else:
+            continue
+        try:
+            publisher.publish(build_alarm(mesh_id, device_id, channel, rule, value=value, message=message))
+        except Exception:
+            memory.forget(keys)
+            raise
 
     # Register the quality channels against this device so they appear in
     # GET /devices/{id}/measurements too

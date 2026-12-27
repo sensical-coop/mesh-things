@@ -1595,7 +1595,7 @@ class DeviceDetailView(APIView):
         nodeinfo_keys_present = any(k in request.data for k in nodeinfo_fields)
         nodeinfo_keys_all_present = all(k in request.data for k in nodeinfo_fields)
 
-        sinks_published = False
+        sinks_published = rules_published = False
         try:
             with transaction.atomic():
                 # Locked before it is validated, or saving it would undo a change made meanwhile.
@@ -1632,6 +1632,14 @@ class DeviceDetailView(APIView):
                     sinks_published = True
 
                 allowed_changed = updated.is_allowed != previous_allowed
+                if allowed_changed and updated.is_allowed:
+                    # Before the decoder accepts the device, so that it never runs without its alarms.
+                    rules_published = True
+                    try:
+                        _publish_node_alarm_rules(updated, _stream_rule_channels(updated))
+                    except Exception as e:
+                        raise BadGateway(f"Failed to publish the device's alarms, nothing changed: {e}")
+
                 if allowed_changed or updated.is_gateway != previous_gateway:
                     try:
                         _publish_decoder_role(get_publisher(), updated, previous_gateway, previous_allowed)
@@ -1644,12 +1652,16 @@ class DeviceDetailView(APIView):
                     except Exception as e:
                         raise BadGateway(f"Failed to tell the decoder about the device, nothing changed: {e}")
 
-                if allowed_changed:
+                if allowed_changed and not updated.is_allowed:
                     # The stream runs the rules of the allowed registration only.
                     _publish_alarm_rules_or_log(updated, _stream_rule_channels(updated))
         except IntegrityError:
             raise Conflict(f"Device with device_id {device.device_id} already has an allowed registration")
         except BadGateway:
+            if rules_published:
+                with transaction.atomic():
+                    restored = _lock_registration(device)
+                    _publish_alarm_rules_or_log(restored, _stream_rule_channels(restored))
             if sinks_published:
                 # The pipeline already holds the new archive setting; send it the restored one.
                 try:
@@ -1872,7 +1884,7 @@ def _publish_alarm_rule(device: Device, rule: AlarmRule) -> None:
     if rule.detector not in STREAM_DETECTORS:
         return
     try:
-        publish_channel_rules(get_publisher(), device.mesh_id, device.device_id, [rule.channel])
+        _publish_node_alarm_rules(device, [rule.channel])
     except Exception as e:
         raise BadGateway(f"Failed to publish the alarm, nothing changed: {e}")
 
@@ -1885,10 +1897,14 @@ def _stream_rule_channels(device: Device) -> list[str]:
     return sorted({rule.channel for rule in rules})
 
 
+def _publish_node_alarm_rules(device: Device, channels: list[str]) -> None:
+    publish_channel_rules(get_publisher(), device.mesh_id, device.device_id, channels)
+
+
 def _publish_alarm_rules_or_log(device: Device, channels: list[str]) -> None:
     """Best-effort: a failed publish must not fail the API write."""
     try:
-        publish_channel_rules(get_publisher(), device.mesh_id, device.device_id, channels)
+        _publish_node_alarm_rules(device, channels)
     except Exception as e:
         log.warning("alarm_rules_publish_failed", node_id=device.device_id, error=str(e))
 
@@ -2427,16 +2443,19 @@ class DevicePostprocessingDetailView(APIView):
         """
         device = _get_device_or_404(device_uuid)
         _require_mesh_ownership(device.mesh, request.user)
-        dp = _get_device_postprocessing_or_404(device, postprocessing_id)
         serializer = DevicePostprocessingWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        if "blueprint_id" in data and data["blueprint_id"] != dp.blueprint_version.blueprint_id:
-            raise ValidationError({"blueprint_id": "Detach this postprocessing and attach the other blueprint instead"})
 
         try:
             with transaction.atomic():
                 _lock_registration(device)
+                # Read under the lock, or saving it would undo a change made meanwhile.
+                dp = _get_device_postprocessing_or_404(device, postprocessing_id)
+                if "blueprint_id" in data and data["blueprint_id"] != dp.blueprint_version.blueprint_id:
+                    raise ValidationError(
+                        {"blueprint_id": "Detach this postprocessing and attach the other blueprint instead"}
+                    )
                 alarm_channels = _stream_rule_channels(device)
                 removed = []
                 rewired = "input_bindings" in data or "output_prefix" in data
@@ -2473,11 +2492,11 @@ class DevicePostprocessingDetailView(APIView):
         """
         device = _get_device_or_404(device_uuid)
         _require_mesh_ownership(device.mesh, request.user)
-        dp = _get_device_postprocessing_or_404(device, postprocessing_id)
-        outputs = list(dp.outputs.all())
         try:
             with transaction.atomic():
                 _lock_registration(device)
+                dp = _get_device_postprocessing_or_404(device, postprocessing_id)
+                outputs = list(dp.outputs.all())
                 alarm_channels = _stream_rule_channels(device)
                 postprocessing.delete_outputs(outputs)
                 dp.delete()

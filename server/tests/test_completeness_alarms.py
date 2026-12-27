@@ -25,6 +25,7 @@ def _every(minutes, start, end):
 class FakeRegistry:
     def __init__(self, interval, absence):
         self.interval = interval
+        self.registered_at = START - timedelta(days=30)
         self.rules = [
             {"id": "c", "channel": CHANNEL, "detector": "completeness", "severity": "warning", "is_enabled": True,
              "duration_seconds": None}
@@ -49,6 +50,7 @@ class FakeRegistry:
             "mesh_id": "m",
             "node_id": 1,
             "reading_interval_seconds": self.interval,
+            "created_at": self.registered_at.isoformat(),
         }
 
     def device_alarm_rules(self, _):
@@ -94,8 +96,11 @@ class FakeInflux:
 class FakePublisher:
     def __init__(self):
         self.alarms = []
+        self.is_down = False
 
     def publish(self, alarm):
+        if self.is_down:
+            raise RuntimeError("kafka down")
         self.alarms.append(alarm)
 
     def publish_discovery(self, *_, **__):
@@ -111,6 +116,9 @@ class FakeMemory:
             return False
         self.seen.add(key)
         return True
+
+    def forget(self, keys):
+        self.seen -= set(keys)
 
 
 @pytest.fixture(autouse=True)
@@ -213,6 +221,36 @@ def test_an_absence_from_before_the_window_counts_while_the_device_stays_silent(
         tasks.check_completeness("d")
 
         assert len(publisher.alarms) == alarms
+
+
+def test_an_absence_of_an_earlier_device_with_the_same_node_number_hides_nothing(worker):
+    influx, publisher = worker(interval=300, absence=900)
+    influx.absences = [START - timedelta(hours=5)]
+    worker.registry.registered_at = START - timedelta(hours=1)
+    influx.series = _every(5, START + timedelta(hours=12), START + timedelta(hours=24))
+
+    tasks.check_completeness("d")
+
+    assert len(publisher.alarms) == 1
+
+
+def test_an_alarm_that_could_not_be_published_is_raised_by_the_next_scan(worker):
+    gaps = _every(5, START, START + timedelta(hours=10)) + _every(
+        5, START + timedelta(hours=10, minutes=45), START + timedelta(hours=24)
+    )
+    low_ratio = _every(10, START, START + timedelta(hours=24))
+    for series in (gaps, low_ratio):
+        influx, publisher = worker(interval=300)
+        influx.series = series
+
+        publisher.is_down = True
+        with pytest.raises(RuntimeError):
+            tasks.check_completeness("d")
+        publisher.is_down = False
+        tasks.check_completeness("d")
+        tasks.check_completeness("d")
+
+        assert len(publisher.alarms) == 1
 
 
 def test_a_low_ratio_alarms_again_once_its_rule_is_raised_to_critical(worker):

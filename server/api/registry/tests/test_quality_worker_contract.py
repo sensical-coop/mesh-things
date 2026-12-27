@@ -45,7 +45,7 @@ class QualityWorkerFieldContractTests(SeededCatalogTestCase):
         """The keys tasks.py reads off a device row."""
         device = self.client.get("/devices", **self.auth_headers(self.owner)).json()[0]
 
-        for field in ("uuid", "mesh_id", "node_id", "reading_interval_seconds"):
+        for field in ("uuid", "mesh_id", "node_id", "reading_interval_seconds", "created_at"):
             with self.subTest(field=field):
                 self.assertIn(field, device)
 

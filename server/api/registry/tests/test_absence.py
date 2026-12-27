@@ -216,6 +216,17 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         self.assertEqual(self.producer.send.call_args.args[0], "alarms")
         self.assertEqual(list(self.store.hgetall(MEMORY_KEY)), [str(self.rule.pk)])
 
+    def test_the_quality_channels_of_a_silent_device_do_not_count_as_telemetry(self):
+        """The hourly completeness check updates them whether the device publishes or not."""
+        self.last_seen(at(9, 55))
+        self.check(at(10, 0))
+        quality, _ = TelemetryVariant.objects.get_or_create(payload_kind="computed:quality")
+        DeviceTelemetryVariant.objects.create(
+            device=self.device, telemetry_variant=quality, last_seen=datetime.fromtimestamp(at(10, 9) / 1000, timezone.utc)
+        )
+
+        self.assertEqual(len(self.check(at(10, 10))), 1)
+
     def test_the_command_starts_through_django(self):
         """As the container runs it: Django's own checks run first, so nothing may shadow them."""
         self.last_seen(at(9, 55))

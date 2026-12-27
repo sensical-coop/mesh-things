@@ -118,6 +118,8 @@ def gaps_over(series: list[tuple], limit_seconds: float) -> list[tuple]:
 def reported_silences(times: list[datetime], window_start: datetime, absences: list[datetime]) -> list[tuple]:
     """The (start, end) times of a device's silences in which an absence alarm was raised.
 
+    An alarm raised at a reading belongs to the silence that reading ended.
+
     Args:
         times: When the device reported anything, on any channel, oldest first.
         window_start: Counts as a reading, so a silence before the first one is included.
@@ -127,7 +129,7 @@ def reported_silences(times: list[datetime], window_start: datetime, absences: l
     return [
         (earlier, later)
         for earlier, later in zip(bounds, bounds[1:])
-        if any(earlier <= raised <= later for raised in absences)
+        if any(earlier < raised <= later or raised == earlier == window_start for raised in absences)
     ]
 
 

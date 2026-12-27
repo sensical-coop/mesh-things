@@ -231,6 +231,20 @@ class PublishTests(AlarmRuleTestCase):
                 self.assertLess(self.send(method, url, body).status_code, 300)
                 self.assertEqual(self.published(), [(7, CHANNEL, limits)])
 
+    def test_a_device_is_not_allowed_without_its_rules(self):
+        self.rule_on(self.device)
+        Device.objects.filter(pk=self.device.pk).update(is_allowed=False)
+        # The first publication fails, and the one that restores the previous rules does not.
+        self.fake_publisher.publish_alarm_rules.side_effect = [RuntimeError("kafka down"), None]
+
+        resp = self.send("put", f"/devices/{self.device.pk}", {"is_allowed": True})
+
+        self.assertEqual(resp.status_code, 502)
+        self.device.refresh_from_db()
+        self.assertFalse(self.device.is_allowed)
+        self.fake_publisher.publish_node_unreject.assert_not_called()
+        self.assertEqual(self.published(), [(7, CHANNEL, [30]), (7, CHANNEL, [])])
+
     def test_every_change_locks_the_node_until_its_rules_are_published(self):
         """Or of two changes at once, the older state could be published last."""
         rule = self.rule_on(self.device)

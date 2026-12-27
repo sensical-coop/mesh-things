@@ -1,12 +1,14 @@
 import uuid
 from datetime import timedelta
 from io import StringIO
+from unittest.mock import patch
 
 from django.core.management import call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from registry.kafka_publisher import lock_node
 from registry.models import (
     AlarmRule,
     BlueprintVersion,
@@ -476,6 +478,20 @@ class VersionMoveTests(PostprocessingTestCase):
         self.update(attached, blueprint_version=2, expect=400)
         self.update(attached, blueprint_version=9, expect=400)
         self.assertEqual(DevicePostprocessing.objects.get().blueprint_version.number, 1)
+
+
+class ConcurrentChangeTests(PostprocessingTestCase):
+    def test_an_edit_keeps_what_another_one_saved_just_before_it(self):
+        attached = self.attach(self.create_blueprint())
+
+        def lock_after_another_edit(*node):
+            DevicePostprocessing.objects.update(tolerance_seconds=45)
+            return lock_node(*node)
+
+        with patch("registry.views.lock_node", side_effect=lock_after_another_edit):
+            changed = self.update(attached, output_prefix="a_")
+
+        self.assertEqual((changed["output_prefix"], changed["tolerance_seconds"]), ("a_", 45))
 
 
 class ChainingTests(PostprocessingTestCase):

@@ -8,9 +8,10 @@ import structlog
 from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections
-from django.db.models import Max
+from django.db.models import Max, Q
 from kafka import KafkaProducer
 
+from mesh_things.channels import TELEMETRY
 from mesh_things.detectors import ABSENCE
 from registry.absence import Watched, due_alarms, silences
 from registry.management.commands.consume_quality_alarms import ABSENCE_OPEN_KEY, send_back_online_email
@@ -37,10 +38,14 @@ return 1
 
 
 def watched_rules() -> list[Watched]:
-    """The enabled `absence` rules of allowed devices, with each device's last telemetry."""
+    """The enabled `absence` rules of allowed devices, with each device's last telemetry.
+
+    The completeness check updates a device's quality channels even while it is silent, so those do not count.
+    """
+    telemetry = Q(device__telemetry_variants__telemetry_variant__payload_kind__startswith=f"{TELEMETRY}:")
     rows = (
         AlarmRule.objects.filter(detector=ABSENCE, is_enabled=True, device__is_allowed=True)
-        .annotate(last_telemetry=Max("device__telemetry_variants__last_seen"))
+        .annotate(last_telemetry=Max("device__telemetry_variants__last_seen", filter=telemetry))
         .select_related("device")
     )
     return [

@@ -82,7 +82,8 @@ class TestReportedSilences:
     # The window opens at 0 s.
     @pytest.mark.parametrize(
         "raised, expected",
-        [([], []), ([1500], [(600, 4000)]), ([1500, 2500], [(600, 4000)]), ([0, 5000], [(0, 300), (4000, 5600)])],
+        [([], []), ([1500], [(600, 4000)]), ([1500, 2500], [(600, 4000)]), ([0, 5000], [(0, 300), (4000, 5600)]),
+         ([4000], [(600, 4000)])],
     )
     def test_only_a_silence_with_an_absence_alarm_is_returned(self, raised, expected):
         silences = reported_silences(self.at(300, 600, 4000, 5600), START, self.at(*raised))
