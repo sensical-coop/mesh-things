@@ -79,6 +79,12 @@ python3 list_alarms.py --mesh-id <mesh id> --start=-7d --no-repeats
 
 Individual alarms are kept for 30 days. Totals per detector for longer periods come from `get_device_health.py`.
 
+`mesh_alarms.py` prints which channels of a mesh have a detector on, and how many alarms were raised on each of the last 371 days:
+
+```bash
+python3 mesh_alarms.py --mesh-id <mesh id>
+```
+
 ### Mesh traffic and topology
 
 `mesh_stats.py` summarises a mesh's radio traffic: totals, packets by type, the busiest nodes, each gateway's share and signal, and how many hops packets took. `mesh_uptime.py` prints how many hours of each of the last 90 days the mesh was heard. `registry_mesh_topology.py` shows the radio links between nodes, longest first, followed by the newest traceroutes. A public mesh can be read without an API key.

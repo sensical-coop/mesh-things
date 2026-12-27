@@ -1,6 +1,6 @@
 """The readings views"""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -617,3 +617,18 @@ class AlarmListTests(ReadingsTestCase):
         self.assertEqual(self.client.get(url, {"limit": 501}, **self.auth_headers()).status_code, 400)
         self.fake_client.alarms.side_effect = ValueError("Invalid channel")
         self.assertEqual(self.client.get(url, {"channel": "bad channel"}, **self.auth_headers()).status_code, 400)
+
+    def test_alarm_days_say_from_when_the_alarms_themselves_are_kept(self):
+        self.fake_client.alarm_days.return_value = [(date(2026, 12, 24), 3)]
+
+        body = views._mesh_alarm_days(str(self.mesh_id), datetime(2026, 12, 24, 12, tzinfo=timezone.utc))
+
+        self.assertEqual(body["days"], [{"date": date(2026, 12, 24), "alarms": 3}])
+        # Alarms last 30 days, so those of the 24th of November are partly gone.
+        self.assertEqual(body["listed_since"], date(2026, 11, 25))
+        _, since, listed_since = self.fake_client.alarm_days.call_args.args
+        self.assertEqual((since.date(), listed_since.date()), (date(2025, 12, 19), date(2026, 11, 25)))
+
+        url = f"/readings/meshes/{self.mesh_id}/alarms/daily"
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.get(url, **self.auth_headers()).json()["days"], [{"date": "2026-12-24", "alarms": 3}])

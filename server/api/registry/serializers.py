@@ -1328,6 +1328,16 @@ class DeviceMeasurementSerializer(serializers.ModelSerializer):
         return sorted(enabled_detectors_for(obj.enabled_detectors, catalog_default_for(obj, self.context)))
 
 
+class MeshDetectorSerializer(DeviceMeasurementSerializer):
+    """GET /meshes/{id}/detectors - a channel with a detector on, and the device it is on"""
+
+    device_uuid = serializers.UUIDField(source="device_telemetry_variant.device_id", read_only=True)
+
+    class Meta(DeviceMeasurementSerializer.Meta):
+        fields = ["device_uuid", *DeviceMeasurementSerializer.Meta.fields]
+        read_only_fields = fields
+
+
 def catalog_defaults_for(measurements) -> dict[tuple, list[str]]:
     links = TelemetryVariantMeasurement.objects.filter(
         telemetry_variant_id__in={m.device_telemetry_variant.telemetry_variant_id for m in measurements},

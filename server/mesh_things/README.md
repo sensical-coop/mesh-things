@@ -52,6 +52,7 @@ quality = api.readings.devices_quality_get(device_uuid, start="-7d")
 traffic = api.readings.devices_traffic_get(device_uuid, range="7d")
 stats = api.readings.meshes_stats_get(mesh_id, range="24h")
 uptime = api.readings.meshes_uptime_get(mesh_id)  # hours heard on each of the last 90 days
+alarm_days = api.readings.meshes_alarms_daily_get(mesh_id)  # alarms raised on each of the last 371 days
 
 # Radio links between the nodes of a mesh
 links = api.meshes.links_list(mesh_id, since="7d")

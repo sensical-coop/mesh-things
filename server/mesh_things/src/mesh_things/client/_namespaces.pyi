@@ -311,6 +311,15 @@ class Meshes:
         grace period, so export them first if they are needed.
         """
 
+    def detectors_list(self, mesh_id: str) -> Any:
+        """List the channels of a mesh that have a detector on, on any of its devices.
+
+        These are the channels that can raise an alarm, whether the device chose
+        its detectors or they come from the shared catalog default. Absence
+        detection is set on the whole device, so it is on the mesh's devices
+        instead. Rejected registrations are shown only to the mesh's owner.
+        """
+
     def devices_list(self, mesh_id: str, *, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
         """List every device registered on this mesh, gateways and nodes alike.
 
@@ -863,6 +872,18 @@ class Readings:
         A ready export becomes `expired` 24 hours after it finished, when its file
         is deleted; request it again to rebuild it. Empty on an instance without
         object storage.
+        """
+
+    def meshes_alarms_daily_get(self, mesh_id: str) -> Any:
+        """Return how many alarms were raised on a mesh on each of the last 371 days.
+
+        Days are UTC and only those with an alarm are listed. An alarm raised again
+        while its condition held counts each time, as in the mesh's alarms. From
+        `listed_since` on, a day left out had no alarms. Before it only daily
+        counts are kept, so a day left out had none or was never counted.
+
+        Results are computed at most once a minute per mesh. A public mesh is
+        readable without credentials.
         """
 
     def meshes_alarms_get(self, mesh_id: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
@@ -1607,6 +1628,15 @@ class AsyncMeshes:
         grace period, so export them first if they are needed.
         """
 
+    async def detectors_list(self, mesh_id: str) -> Any:
+        """List the channels of a mesh that have a detector on, on any of its devices.
+
+        These are the channels that can raise an alarm, whether the device chose
+        its detectors or they come from the shared catalog default. Absence
+        detection is set on the whole device, so it is on the mesh's devices
+        instead. Rejected registrations are shown only to the mesh's owner.
+        """
+
     async def devices_list(self, mesh_id: str, *, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
         """List every device registered on this mesh, gateways and nodes alike.
 
@@ -2159,6 +2189,18 @@ class AsyncReadings:
         A ready export becomes `expired` 24 hours after it finished, when its file
         is deleted; request it again to rebuild it. Empty on an instance without
         object storage.
+        """
+
+    async def meshes_alarms_daily_get(self, mesh_id: str) -> Any:
+        """Return how many alarms were raised on a mesh on each of the last 371 days.
+
+        Days are UTC and only those with an alarm are listed. An alarm raised again
+        while its condition held counts each time, as in the mesh's alarms. From
+        `listed_since` on, a day left out had no alarms. Before it only daily
+        counts are kept, so a day left out had none or was never counted.
+
+        Results are computed at most once a minute per mesh. A public mesh is
+        readable without credentials.
         """
 
     async def meshes_alarms_get(self, mesh_id: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:

@@ -18,12 +18,14 @@ from mesh_things.channels import (
 )
 from mesh_things.influx_query import duration_seconds
 from mesh_things.portnums import portnum_name
+from common.alarm_counts import ALARMS_RETENTION_DAYS
 from common.mesh_stats import UNKNOWN
 from registry.models import Device, visible_meshes_for
 from .influx_client import get_client
 from .measurement_catalog import get_measurement_types
 from .serializers import (
     AlarmListResponseSerializer,
+    MeshAlarmDaysResponseSerializer,
     DeviceQualityResponseSerializer,
     LatestReadingsResponseSerializer,
     MeshStatsResponseSerializer,
@@ -333,6 +335,8 @@ UPTIME_DAYS = 90
 HOUR = timedelta(hours=1)
 # An hour is written a few minutes after it ends, so a missing one means nothing before then.
 HOUR_WRITE_DELAY = timedelta(minutes=5)
+# 53 weeks, so a year of whole weeks fits whatever day today is.
+ALARM_DAYS = 371
 
 
 def _is_over(hour: datetime, now: datetime) -> bool:
@@ -797,6 +801,44 @@ class MeshAlarmsView(ReadingsAPIView):
     def get(self, request, mesh_id):
         _require_visible_mesh(request, mesh_id)
         return _alarm_page(request, mesh_id)
+
+
+def _mesh_alarm_days(mesh_id: str, now: datetime) -> dict:
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    # The day the retention starts in has already lost some of its alarms.
+    listed_since = today - timedelta(days=ALARMS_RETENTION_DAYS - 1)
+    days = get_client().alarm_days(mesh_id, today - timedelta(days=ALARM_DAYS - 1), listed_since)
+    return {
+        "mesh_id": mesh_id,
+        "generated_at": now,
+        "listed_since": listed_since.date(),
+        "days": [{"date": day, "alarms": alarms} for day, alarms in days],
+    }
+
+
+class MeshAlarmDaysView(ReadingsAPIView):
+    """Return how many alarms were raised on a mesh on each of the last 371 days.
+
+    Days are UTC and only those with an alarm are listed. An alarm raised again
+    while its condition held counts each time, as in the mesh's alarms. From
+    `listed_since` on, a day left out had no alarms. Before it only daily
+    counts are kept, so a day left out had none or was never counted.
+
+    Results are computed at most once a minute per mesh. A public mesh is
+    readable without credentials.
+    """
+
+    permission_classes = [AllowAny]
+
+    @extend_schema(responses=MeshAlarmDaysResponseSerializer)
+    def get(self, request, mesh_id):
+        _require_visible_mesh(request, mesh_id)
+        key = f"mesh-alarm-days:{mesh_things.__version__}:{mesh_id}"
+        body = cache.get(key)
+        if body is None:
+            body = MeshAlarmDaysResponseSerializer(_mesh_alarm_days(str(mesh_id), datetime.now(timezone.utc))).data
+            cache.set(key, body, MESH_STATS_CACHE_SECONDS)
+        return Response(body)
 
 
 class DeviceAlarmsView(ReadingsAPIView):

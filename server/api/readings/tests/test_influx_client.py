@@ -455,6 +455,31 @@ class AlarmListFluxTests(SimpleTestCase):
         self.client.alarms(MESH_ID, start, "now()", now=self.now)
         return self.client._query_api.query.call_args.args[0]
 
+    def test_a_range_that_ended_before_the_retention_has_no_alarms(self):
+        self.assertEqual(self.client.alarms(MESH_ID, "-60d", "-45d", now=self.now), ([], None))
+        self.client._query_api.query.assert_not_called()
+
+    def test_alarm_days_counts_kept_alarms_and_reads_older_days_from_the_daily_counts(self):
+        def day(month, number, count):
+            return _FakeTable([_FakeRecord({"_time": datetime(2026, month, number, tzinfo=timezone.utc)}, "_value", count)])
+
+        self.client._query_api.query.side_effect = [[day(12, 24, 2)], [day(9, 1, 7), day(9, 2, 0)]]
+        listed_since = datetime(2026, 11, 25, tzinfo=timezone.utc)
+
+        days = self.client.alarm_days(MESH_ID, datetime(2025, 12, 19, tzinfo=timezone.utc), listed_since)
+
+        # The second of September only had a silence going on, which is not an alarm raised.
+        self.assertEqual(days, [(date(2026, 9, 1), 7), (date(2026, 12, 24), 2)])
+        kept, counted = (call.args[0] for call in self.client._query_api.query.call_args_list)
+        self.assertIn(f'from(bucket: "{ALARMS_BUCKET}")', kept)
+        self.assertIn("range(start: 2026-11-25T00:00:00.000000Z)", kept)
+        self.assertIn('r._field == "message"', kept)
+        # Each count carries the day it covers, not the midnight that closes it.
+        self.assertIn('timeSrc: "_start"', kept)
+        self.assertIn(f'from(bucket: "{ALARM_COUNTS_BUCKET}")', counted)
+        self.assertIn("stop: 2026-11-25T00:00:00.000000Z", counted)
+        self.assertIn(f'r.mesh_id == "{MESH_ID}"', counted)
+
     def test_the_filters_narrow_the_query(self):
         flux = self.flux(node_id=7, detector="range", channel="environment_metrics.temperature", repeats=False, limit=5)
 
