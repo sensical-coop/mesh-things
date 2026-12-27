@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.9.11"
+    "version": "0.9.12"
   },
   "paths": {
     "/algorithms": {
@@ -4771,7 +4771,7 @@
     "/readings/meshes/{mesh_id}/stats": {
       "get": {
         "operationId": "readings_meshes_stats_retrieve",
-        "description": "Return traffic and congestion figures for a mesh over a fixed range.\n\nCounts every packet the mesh's registered gateways hear, including text\nmessages, routing traffic and packets that could not be decrypted. A packet\nheard by several gateways is one packet and several receptions. Packets from\nnodes the owner rejected count towards the totals but are never listed as\nnodes. Channel utilization and airtime are the figures the nodes report\nabout themselves.\n\nBusiest nodes, gateways, hops, signal, gateway pairs, relays and activity\nare kept per hour, so they start at `hourly_start`, the whole hour on or\nbefore the start of the range. Figures from the last few minutes are still\nbeing counted and may grow.\n\nGateway pairs compare gateways that heard the same packets. Relays say which\nnodes passed packets on to each gateway; the firmware reports only the last\nbyte of a relay's node number, so each comes with the registered nodes it\ncould be.\n\nResults are computed at most once a minute per mesh and range, so a repeated\ncall within that minute returns the same figures. A public mesh is readable\nwithout credentials.\n\nArgs:\n    range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.\n        Defaults to `24h`.",
+        "description": "Return traffic and congestion figures for a mesh over a fixed range.\n\nCounts every packet the mesh's registered gateways hear, including text\nmessages, routing traffic and packets that could not be decrypted. A packet\nheard by several gateways is one packet and several receptions. Packets from\nnodes the owner rejected count towards the totals but are never listed as\nnodes. Channel utilization and airtime are the figures the nodes report\nabout themselves.\n\nBusiest nodes, gateways, hops, signal, gateway pairs, relays and activity\nare kept per hour, so they start at `hourly_start`, the whole hour on or\nbefore the start of the range. Figures from the last few minutes are still\nbeing counted and may grow.\n\nActivity is 0 where nothing was counted. `silences` lists the whole hours in\nwhich none of the mesh's gateways delivered a packet, not even their own, so\na 0 there does not show that the nodes were quiet. With `server_receiving`\ntrue, the server received packets from other meshes during those hours,\nwhich points to this mesh's gateways, their connection, or the mesh being\npaused. With it false, no packet from any mesh was recorded, so there is no\ntelling whether the mesh or the server was down. Both start once the mesh\nwas first heard within the last 90 days, and leave out the current hour\nuntil it has been heard or is over.\n\nGateway pairs compare gateways that heard the same packets. Relays say which\nnodes passed packets on to each gateway; the firmware reports only the last\nbyte of a relay's node number, so each comes with the registered nodes it\ncould be.\n\nResults are computed at most once a minute per mesh and range, so a repeated\ncall within that minute returns the same figures. A public mesh is readable\nwithout credentials.\n\nArgs:\n    range: Period to cover, ending now. One of `1h`, `24h`, `7d` or `30d`.\n        Defaults to `24h`.",
         "parameters": [
           {
             "in": "path",
@@ -7947,14 +7947,14 @@
             "items": {
               "$ref": "#/components/schemas/Point"
             },
-            "description": "Nodes that sent at least one packet, per `activity_window`."
+            "description": "Nodes that sent at least one packet, per `activity_window`. 0 where none did."
           },
           "gateways": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Point"
             },
-            "description": "Gateways that heard at least one packet, per `activity_window`."
+            "description": "Gateways that heard at least one packet, per `activity_window`. 0 where none did."
           }
         },
         "required": [
@@ -8359,6 +8359,29 @@
           "receptions"
         ]
       },
+      "MeshSilence": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "stop": {
+            "type": "string",
+            "format": "date-time",
+            "description": "End of the last silent hour."
+          },
+          "server_receiving": {
+            "type": "boolean",
+            "description": "Whether the server received a packet from another mesh in each of these hours."
+          }
+        },
+        "required": [
+          "server_receiving",
+          "start",
+          "stop"
+        ]
+      },
       "MeshStatsResponse": {
         "type": "object",
         "properties": {
@@ -8435,6 +8458,13 @@
           },
           "activity": {
             "$ref": "#/components/schemas/MeshActivity"
+          },
+          "silences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MeshSilence"
+            },
+            "description": "Whole hours in which no gateway of the mesh delivered a packet, oldest first."
           }
         },
         "required": [
@@ -8451,6 +8481,7 @@
           "range",
           "relays",
           "signal",
+          "silences",
           "summary",
           "traffic",
           "window"

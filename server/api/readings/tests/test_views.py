@@ -375,6 +375,59 @@ class MeshStatsTests(ReadingsTestCase):
         self.mesh.save(update_fields=["is_public"])
         self.assertEqual(self.client.get(self.stats_url()).status_code, 200)
 
+    def stats_at(self, now, range_="24h", heard=(), received=(), nodes=()):
+        """The nodes series and the silences, with times as `MM-DDTHH`."""
+        self.fake_client.heard_hours.return_value = [f"2026-{hour}:00:00+00:00" for hour in heard]
+        self.fake_client.received_hours.return_value = [f"2026-{hour}:00:00+00:00" for hour in received]
+        self.fake_client.mesh_stats.return_value["activity"]["nodes"] = [
+            {"time": f"2026-{hour}:00:00+00:00", "value": value} for hour, value in nodes
+        ]
+        body = views._mesh_stats(self.mesh_id, range_, datetime.fromisoformat(f"2026-{now}+00:00"))
+        return (
+            [(point["time"][5:13], point["value"]) for point in body["activity"]["nodes"]],
+            [(f"{s['start']:%m-%dT%H}", f"{s['stop']:%m-%dT%H}", s["server_receiving"]) for s in body["silences"]],
+        )
+
+    def test_hours_without_nodes_are_zeros_up_to_the_last_one_over(self):
+        nodes, silences = self.stats_at(
+            "10-02T06:04",
+            heard=["10-02T00", "10-02T03"],
+            received=["10-02T00", "10-02T01", "10-02T03"],
+            nodes=[("10-02T00", 2), ("10-02T03", 1)],
+        )
+
+        # Nothing before the mesh was first heard, nor for 05h, which may not be written yet.
+        self.assertEqual(nodes, [("10-02T00", 2), ("10-02T01", 0), ("10-02T02", 0), ("10-02T03", 1), ("10-02T04", 0)])
+        self.assertEqual(
+            silences,
+            [("10-02T01", "10-02T02", True), ("10-02T02", "10-02T03", False), ("10-02T04", "10-02T05", False)],
+        )
+        self.assertEqual(self.fake_client.received_hours.call_args.args, ("2026-10-02T01:00:00Z",))
+        self.assertEqual(self.stats_at("10-02T06:05", heard=["10-02T04"])[0], [("10-02T04", 0), ("10-02T05", 0)])
+
+    def test_a_mesh_silent_for_the_whole_range_is_zero_throughout(self):
+        nodes, silences = self.stats_at("10-02T06:30", range_="1h", heard=["09-20T00"])
+
+        self.assertEqual(nodes, [("10-02T05", 0)])
+        self.assertEqual(silences, [("10-02T05", "10-02T06", False)])
+
+    def test_daily_buckets_keep_the_first_one_stamped_at_the_start_of_the_range(self):
+        nodes, _ = self.stats_at(
+            "10-08T13:30", range_="7d", heard=["09-20T00"], nodes=[("10-01T13", 2), ("10-03T00", 1)]
+        )
+
+        self.assertEqual(
+            nodes,
+            [("10-01T13", 2), ("10-02T00", 0), ("10-03T00", 1), *((f"10-0{day}T00", 0) for day in range(4, 9))],
+        )
+        self.assertEqual(self.stats_at("10-08T13:30", range_="7d", heard=["09-20T00"])[0][0], ("10-01T13", 0))
+
+    def test_a_mesh_never_heard_has_no_zeros_and_one_always_heard_no_silences(self):
+        self.assertEqual(self.stats_at("10-02T06:30"), ([], []))
+
+        self.assertEqual(self.stats_at("10-02T06:30", heard=["10-02T05"], nodes=[("10-02T05", 1)])[1], [])
+        self.fake_client.received_hours.assert_not_called()
+
 
 class MeshUptimeTests(ReadingsTestCase):
     NOW = datetime(2026, 10, 3, 2, 30, tzinfo=timezone.utc)
