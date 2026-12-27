@@ -642,6 +642,10 @@ class PlanRetentionTests(PlanTestCase):
         self.fake_store.delete_mesh_readings.reset_mock()
         self.grant(self.paying, "medium")
         self.assertEqual(data_lifecycle.recheck_done_deletions(timezone.now()), 0)
+
+        # A later downgrade gives the readings a grace period of their own.
+        self.revoke(self.paying)
+        self.assertEqual(data_lifecycle.recheck_done_deletions(timezone.now()), 0)
         self.fake_store.delete_mesh_readings.assert_not_called()
 
     @LIMITED
@@ -687,6 +691,23 @@ class PlanRetentionTests(PlanTestCase):
         self.grant(self.paying, "large")
 
         self.assertEqual(DataDeletion.objects.get(mesh_id=self.paying_mesh["id"]).status, "cancelled")
+
+    @LIMITED
+    def test_a_plan_that_keeps_more_but_not_every_reading_keeps_the_grace_period(self):
+        Plan.objects.filter(code="large").update(retention_days=365)
+        self.revoke(self.paying)
+        scheduled = DataDeletion.objects.get(mesh_id=self.paying_mesh["id"])
+
+        self.grant(self.paying, "large")
+
+        [deletion] = DataDeletion.objects.filter(mesh_id=self.paying_mesh["id"])
+        self.assertEqual((deletion.status, deletion.delete_after), ("pending", scheduled.delete_after))
+        data_lifecycle.enforce_plan_retention(timezone.now())
+        self.assertNotIn(self.paying_mesh["id"], self.trimmed())
+        data_lifecycle.purge_due_deletions(deletion.delete_after)
+        self.assertEqual(
+            self.trimmed()[self.paying_mesh["id"]], data_lifecycle.retention_cutoff(deletion.delete_after, 365)
+        )
 
     @LIMITED
     def test_shortening_a_plans_retention_schedules_its_accounts_deletions(self):

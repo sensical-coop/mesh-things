@@ -466,8 +466,8 @@ def recheck_done_deletions(now: datetime) -> int:
     Writers can still hold a mesh's readings when its deletion runs: the archive writer buffers
     them until its next flush, and either writer can lag behind Kafka. A deletion is repeated up
     to its own cutoff, or up to `now` for a mesh that no longer exists. A plan retention deletion
-    is left alone once the owner's plan keeps the readings again. It stays done either way; a
-    failure is logged and tried again the next day.
+    is left alone once the owner's plan keeps the readings again, or a later downgrade's grace
+    period covers them. It stays done either way; a failure is logged and tried again the next day.
     """
     since = now - timedelta(days=RECHECK_DONE_DELETIONS_DAYS)
     store = get_data_store()
@@ -477,7 +477,7 @@ def recheck_done_deletions(now: datetime) -> int:
             with transaction.atomic():
                 if deletion.reason == DataDeletionReason.PLAN_RETENTION:
                     _lock_plan_of(deletion)
-                    if not _plan_retention_still_due(deletion):
+                    if _in_retention_grace(deletion.mesh_id) or not _plan_retention_still_due(deletion):
                         continue
                 if Mesh.objects.filter(pk=deletion.mesh_id).exists():
                     until = deletion.data_until or deletion.completed_at
@@ -489,6 +489,13 @@ def recheck_done_deletions(now: datetime) -> int:
             continue
         rechecked += 1
     return rechecked
+
+
+def _in_retention_grace(mesh_id) -> bool:
+    """Whether a move to a plan that keeps less has a deletion of the mesh's readings still pending."""
+    return DataDeletion.objects.filter(
+        mesh_id=mesh_id, reason=DataDeletionReason.PLAN_RETENTION, status=DataDeletionStatus.PENDING
+    ).exists()
 
 
 def _plan_retention_still_due(deletion: DataDeletion) -> bool:
@@ -593,10 +600,7 @@ def _trim_mesh(store, mesh_id, owner_id, plan: Plan, now: datetime) -> bool:
         current = Plan.objects.select_for_update().get(pk=plan.pk)
         if current.retention_days is None:
             return False
-        pending = DataDeletion.objects.filter(
-            mesh_id=mesh_id, reason=DataDeletionReason.PLAN_RETENTION, status=DataDeletionStatus.PENDING
-        )
-        if pending.exists():
+        if _in_retention_grace(mesh_id):
             return False
         store.delete_mesh_readings(str(mesh_id), retention_cutoff(now, current.retention_days))
     return True
@@ -631,8 +635,9 @@ def reschedule_plan_retention(owner: Owner, old_days: int | None, new_days: int 
 
     A plan that keeps less schedules a deletion per mesh, like any other: the readings older
     than the new period go after the grace period, and the daily pass leaves those meshes
-    alone until then. Moving back to a plan that keeps as much or more cancels any still
-    pending. Nothing happens while plans are not enforced, nor for superusers.
+    alone until then. Moving back to a plan that keeps every reading cancels any still pending;
+    one that keeps more, but not every reading, leaves them their date and deletes only what it
+    drops then. Nothing happens while plans are not enforced, nor for superusers.
 
     Returns:
         How many deletions were scheduled.
@@ -642,8 +647,16 @@ def reschedule_plan_retention(owner: Owner, old_days: int | None, new_days: int 
     if owner.is_superuser or not plans.limits_enabled() or new_days == old_days:
         return 0
     mesh_ids = list(Mesh.objects.filter(owner=owner).values_list("id", flat=True))
+    if new_days is not None and not plans.keeps_less(new_days, old_days):
+        # Cancelled, the next daily pass would delete what is past the new period without its grace.
+        for deletion in DataDeletion.objects.filter(
+            mesh_id__in=mesh_ids, reason=DataDeletionReason.PLAN_RETENTION, status=DataDeletionStatus.PENDING
+        ):
+            deletion.data_until = retention_cutoff(deletion.delete_after, new_days)
+            deletion.save(update_fields=["data_until"])
+        return 0
     cancel_mesh_deletions(mesh_ids, DataDeletionReason.PLAN_RETENTION, None)
-    if not plans.keeps_less(new_days, old_days):
+    if new_days is None:
         return 0
     # The readings the new period would no longer keep on the day the deletion runs.
     data_until = retention_cutoff(timezone.now() + timedelta(days=settings.DATA_DELETION_GRACE_DAYS), new_days)
