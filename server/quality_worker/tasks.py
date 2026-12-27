@@ -23,8 +23,8 @@ from .executor import (
     completeness_applies,
     derived_reading_interval,
     gaps_over,
-    reported_seconds,
-    reported_silence,
+    reported_silences,
+    silent_seconds,
 )
 from .influx_io import get_influx_io
 from .registry_client import get_registry_client
@@ -72,10 +72,10 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _absences(influx, mesh_id: str, device_id: int, start: datetime, stop: datetime) -> list[datetime]:
-    """When absence alarms were raised on a device between two instants.
+def _reported_silences(influx, mesh_id: str, device_id: int, start: datetime, stop: datetime) -> list[tuple]:
+    """The silences of a device between two instants that an absence alarm reported.
 
-    One raised earlier counts at `start` if the device was still silent then.
+    One reported before `start` counts from then if the device was still silent.
     """
     alarms = influx.read_alarms(
         ALARMS_BUCKET, start - ALARMS_RETENTION_DAYS * DAY, stop, detector=ABSENCE, device=(mesh_id, device_id)
@@ -85,7 +85,9 @@ def _absences(influx, mesh_id: str, device_id: int, start: datetime, stop: datet
     earlier = [time for time in times if time < start]
     if earlier and influx.first_reading_after(mesh_id, str(device_id), earlier[-1], start) is None:
         raised.insert(0, start)
-    return raised
+    if not raised:
+        return []
+    return reported_silences(influx.reading_times(mesh_id, str(device_id), start, stop), start, raised)
 
 
 def _reading_interval_for(device: dict, payload_kind: str | None, variant_intervals: dict) -> int | None:
@@ -179,7 +181,7 @@ def check_completeness(device_uuid: str, lookback: str | None = None) -> dict:
     rules = registry.device_alarm_rules(device_uuid)
     completeness_rules = {rule["channel"]: rule for rule in rules if rule["detector"] == COMPLETENESS}
     window_start = now - timedelta(seconds=window)
-    absences = _absences(influx, mesh_id, device_id, window_start, now) if completeness_rules else []
+    silences = _reported_silences(influx, mesh_id, device_id, window_start, now) if completeness_rules else []
     bindings = {}
     if any(row.get("produced_by") for row in rows):
         bindings = {pp["id"]: pp["input_bindings"] for pp in registry.device_postprocessings(device_uuid)}
@@ -226,17 +228,18 @@ def check_completeness(device_uuid: str, lookback: str | None = None) -> dict:
             (start, end)
             for start, end in gaps_over(series, gap_limit)
             if memory.first_time(f"gap:{rule['id']}:{int(end.timestamp())}", ttl_seconds=window)
-            and not reported_silence(start, end, absences, absence_limit)
+            and (end - start).total_seconds() - silent_seconds(start, end, silences, absence_limit) > gap_limit
         ]
         if not rule["is_enabled"]:
             continue
         silent_now = not series or (now - series[-1][0]).total_seconds() > gap_limit
         # Time an absence alarm already reported is not counted against the ratio.
-        reported = reported_seconds(series, window_start, absences, absence_limit)
+        reported = silent_seconds(window_start, now, silences, absence_limit)
         expected = max(1, int((window - reported) // interval))
         ratio = min(1.0, stats["observed"] / expected)
         if ratio < COMPLETENESS_THRESHOLD and expected >= RATIO_MIN_EXPECTED and not silent_now:
-            if not memory.first_time(f"ratio:{rule['id']}", ttl_seconds=RATIO_ALARM_REPEAT_SECONDS):
+            # By severity, so raising the rule to critical is not silent until tomorrow.
+            if not memory.first_time(f"ratio:{rule['id']}:{rule['severity']}", ttl_seconds=RATIO_ALARM_REPEAT_SECONDS):
                 continue
             publisher.publish(
                 build_alarm(

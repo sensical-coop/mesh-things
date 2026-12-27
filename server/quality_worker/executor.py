@@ -115,16 +115,26 @@ def gaps_over(series: list[tuple], limit_seconds: float) -> list[tuple]:
     ]
 
 
-def reported_silence(start: datetime, end: datetime, absences: list[datetime], limit_seconds: float) -> bool:
-    """Whether a gap lasts at least `limit_seconds` and an absence alarm was raised during it."""
-    return (end - start).total_seconds() >= limit_seconds and any(start <= raised <= end for raised in absences)
+def reported_silences(times: list[datetime], window_start: datetime, absences: list[datetime]) -> list[tuple]:
+    """The (start, end) times of a device's silences in which an absence alarm was raised.
 
-
-def reported_seconds(series: list[tuple], window_start: datetime, absences: list[datetime], limit_seconds: float) -> float:
-    """Seconds of the window in gaps an absence alarm reported, including one before the first reading."""
-    bounds = [window_start] + [t for t, _ in series]
-    return sum(
-        (later - earlier).total_seconds()
+    Args:
+        times: When the device reported anything, on any channel, oldest first.
+        window_start: Counts as a reading, so a silence before the first one is included.
+        absences: When the absence alarms were raised.
+    """
+    bounds = [window_start, *times]
+    return [
+        (earlier, later)
         for earlier, later in zip(bounds, bounds[1:])
-        if reported_silence(earlier, later, absences, limit_seconds)
+        if any(earlier <= raised <= later for raised in absences)
+    ]
+
+
+def silent_seconds(start: datetime, end: datetime, silences: list[tuple], limit_seconds: float) -> float:
+    """Seconds between two instants in silences of at least `limit_seconds`."""
+    return sum(
+        max(0.0, (min(end, later) - max(start, earlier)).total_seconds())
+        for earlier, later in silences
+        if (later - earlier).total_seconds() >= limit_seconds
     )

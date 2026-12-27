@@ -143,6 +143,21 @@ from(bucket: "{self.bucket}")
                 return record.get_time()
         return None
 
+    def reading_times(self, mesh_id: str, node_id: str, start: datetime, stop: datetime) -> list[datetime]:
+        """Every time a device reported anything between two instants, oldest first."""
+        mesh_id = validate_mesh_id(mesh_id)
+        flux = f'''
+from(bucket: "{self.bucket}")
+  |> range(start: {_rfc3339(start)}, stop: {_rfc3339(stop)})
+  |> filter(fn: (r) => r.mesh_id == "{mesh_id}" and r.node_id == "{int(node_id)}"
+       and r._measurement != "{QUALITY}" and r._measurement != "{ALARMS}")
+  |> keep(columns: ["_time"])
+  |> group()
+  |> unique(column: "_time")
+  |> sort(columns: ["_time"])
+'''
+        return [record.get_time() for table in self._query_api.query(flux) for record in table.records]
+
     def write_alarm_counts(self, bucket: str, day_start: datetime, rows: list[dict]) -> None:
         """One point per row, at midnight of its day. Rewriting a day replaces it."""
         points = []

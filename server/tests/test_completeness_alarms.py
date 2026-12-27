@@ -82,8 +82,10 @@ class FakeInflux:
         return [{"time": t} for t in self.absences if start <= t < stop]
 
     def first_reading_after(self, mesh_id, node_id, start, stop):
-        times = sorted([t for t, _ in self.series] + self.other_readings)
-        return next((t for t in times if start <= t < stop), None)
+        return next(iter(self.reading_times(mesh_id, node_id, start, stop)), None)
+
+    def reading_times(self, mesh_id, node_id, start, stop):
+        return sorted(t for t in {t for t, _ in self.series} | set(self.other_readings) if start <= t < stop)
 
     def write_quality_metric(self, *_):
         pass
@@ -184,13 +186,15 @@ def test_a_low_ratio_alarms_once_while_it_stays_low(worker):
     assert publisher.alarms[0]["value"] < 0.8
 
 
-def test_only_a_gap_that_absence_reported_is_left_out(worker):
-    # Without an absence alarm, the device published its other channels during the gap.
-    for absences, alarms in (([], 1), ([START + timedelta(hours=10, minutes=16)], 0)):
+def test_only_the_part_of_a_gap_that_absence_reported_is_left_out(worker):
+    raised = [START + timedelta(hours=10, minutes=16)]
+    # The device's other channels are back after 20 minutes, and this one after 2 hours.
+    others = [START + timedelta(hours=10, minutes=20)]
+    for absences, other_readings, alarms in (([], [], 1), (raised, [], 0), (raised, others, 1)):
         influx, publisher = worker(interval=300, absence=900)
-        influx.absences = absences
+        influx.absences, influx.other_readings = absences, other_readings
         influx.series = _every(5, START, START + timedelta(hours=10)) + _every(
-            5, START + timedelta(hours=10, minutes=45), START + timedelta(hours=24)
+            5, START + timedelta(hours=12), START + timedelta(hours=24)
         )
 
         tasks.check_completeness("d")
@@ -209,6 +213,17 @@ def test_an_absence_from_before_the_window_counts_while_the_device_stays_silent(
         tasks.check_completeness("d")
 
         assert len(publisher.alarms) == alarms
+
+
+def test_a_low_ratio_alarms_again_once_its_rule_is_raised_to_critical(worker):
+    influx, publisher = worker(interval=300)
+    influx.series = _every(10, START, START + timedelta(hours=24))
+
+    for severity in ("warning", "critical", "critical"):
+        worker.registry.rules[0]["severity"] = severity
+        tasks.check_completeness("d")
+
+    assert [alarm["severity"] for alarm in publisher.alarms] == ["warning", "critical"]
 
 
 def test_a_rule_created_again_alarms_again(worker):
