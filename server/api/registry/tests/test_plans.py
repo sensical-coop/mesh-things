@@ -361,6 +361,24 @@ class PlanRequestTests(PlanTestCase):
         self.assertEqual(self.start().status_code, 409)
 
     @LIMITED
+    def test_the_approval_and_the_start_remind_of_blocked_devices(self):
+        mesh = self.new_mesh(channel_id="A").json()
+        for blocked, reminded in ((False, False), (True, True)):
+            with self.subTest(blocked=blocked):
+                if blocked:
+                    Device.objects.create(mesh_id=mesh["id"], device_id=0x0A, is_allowed=False)
+                request_id = self.ask().json()["id"]
+                mail.outbox.clear()
+
+                self.approve(request_id)
+                self.start()
+
+                self.assertEqual(len(mail.outbox), 2)
+                for email in mail.outbox:
+                    for body in (email.body, email.alternatives[0][0]):
+                        self.assertEqual("You have 1 blocked device" in body, reminded)
+
+    @LIMITED
     def test_a_started_plan_is_shown_as_ended_however_it_stops(self):
         def grant(code):
             self.client.put(

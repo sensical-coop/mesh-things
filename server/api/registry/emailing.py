@@ -14,7 +14,7 @@ from django.template.loader import render_to_string
 from mesh_things import protocols
 
 from . import email_health
-from .models import OperatorRequestStatus, Owner
+from .models import Device, OperatorRequestStatus, Owner
 
 log = structlog.get_logger()
 
@@ -212,6 +212,11 @@ def send_plan_request_email(plan_request) -> None:
         raise failed
 
 
+def _blocked_devices(owner) -> int:
+    """Count the owner's devices that are not allowed, which no plan change allows for them."""
+    return Device.objects.filter(mesh__owner=owner, is_allowed=False).count()
+
+
 def send_plan_request_decided_email(plan_request) -> None:
     owner = plan_request.owner
     send_templated_email(
@@ -224,6 +229,7 @@ def send_plan_request_decided_email(plan_request) -> None:
             "approved": plan_request.status == OperatorRequestStatus.APPROVED,
             "months": plan_request.months,
             "note": plan_request.decision_note,
+            "blocked_devices": _blocked_devices(owner),
             "plan_link": console_url("plan"),
         },
     )
@@ -276,6 +282,8 @@ def send_plan_changed_email(
             "note": note,
             "retention_days": plan.retention_days,
             "deletion_date": deletion.delete_after.date().isoformat() if deletion else None,
+            "blocked_devices": _blocked_devices(owner) if cause in ("granted", "started") else 0,
+            "devices_link": console_url("devices"),
             "plan_link": console_url("plan"),
         },
     )

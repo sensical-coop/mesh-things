@@ -10,7 +10,10 @@ switched on for Mesh Things.{% endif %}{% else %}{% if exempt %}As a superuser a
 It runs until {{ ends_on }}, when your account returns to the Free plan.{% endif %}{% endif %}
 
 {% for row in details %}{{ row.label }}: {{ row.value }}
-{% endfor %}{% if deletion_date %}
+{% endfor %}{% if blocked_devices %}
+You have {{ blocked_devices }} blocked device{{ blocked_devices|pluralize }}, which stay blocked until you allow them:
+{{ devices_link }}
+{% endif %}{% if deletion_date %}
 This plan keeps readings for {{ retention_days }} days, so the readings older than that
 are deleted from your meshes on {{ deletion_date }}, unless your account moves to a plan
 that keeps them before then. You can export them until that date.
