@@ -1021,6 +1021,16 @@ class Readings:
         before the start of the range. Figures from the last few minutes are still
         being counted and may grow.
 
+        Activity is 0 where nothing was counted. `silences` lists the whole hours in
+        which none of the mesh's gateways delivered a packet, not even their own, so
+        a 0 there does not show that the nodes were quiet. With `server_receiving`
+        true, the server received packets from other meshes during those hours,
+        which points to this mesh's gateways, their connection, or the mesh being
+        paused. With it false, no packet from any mesh was recorded, so there is no
+        telling whether the mesh or the server was down. Both start once the mesh
+        was first heard within the last 90 days, and leave out the current hour
+        until it has been heard or is over.
+
         Gateway pairs compare gateways that heard the same packets. Relays say which
         nodes passed packets on to each gateway; the firmware reports only the last
         byte of a relay's node number, so each comes with the registered nodes it
@@ -2306,6 +2316,16 @@ class AsyncReadings:
         are kept per hour, so they start at `hourly_start`, the whole hour on or
         before the start of the range. Figures from the last few minutes are still
         being counted and may grow.
+
+        Activity is 0 where nothing was counted. `silences` lists the whole hours in
+        which none of the mesh's gateways delivered a packet, not even their own, so
+        a 0 there does not show that the nodes were quiet. With `server_receiving`
+        true, the server received packets from other meshes during those hours,
+        which points to this mesh's gateways, their connection, or the mesh being
+        paused. With it false, no packet from any mesh was recorded, so there is no
+        telling whether the mesh or the server was down. Both start once the mesh
+        was first heard within the last 90 days, and leave out the current hour
+        until it has been heard or is over.
 
         Gateway pairs compare gateways that heard the same packets. Relays say which
         nodes passed packets on to each gateway; the firmware reports only the last

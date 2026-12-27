@@ -31,6 +31,11 @@ def main() -> None:
     for key, value in summary.items():
         print(f"  {key}: {value}")
 
+    print("\nHours with nothing from the mesh's gateways:")
+    for silence in stats["silences"]:
+        cause = "the server was receiving from other meshes" if silence["server_receiving"] else "no mesh was heard"
+        print(f"  {silence['start']} to {silence['stop']}: {cause}")
+
     print("\nPackets by portnum:")
     for entry in stats["traffic"]:
         print(f"  {entry['name']:<30} packets={entry['packets']} receptions={entry['receptions']}")

@@ -329,12 +329,75 @@ def _int_or_none(value: str) -> int | None:
     return None if value == UNKNOWN else int(value)
 
 
+UPTIME_DAYS = 90
+HOUR = timedelta(hours=1)
+# An hour is written a few minutes after it ends, so a missing one means nothing before then.
+HOUR_WRITE_DELAY = timedelta(minutes=5)
+
+
+def _is_over(hour: datetime, now: datetime) -> bool:
+    """Whether an hour has ended and been written, so that hearing nothing in it is a silence."""
+    return hour + HOUR + HOUR_WRITE_DELAY <= now
+
+
+def _heard_hours(mesh_id: str, now: datetime) -> set[datetime]:
+    """Start of each hour of the last `UPTIME_DAYS` UTC days in which a gateway of the mesh received a packet."""
+    since = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=UPTIME_DAYS - 1)
+    return {datetime.fromisoformat(t) for t in get_client().heard_hours(mesh_id, since.strftime("%Y-%m-%dT%H:%M:%SZ"))}
+
+
+def _silences(heard: set[datetime], since: datetime, now: datetime) -> list[dict]:
+    """Runs of whole hours since `since` in which a mesh heard before then or later was not heard."""
+    silent = []
+    hour = max(since, min(heard, default=now))
+    while _is_over(hour, now):
+        if hour not in heard:
+            silent.append(hour)
+        hour += HOUR
+    if not silent:
+        return []
+    received = {
+        datetime.fromisoformat(t) for t in get_client().received_hours(silent[0].strftime("%Y-%m-%dT%H:%M:%SZ"))
+    }
+    runs: list[dict] = []
+    for hour in silent:
+        receiving = hour in received
+        if runs and runs[-1]["stop"] == hour and runs[-1]["server_receiving"] == receiving:
+            runs[-1]["stop"] = hour + HOUR
+        else:
+            runs.append({"start": hour, "stop": hour + HOUR, "server_receiving": receiving})
+    return runs
+
+
+def _with_zeros(points: list[dict], first_heard: datetime, since: datetime, window: str, now: datetime) -> list[dict]:
+    """The points with a 0 for each bucket nothing was counted in since the mesh was first heard."""
+    step = duration_seconds(window)
+
+    def bucket(at: datetime) -> datetime:
+        return datetime.fromtimestamp(at.timestamp() // step * step, timezone.utc)
+
+    # By bucket, since the first point may be stamped at `since` rather than at its bucket's start.
+    filled = {bucket(datetime.fromisoformat(point["time"])): point for point in points}
+    start = bucket(max(since, first_heard))
+    while _is_over(max(start, since), now):
+        filled.setdefault(start, {"time": max(start, since).isoformat(), "value": 0})
+        start += timedelta(seconds=step)
+    return [filled[start] for start in sorted(filled)]
+
+
 def _mesh_stats(mesh_id, range_, now: datetime) -> dict:
     window = MESH_STATS_RANGES[range_]
     hourly_start = _hourly_start(range_, now)
     raw = get_client().mesh_stats(
         mesh_id, f"-{range_}", hourly_start.strftime("%Y-%m-%dT%H:%M:%SZ"), window, ACTIVITY_WINDOWS[range_]
     )
+    hours_heard = _heard_hours(mesh_id, now)
+    activity = raw["activity"]
+    if hours_heard:
+        activity = {
+            kind: _with_zeros(points, min(hours_heard), hourly_start, ACTIVITY_WINDOWS[range_], now)
+            for kind, points in activity.items()
+        }
 
     traffic = sorted(
         (
@@ -454,7 +517,8 @@ def _mesh_stats(mesh_id, range_, now: datetime) -> dict:
         "signal": signal,
         "gateway_pairs": gateway_pairs,
         "relays": relays,
-        "activity": raw["activity"],
+        "activity": activity,
+        "silences": _silences(hours_heard, hourly_start, now),
     }
 
 
@@ -472,6 +536,16 @@ class MeshStatsView(ReadingsAPIView):
     are kept per hour, so they start at `hourly_start`, the whole hour on or
     before the start of the range. Figures from the last few minutes are still
     being counted and may grow.
+
+    Activity is 0 where nothing was counted. `silences` lists the whole hours in
+    which none of the mesh's gateways delivered a packet, not even their own, so
+    a 0 there does not show that the nodes were quiet. With `server_receiving`
+    true, the server received packets from other meshes during those hours,
+    which points to this mesh's gateways, their connection, or the mesh being
+    paused. With it false, no packet from any mesh was recorded, so there is no
+    telling whether the mesh or the server was down. Both start once the mesh
+    was first heard within the last 90 days, and leave out the current hour
+    until it has been heard or is over.
 
     Gateway pairs compare gateways that heard the same packets. Relays say which
     nodes passed packets on to each gateway; the firmware reports only the last
@@ -507,19 +581,12 @@ class MeshStatsView(ReadingsAPIView):
         return Response(body)
 
 
-UPTIME_DAYS = 90
-HOUR = timedelta(hours=1)
-# An hour is written a few minutes after it ends, so a missing one means nothing before then.
-UPTIME_WRITE_DELAY = timedelta(minutes=5)
-
-
 def _mesh_uptime(mesh_id: str, now: datetime) -> dict:
-    since = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=UPTIME_DAYS - 1)
-    heard = {datetime.fromisoformat(t) for t in get_client().heard_hours(mesh_id, since.strftime("%Y-%m-%dT%H:%M:%SZ"))}
+    heard = _heard_hours(mesh_id, now)
     days: dict = {}
     hour = min(heard, default=now)
     while hour < now:
-        if hour in heard or hour + HOUR + UPTIME_WRITE_DELAY <= now:
+        if hour in heard or _is_over(hour, now):
             day = days.setdefault(hour.date(), {"date": hour.date(), "hours_heard": 0, "hours": 0})
             day["hours"] += 1
             day["hours_heard"] += hour in heard
