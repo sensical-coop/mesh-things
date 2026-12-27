@@ -133,7 +133,11 @@ def send_templated_email(
     except Exception as e:
         email_health.record_failed(template_name, e)
         raise
-    email_health.record_sent(template_name)
+    try:
+        email_health.record_sent(template_name)
+    except redis.RedisError as e:
+        # The email went out, and callers would send it again if this were raised.
+        log.warning("Sent email not recorded", template=template_name, error=str(e))
 
 
 def send_verification_email(owner, token: str, next_path: str | None = None) -> None:

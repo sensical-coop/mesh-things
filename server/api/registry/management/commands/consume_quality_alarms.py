@@ -165,7 +165,7 @@ class Command(BaseCommand):
             # While the window's summary is failing, even an absence waits for it.
             retrying = closes_at is not None and r.hexists(RETRY_KEY_PREFIX + window, "attempts")
             if closes_at is not None and (repeat or detector != ABSENCE or retrying):
-                Command._hold(window, event, str(device.pk))
+                Command._hold(window, event, str(device.pk), silence=None if repeat else _silence(event))
                 log.debug("Alarm held for the summary", window=window, detector=detector)
                 return
             if closes_at is None and not repeat:
@@ -214,7 +214,7 @@ class Command(BaseCommand):
                 r.zadd(WINDOWS_KEY, {window: error.until})
             else:
                 Command._retry_later(window, now, first_unsent=True)
-        Command._hold(window, event, registration)
+        Command._hold(window, event, registration, silence=_silence(event))
 
     @staticmethod
     def _condition_key(window: str, detector: str | None, channel: str | None) -> str:
@@ -254,7 +254,12 @@ class Command(BaseCommand):
         return False
 
     @staticmethod
-    def _hold(window: str, event: dict, registration: str) -> None:
+    def _hold(window: str, event: dict, registration: str, silence: dict | None = None) -> None:
+        """Keep an alarm for the window's summary.
+
+        Args:
+            silence: The silence an absence reports, when the summary is the email that reports it.
+        """
         key = HELD_KEY_PREFIX + window
         field = f"{event.get('detector')}|{event.get('channel') or ''}"
         r = redis_client()
@@ -273,6 +278,8 @@ class Command(BaseCommand):
         entry["last_triggered_at"] = event.get("triggered_at")
         entry["last_value"] = event.get("value")
         entry["last_message"] = event.get("message")
+        if silence:
+            entry["silence"] = silence
         r.hset(key, field, json.dumps(entry))
 
     @staticmethod
@@ -373,20 +380,17 @@ class Command(BaseCommand):
             throttled=True,
         )
         log.info("Sent quality alarm email", detector=detector, device_id=device.device_id)
-        if detector == ABSENCE and not reminder:
-            Command._open_silence(device, event)
+        if not reminder:
+            Command._open_silence(device, _silence(event))
 
     @staticmethod
-    def _open_silence(device: Device, event: dict) -> None:
-        """Remember an emailed absence, so its owner is told when the device publishes again."""
+    def _open_silence(device: Device, silence: dict | None) -> None:
+        """Remember a silence its owner was emailed about, to tell them when the device publishes again."""
+        if not silence:
+            return
         try:
-            triggered = datetime.fromisoformat(event["triggered_at"])
-            silent_for = int(event.get("value") or 0)
-            redis_client().hset(ABSENCE_OPEN_KEY, f"{device.mesh_id}:{device.device_id}", json.dumps({
-                "alarmed_at": triggered.isoformat(),
-                "silent_since": datetime.fromtimestamp(triggered.timestamp() - silent_for, timezone.utc).isoformat(),
-            }))
-        except (KeyError, TypeError, ValueError, redis.RedisError) as e:
+            redis_client().hset(ABSENCE_OPEN_KEY, f"{device.mesh_id}:{device.device_id}", json.dumps(silence))
+        except redis.RedisError as e:
             # The absence email went out; only the one saying it is back is lost.
             log.warning("Absence not remembered for its back online email", device_id=device.device_id, error=str(e))
 
@@ -441,11 +445,25 @@ class Command(BaseCommand):
         log.info("Sent quality alarm summary", device_id=device.device_id, kinds=len(alarms))
         # A summary counts as emailing each of its conditions, so no reminder follows straight away.
         for alarm in alarms:
+            Command._open_silence(device, alarm.get("silence"))
             Command._remember(
                 window,
                 {"detector": alarm["detector"], "channel": alarm["channel"], "triggered_at": alarm["first_triggered_at"]},
                 time.time() if now is None else now,
             )
+
+
+def _silence(event: dict) -> dict | None:
+    """The silence an absence alarm reports, or None for any other alarm."""
+    if event.get("detector") != ABSENCE:
+        return None
+    try:
+        triggered = datetime.fromisoformat(event["triggered_at"])
+        since = datetime.fromtimestamp(triggered.timestamp() - int(event.get("value") or 0), timezone.utc)
+    except (KeyError, TypeError, ValueError) as e:
+        log.warning("Absence alarm without a usable time", device_id=event.get("device_id"), error=str(e))
+        return None
+    return {"alarmed_at": triggered.isoformat(), "silent_since": since.isoformat()}
 
 
 def send_back_online_email(device: Device, opened: dict, back_at: datetime) -> None:

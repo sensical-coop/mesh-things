@@ -23,6 +23,14 @@ MEMORY_KEY = "registry:absence"
 # Set once the memory has been seeded with the silences found on the first run.
 SEEDED_KEY = "registry:absence:seeded"
 
+# Replaces one field of a hash, or deletes it when the new value is empty, only while it still holds the old one.
+REPLACE_IF_UNCHANGED = """
+if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+if ARGV[3] == '' then return redis.call('HDEL', KEYS[1], ARGV[1]) end
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
+return 1
+"""
+
 
 def watched_devices() -> list[Watched]:
     """Devices with absence detection on and an interval, with their last telemetry."""
@@ -104,18 +112,20 @@ class Command(BaseCommand):
         Once per silence. A device no longer watched is forgotten without an email; one whose
         email fails stays, and is tried again on the next check.
         """
-        opened = {key: json.loads(value) for key, value in store.hgetall(ABSENCE_OPEN_KEY).items()}
-        if not opened:
-            return 0
+        def replace(key: str, read: str, value: str = "") -> None:
+            # The alarms consumer may have recorded a newer silence since, which stays.
+            store.eval(REPLACE_IF_UNCHANGED, 1, ABSENCE_OPEN_KEY, key, read, value)
+
         watched = {device.key: device for device in devices}
-        gone = [key for key in opened if key not in watched]
-        if gone:
-            store.hdel(ABSENCE_OPEN_KEY, *gone)
         sent = 0
-        for key, silence in opened.items():
+        for key, read in store.hgetall(ABSENCE_OPEN_KEY).items():
             device = watched.get(key)
+            if device is None:
+                replace(key, read)
+                continue
+            silence = json.loads(read)
             alarmed_ms = int(datetime.fromisoformat(silence["alarmed_at"]).timestamp() * 1000)
-            if device is None or device.last_seen_ms is None or device.last_seen_ms <= alarmed_ms:
+            if device.last_seen_ms is None or device.last_seen_ms <= alarmed_ms:
                 continue
             registration = (
                 Device.objects.select_related("mesh__owner")
@@ -123,12 +133,14 @@ class Command(BaseCommand):
             )
             owner = registration.mesh.owner if registration else None
             if owner is not None and owner.email and owner.is_active:
-                back_at = datetime.fromtimestamp(device.last_seen_ms / 1000, timezone.utc)
+                silence.setdefault("back_at", datetime.fromtimestamp(device.last_seen_ms / 1000, timezone.utc).isoformat())
                 try:
-                    send_back_online_email(registration, silence, back_at)
+                    send_back_online_email(registration, silence, datetime.fromisoformat(silence["back_at"]))
                 except Exception as e:
+                    # Kept with the time it came back, so that a later try does not report a longer silence.
+                    replace(key, read, json.dumps(silence))
                     log.warning("Back online email not sent, tried again next check", key=key, error=str(e))
                     continue
                 sent += 1
-            store.hdel(ABSENCE_OPEN_KEY, key)
+            replace(key, read)
         return sent

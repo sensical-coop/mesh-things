@@ -2,14 +2,15 @@
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
+import redis
 from django.core import mail
 from django.core.management import call_command
 from django.test import SimpleTestCase
 
 from registry import email_health
-
 from registry.absence import Watched, due_alarms, silences
 from registry.management.commands.run_absence_detection import MEMORY_KEY, SEEDED_KEY, Command
+from registry.management.commands import run_absence_detection
 from registry.management.commands.consume_quality_alarms import ABSENCE_OPEN_KEY, redis_client
 from registry.management.commands.consume_quality_alarms import Command as AlarmCommand
 from registry.models import Device, DeviceTelemetryVariant, TelemetryVariant
@@ -228,14 +229,62 @@ class RunAbsenceDetectionTests(RegistryTestCase):
 
         self.assertEqual(mail.outbox, [])
 
-    def test_an_email_that_cannot_go_now_is_sent_on_a_later_check(self):
+    def test_an_email_that_cannot_go_now_is_sent_later_with_the_same_silence(self):
         self.silence_emailed()
         self.last_seen(at(10, 40))
 
         with patch.object(email_health, "paused_until", return_value=at(11, 0) / 1000):
             self.check(at(10, 41))
         self.assertEqual(mail.outbox, [])
+        self.last_seen(at(11, 40))
+        self.check(at(11, 41))
+
+        [email] = mail.outbox
+        self.assertIn("after a silence of 45 min", email.body)
+
+    def test_an_absence_first_emailed_in_a_summary_is_also_followed_up(self):
+        self.last_seen(at(9, 55))
+        self.check(at(10, 0))
+        [alarm] = self.check(at(10, 10))
+        with patch.object(email_health, "paused_until", return_value=at(10, 20) / 1000):
+            AlarmCommand._handle(alarm, now=at(10, 10) / 1000)
+        self.assertEqual(self.store.hgetall(ABSENCE_OPEN_KEY), {})
+        mail.outbox.clear()
+        AlarmCommand.flush_due_windows(now=at(10, 20) / 1000)
+        [summary] = mail.outbox
+        self.assertIn("Alarm summary", summary.subject)
+
+        self.last_seen(at(10, 40))
+        self.check(at(10, 41))
+
+        self.assertIn("after a silence of 45 min", mail.outbox[-1].body)
+
+    def test_a_sent_email_is_not_repeated_when_recording_it_fails(self):
+        self.silence_emailed()
+        self.last_seen(at(10, 40))
+
+        with patch.object(email_health, "record_sent", side_effect=redis.ConnectionError):
+            self.check(at(10, 41))
         self.check(at(10, 42))
 
         self.assertEqual(len(mail.outbox), 1)
+
+    def test_a_silence_recorded_while_the_email_goes_out_is_kept(self):
+        self.silence_emailed()
+        [(key, older)] = self.store.hgetall(ABSENCE_OPEN_KEY).items()
+        newer = older.replace("10:10", "11:10")
+        self.last_seen(at(10, 40))
+
+        for error in (None, redis.ConnectionError()):
+            with self.subTest(error=error):
+                def send(*args):
+                    self.store.hset(ABSENCE_OPEN_KEY, key, newer)
+                    if error:
+                        raise error
+
+                self.store.hset(ABSENCE_OPEN_KEY, key, older)
+                with patch.object(run_absence_detection, "send_back_online_email", side_effect=send):
+                    self.check(at(10, 41))
+
+                self.assertEqual(self.store.hget(ABSENCE_OPEN_KEY, key), newer)
 
