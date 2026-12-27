@@ -85,6 +85,20 @@ class AlarmListResponseSerializer(serializers.Serializer):
     )
 
 
+class MeshAlarmDaySerializer(serializers.Serializer):
+    date = serializers.DateField(help_text="UTC day.")
+    alarms = serializers.IntegerField(help_text="Alarms raised that day, repeats included.")
+
+
+class MeshAlarmDaysResponseSerializer(serializers.Serializer):
+    mesh_id = serializers.CharField()
+    generated_at = serializers.DateTimeField()
+    listed_since = serializers.DateField(
+        help_text="First UTC day whose alarms can all still be listed one by one. Before it only the counts are kept."
+    )
+    days = MeshAlarmDaySerializer(many=True, help_text="Days with at least one alarm, oldest first.")
+
+
 class MeshStatsSummarySerializer(serializers.Serializer):
     packets = serializers.IntegerField(help_text="Distinct packets, counted once however many gateways heard them.")
     receptions = serializers.IntegerField(help_text="Packets counted once per gateway that heard them.")

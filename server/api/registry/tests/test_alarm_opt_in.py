@@ -1,9 +1,14 @@
 """Tests for alarms
 """
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+
 from registry.models import (
+    Device,
     DeviceTelemetryVariant,
     Measurement,
     MeasurementType,
+    Mesh,
     TelemetryVariant,
     TelemetryVariantMeasurement,
 )
@@ -185,3 +190,55 @@ class PublishTests(AlarmOptInTestCase):
                         format="json", **self.auth_headers(self.owner))
 
         self.fake_publisher.publish_device_intervals.assert_called_once()
+
+
+class MeshDetectorsTests(AlarmOptInTestCase):
+    """The channels of a mesh with a detector on, whichever device they are on."""
+
+    def detectors(self, owner=None):
+        return self.client.get(f"/meshes/{self.mesh['id']}/detectors", **self.auth_headers(owner or self.owner))
+
+    def watch_on(self, device_id, **registration):
+        device = self.create_node(self.owner, self.mesh, device_id=device_id)
+        Device.objects.filter(pk=device["uuid"]).update(**registration)
+        dtv = DeviceTelemetryVariant.objects.create(device_id=device["uuid"], telemetry_variant=self.variant)
+        Measurement.objects.create(
+            device_telemetry_variant=dtv, measurement_type=self.measurement_type, enabled_detectors=["range"]
+        )
+        return device["uuid"]
+
+    def test_a_channel_is_listed_while_a_detector_runs_on_it(self):
+        for default, own, running in (
+            ([], None, []),
+            (["flat_value"], None, ["flat_value"]),
+            (["flat_value"], [], []),
+            ([], ["range"], ["range"]),
+        ):
+            with self.subTest(default=default, own=own):
+                TelemetryVariantMeasurement.objects.filter(pk=self.link.pk).update(default_enabled_detectors=default)
+                Measurement.objects.filter(pk=self.measurement.pk).update(enabled_detectors=own)
+
+                rows = self.detectors().json()
+
+                self.assertEqual([row["effective_detectors"] for row in rows], [running] if running else [])
+                self.assertEqual([row["device_uuid"] for row in rows], [self.device["uuid"]] if running else [])
+
+    def test_a_viewer_of_a_public_mesh_does_not_see_rejected_devices(self):
+        allowed = self.watch_on(8)
+        rejected = self.watch_on(9, is_allowed=False)
+        viewer = self.create_owner(name="Viewer", email="viewer@example.com")
+        self.assertEqual(self.detectors(viewer).status_code, 404)
+        Mesh.objects.filter(pk=self.mesh["id"]).update(is_public=True)
+
+        self.assertEqual([row["device_uuid"] for row in self.detectors(viewer).json()], [allowed])
+        self.assertEqual([row["device_uuid"] for row in self.detectors().json()], [allowed, rejected])
+
+    def test_more_devices_cost_no_more_queries(self):
+        self.watch_on(8)
+        with CaptureQueriesContext(connection) as one:
+            self.detectors()
+        self.watch_on(9)
+        self.watch_on(10)
+        with CaptureQueriesContext(connection) as three:
+            self.assertEqual(len(self.detectors().json()), 3)
+        self.assertEqual(len(three), len(one))
