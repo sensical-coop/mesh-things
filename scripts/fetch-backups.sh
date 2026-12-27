@@ -37,10 +37,10 @@ for source in "$@"; do
 		log "error: could not fetch the backups of $name"
 		status=1
 	fi
-	# A date in the future would keep a copy past its limit, and make it count as new until then.
-	future=$(find "$dir" -maxdepth 1 -type f -name '*.age' -newermt '1 hour' -printf '%f ' -exec touch {} +)
+	# A date in the future would keep a copy past its limit. The new one is too old to count as recent.
+	future=$(find "$dir" -maxdepth 1 -type f -name '*.age' -newermt '1 hour' -printf '%f ' -exec touch -d '27 hours ago' {} +)
 	if [ -n "$future" ]; then
-		log "error: backups of $name dated in the future, now dated today: $future"
+		log "error: backups of $name dated in the future, now dated 27 hours ago: $future"
 		status=1
 	fi
 	# An hour short of the limit, so that a daily run never leaves a copy for an extra day.
