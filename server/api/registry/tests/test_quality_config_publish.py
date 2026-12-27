@@ -87,10 +87,10 @@ class PublishQualityConfigCommandTests(SeededCatalogTestCase):
         self.assertEqual(published, set(TelemetryVariantMeasurement.objects.values_list("id", flat=True)))
         self.assertGreater(len(published), 0)
 
-    def channel(self, device, *rules):
+    def channel(self, device, *rules, nth=0):
         variant = TelemetryVariant.objects.get(payload_kind="telemetry:environment_metrics")
-        link = TelemetryVariantMeasurement.objects.filter(telemetry_variant=variant).first()
-        dtv = DeviceTelemetryVariant.objects.create(device_id=device["uuid"], telemetry_variant=variant)
+        link = TelemetryVariantMeasurement.objects.filter(telemetry_variant=variant).order_by("pk")[nth]
+        dtv, _ = DeviceTelemetryVariant.objects.get_or_create(device_id=device["uuid"], telemetry_variant=variant)
         measurement = Measurement.objects.create(device_telemetry_variant=dtv, measurement_type=link.measurement_type)
         for rule in rules:
             AlarmRule.objects.create(device_id=device["uuid"], measurement=measurement, **rule)
@@ -177,6 +177,20 @@ class PublishQualityConfigCommandTests(SeededCatalogTestCase):
             publish_all(deadline=5)
 
         self.assertEqual([call[0] for call in self.fake_publisher.method_calls], ["publish_alarm_rules"])
+
+    def test_the_time_limit_applies_between_the_channels_of_a_node(self):
+        owner = self.create_owner()
+        device = self.create_node(owner, self.create_mesh(owner), device_id=1)
+        self.channel(device, {"detector": "range", "valid_max": 30})
+        self.channel(device, {"detector": "range", "valid_max": 30}, nth=1)
+        self.fake_publisher.reset_mock()
+        clock = iter([0, 10])
+
+        with patch("registry.management.commands.publish_quality_config.time.monotonic", lambda: next(clock)):
+            counts = publish_all(deadline=5)
+
+        self.assertEqual(counts["channels"], self.fake_publisher.publish_alarm_rules.call_count)
+        self.assertEqual(counts["channels"], 1)
 
     def test_without_a_time_limit_everything_is_published(self):
         counts = publish_all()

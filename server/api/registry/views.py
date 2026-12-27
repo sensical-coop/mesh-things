@@ -1590,24 +1590,22 @@ class DeviceDetailView(APIView):
         Nothing in the request is applied if the pipeline cannot be told about a
         change to `archive_enabled`, `is_allowed` or `is_gateway`.
         """
-        device = _get_device_or_404(device_uuid)
-        _require_mesh_ownership(device.mesh, request.user)
-        previous_gateway, previous_allowed = device.is_gateway, device.is_allowed
-        previous_archive = device.archive_enabled
         location_keys_present = "latitude" in request.data and "longitude" in request.data
         nodeinfo_fields = ("name", "short_name", "hardware_type", "role")
         nodeinfo_keys_present = any(k in request.data for k in nodeinfo_fields)
         nodeinfo_keys_all_present = all(k in request.data for k in nodeinfo_fields)
 
-        serializer = DeviceUpdateSerializer(
-            device, data=request.data, partial=True, context={"archive_available": sinks.archive_available()}
-        )
-        serializer.is_valid(raise_exception=True)
         sinks_published = False
         try:
             with transaction.atomic():
-                if "is_allowed" in serializer.validated_data:
-                    previous_allowed = _lock_registration(device).is_allowed
+                # Locked before it is validated, or saving it would undo a change made meanwhile.
+                device = _lock_editable_device(request, device_uuid)
+                previous_gateway, previous_allowed = device.is_gateway, device.is_allowed
+                previous_archive = device.archive_enabled
+                serializer = DeviceUpdateSerializer(
+                    device, data=request.data, partial=True, context={"archive_available": sinks.archive_available()}
+                )
+                serializer.is_valid(raise_exception=True)
                 updated = serializer.save()
 
                 override_fields = []
@@ -2436,10 +2434,11 @@ class DevicePostprocessingDetailView(APIView):
         if "blueprint_id" in data and data["blueprint_id"] != dp.blueprint_version.blueprint_id:
             raise ValidationError({"blueprint_id": "Detach this postprocessing and attach the other blueprint instead"})
 
-        alarm_channels = _stream_rule_channels(device)
-        removed = []
         try:
             with transaction.atomic():
+                _lock_registration(device)
+                alarm_channels = _stream_rule_channels(device)
+                removed = []
                 rewired = "input_bindings" in data or "output_prefix" in data
                 if "blueprint_version" in data and data["blueprint_version"] != dp.blueprint_version.number:
                     try:
@@ -2458,10 +2457,10 @@ class DevicePostprocessingDetailView(APIView):
                     removed = postprocessing.sync_outputs(dp)
                 _apply_enabled(dp, data.get("is_enabled"))
                 _publish_postprocessing(device)
+                if removed:
+                    _publish_alarm_rules_or_log(device, alarm_channels)
         except postprocessing.PostprocessingError as e:
             raise _postprocessing_failed(e)
-        if removed:
-            _publish_alarm_rules_or_log(device, alarm_channels)
         return Response(_postprocessing_data(dp))
 
     @extend_schema(responses={204: NO_CONTENT})
@@ -2476,15 +2475,16 @@ class DevicePostprocessingDetailView(APIView):
         _require_mesh_ownership(device.mesh, request.user)
         dp = _get_device_postprocessing_or_404(device, postprocessing_id)
         outputs = list(dp.outputs.all())
-        alarm_channels = _stream_rule_channels(device)
         try:
             with transaction.atomic():
+                _lock_registration(device)
+                alarm_channels = _stream_rule_channels(device)
                 postprocessing.delete_outputs(outputs)
                 dp.delete()
                 _publish_postprocessing(device)
+                _publish_alarm_rules_or_log(device, alarm_channels)
         except postprocessing.PostprocessingError as e:
             raise _postprocessing_failed(e)
-        _publish_alarm_rules_or_log(device, alarm_channels)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

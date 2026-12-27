@@ -3,6 +3,8 @@ from datetime import timedelta
 from io import StringIO
 
 from django.core.management import call_command
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from registry.models import (
@@ -542,6 +544,28 @@ class DetachTests(PostprocessingTestCase):
         self.assertFalse(AlarmRule.objects.exists())
         self.fake_publisher.publish_alarm_rules.assert_called_once()
         self.assertEqual(self.fake_publisher.publish_alarm_rules.call_args.args[2:], ("derived.no2_ppb", []))
+
+    def test_the_node_is_locked_until_the_rules_of_removed_channels_are_published(self):
+        attached = self.attach(self.create_blueprint())
+        url = f"/devices/{self.node['uuid']}"
+        depths = []
+        self.fake_publisher.publish_alarm_rules.side_effect = lambda *_: depths.append(len(connection.savepoint_ids))
+
+        # A new prefix renames the derived channels, so the previous ones are removed.
+        for method, body, channel in (
+            ("put", {"output_prefix": "a_"}, "derived.no2_ppb"), ("delete", None, "derived.a_no2_ppb")
+        ):
+            rule = {"channel": channel, "detector": "range", "valid_max": 500}
+            self.client.post(f"{url}/alarm-rules", rule, format="json", **self.auth_headers(self.owner))
+            depths.clear()
+            with self.subTest(method=method), CaptureQueriesContext(connection) as queries:
+                resp = getattr(self.client, method)(
+                    f"{url}/postprocessings/{attached['id']}", body, format="json", **self.auth_headers(self.owner)
+                )
+                self.assertLess(resp.status_code, 300)
+                self.assertEqual(len([q for q in queries if "FOR NO KEY UPDATE" in q["sql"]]), 1)
+                [depth] = depths
+                self.assertGreater(depth, len(connection.savepoint_ids))
 
     def test_deleting_the_device_withdraws_its_plans_and_derived_types(self):
         self.attach(self.create_blueprint())

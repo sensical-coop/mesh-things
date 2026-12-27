@@ -15,7 +15,7 @@ import structlog
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from registry.kafka_publisher import active_stream_rules, get_publisher, lock_node, publish_channel_rules
+from registry.kafka_publisher import active_stream_rules, get_publisher, lock_node
 from registry.models import Device, Measurement, TelemetryVariantMeasurement
 
 log = structlog.get_logger()
@@ -74,13 +74,17 @@ def publish_all(deadline: float | None = None) -> dict:
         for mesh_id, device_id, channel in channels:
             by_node[mesh_id, device_id].append(channel)
         for (mesh_id, device_id), names in by_node.items():
-            if not in_time():
-                return False
             # The API keeps answering meanwhile, so each node's rules are read again under its lock.
             with transaction.atomic():
                 lock_node(mesh_id, device_id)
-                publish_channel_rules(publisher, mesh_id, device_id, names)
-            counts["channels"] += len(names)
+                current = active_stream_rules(mesh_id=mesh_id, device_id=device_id)
+                for name in names:
+                    if not in_time():
+                        return False
+                    publisher.publish_alarm_rules(
+                        mesh_id, device_id, name, current.get((mesh_id, device_id, name), [])
+                    )
+                    counts["channels"] += 1
         return True
 
     # Alarms first, since a slow Kafka may leave no time for the rest.

@@ -1,9 +1,12 @@
 """Alarm rules: who may change them, what is accepted, and what reaches the stream checks."""
 import uuid
 
+from unittest.mock import patch
+
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
+from registry.kafka_publisher import lock_node
 from registry.models import (
     AlarmRule,
     Device,
@@ -246,6 +249,18 @@ class PublishTests(AlarmRuleTestCase):
                 self.assertIn('"device_id" = 7', lock)
                 # Inside the view's transaction, one deeper than the test's own.
                 self.assertGreater(depths.pop(), len(connection.savepoint_ids))
+
+    def test_an_edit_keeps_what_another_one_saved_just_before_it(self):
+        def lock_after_another_edit(*node):
+            Device.objects.filter(pk=self.device.pk).update(is_allowed=False)
+            return lock_node(*node)
+
+        with patch("registry.views.lock_node", side_effect=lock_after_another_edit):
+            resp = self.send("put", f"/devices/{self.device.pk}", {"label": "renamed"})
+
+        self.assertEqual((resp.json()["label"], resp.json()["is_allowed"]), ("renamed", False))
+        self.device.refresh_from_db()
+        self.assertFalse(self.device.is_allowed)
 
     def test_an_unrelated_edit_publishes_no_rules(self):
         self.rule_on(self.device)
