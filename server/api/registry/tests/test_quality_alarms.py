@@ -1,3 +1,4 @@
+import json
 import uuid
 from smtplib import SMTPServerDisconnected
 from unittest.mock import patch
@@ -8,6 +9,8 @@ from django.core.mail import EmailMultiAlternatives
 from registry import email_health
 from registry.management.commands.consume_quality_alarms import (
     ALARM_EMAIL_COOLDOWN_SECONDS,
+    CHANNEL_HELD_KEY_PREFIX,
+    CRITICAL_EMAILED_KEY_PREFIX,
     RETRY_MAX_SECONDS,
     RETRY_MIN_SECONDS,
     WINDOWS_KEY,
@@ -673,6 +676,66 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         self.assertEqual(len(mail.outbox), 2)
         self.assertIn("[Critical]", mail.outbox[1].body)
 
+    def test_a_rule_raised_to_critical_emails_its_ongoing_alarm_once(self):
+        for n, cooldown in enumerate((0, ALARM_EMAIL_COOLDOWN_SECONDS)):
+            with self.subTest(cooldown=cooldown):
+                owner, mesh = self._device(owner_name=f"Owner {n}", email=f"owner{n}@example.com")
+                Owner.objects.filter(pk=owner["id"]).update(alarm_email_cooldown_seconds=cooldown)
+                rule = _rule(mesh["id"], 1, "range", "env.temperature")
+                AlarmCommand._handle(_alarm_of(rule), now=NOW)
+                AlarmCommand._handle(_alarm_of(rule, repeat=True), now=NOW + 1)
+                mail.outbox.clear()
+
+                raised = _alarm_of(rule, repeat=True, severity="critical")
+                for seconds in (2, 3):
+                    AlarmCommand._handle(raised, now=NOW + seconds)
+                [sent] = mail.outbox
+                self.assertTrue(sent.subject.startswith("[Mesh Things] Critical: "), sent.subject)
+
+                # Nor again once the window has closed.
+                closed = NOW + ALARM_EMAIL_COOLDOWN_SECONDS
+                AlarmCommand.flush_due_windows(now=closed)
+                mail.outbox.clear()
+                AlarmCommand._handle(raised, now=closed + 1)
+                self.assertEqual(len(mail.outbox), 0)
+
+    def test_critical_rules_already_emailed_are_remembered_until_the_window_closes(self):
+        """Without an expiry of their own, since the owner may lengthen the window while it is open."""
+        _, mesh = self._device()
+        key = CRITICAL_EMAILED_KEY_PREFIX + _window(mesh)
+        AlarmCommand._handle(_alarm_of(_rule(mesh["id"], 1, "range", "env.temperature", severity="critical")), now=NOW)
+
+        self.assertEqual(redis_client().ttl(key), -1)
+        AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
+        self.assertFalse(redis_client().exists(key))
+
+    def test_alarms_held_before_the_upgrade_reach_the_summary_under_their_copied_rules(self):
+        _, mesh = self._device()
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+        mail.outbox.clear()
+        _rule(mesh["id"], 1, "range", "env.temperature")
+        _rule(mesh["id"], 1, "range", "env.humidity", is_enabled=False)
+        old_key = CHANNEL_HELD_KEY_PREFIX + _window(mesh)
+        for channel in ("env.temperature", "env.humidity"):
+            entry = {
+                "count": 3,
+                "first_triggered_at": "2026-09-06T12:00:00+00:00",
+                "last_triggered_at": "2026-09-06T13:00:00+00:00",
+                "last_value": 40.0,
+                "last_message": f"{channel} is over 30",
+            }
+            redis_client().hset(old_key, f"range|{channel}", json.dumps(entry))
+
+        for _ in range(2):
+            AlarmCommand.adopt_channel_held()
+        AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
+
+        [summary] = mail.outbox
+        self.assertIn("3 more time(s)", summary.body)
+        self.assertIn("env.temperature is over 30", summary.body)
+        self.assertNotIn("env.humidity", summary.body)
+        self.assertFalse(redis_client().exists(old_key))
+
     def test_two_silence_rules_are_both_emailed(self):
         _, mesh = self._device()
 
@@ -681,21 +744,35 @@ class QualityAlarmRoutingTests(RegistryTestCase):
 
         self.assertEqual(len(mail.outbox), 2)
 
-    def test_a_summary_lists_critical_rules_first_by_name(self):
+    def test_a_summary_lists_the_active_rules_critical_first(self):
         _, mesh = self._device()
         warm = _rule(mesh["id"], 1, "range", "env.temperature", name="Warm")
         hot = _rule(mesh["id"], 1, "range", "env.temperature", name="Hot", severity="critical")
         gone = _rule(mesh["id"], 1, "completeness", "env.temperature", name="Deleted since")
-        for n, rule in enumerate((hot, warm, gone, hot)):
+        paused = _rule(mesh["id"], 1, "flat_value", "env.temperature", name="Paused since")
+        for n, rule in enumerate((hot, warm, gone, paused, hot)):
             AlarmCommand._handle(_alarm_of(rule), now=NOW + n)
         gone.delete()
+        AlarmRule.objects.filter(pk=paused.pk).update(is_enabled=False)
 
         AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
 
         body = mail.outbox[1].body
         self.assertLess(body.index("[Critical] Hot (range)"), body.index("[Warning] Warm (range)"))
-        self.assertNotIn("Deleted since", body)
-        self.assertIn("(completeness)", body)
+        for left_out in ("Deleted since", "completeness", "Paused since", "flat_value"):
+            self.assertNotIn(left_out, body)
+
+    def test_a_summary_without_an_active_rule_is_not_sent(self):
+        _, mesh = self._device()
+        rule = _rule(mesh["id"], 1, "range", "env.temperature")
+        for n in range(2):
+            AlarmCommand._handle(_alarm_of(rule), now=NOW + n)
+        rule.delete()
+
+        AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIsNone(redis_client().zscore(WINDOWS_KEY, _window(mesh)))
 
     def test_unverified_owner_is_not_emailed(self):
         _, mesh = self._device()

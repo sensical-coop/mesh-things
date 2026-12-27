@@ -11,7 +11,7 @@ REGISTRY__ALARM_EMAIL_COOLDOWN_SECONDS (or the owner's own
 `alarm_email_cooldown_seconds`). Every later alarm on that device, from any
 rule, is held in Redis and sent as one summary when the window closes. A cooldown
 of 0 emails every alarm. An alarm whose rule was deleted or paused since, or whose
-device is no longer allowed, is not emailed.
+device is no longer allowed, is not emailed, nor kept in a summary.
 
 Exceptions:
 - A `critical` alarm is emailed straight away, even during an open window, once per
@@ -24,7 +24,8 @@ Exceptions:
   They are counted in an open window's summary. Outside a window, one is emailed
   as a reminder once REGISTRY__ALARM_REMINDER_HOURS (default 24, 0 for never)
   have passed since the condition was last emailed, so a long silence means the
-  device is fine rather than that alarms stopped.
+  device is fine rather than that alarms stopped. When their rule became `critical`
+  since that email, they are emailed like a new critical alarm.
 - Alarms marked `replay` come from history being reprocessed, not from a
   device reporting now, and are never emailed.
 
@@ -65,6 +66,8 @@ ALARM_EMAIL_COOLDOWN_SECONDS = default_alarm_email_cooldown_seconds()
 WINDOWS_KEY = "registry:alarm-windows"
 # Hash per window of rule id -> what its alarms held for the summary add up to.
 HELD_KEY_PREFIX = "registry:alarm-rule-held:"
+# The same by "<detector>|<channel>", from before alarm rules. Read once at start, to go in the next release.
+CHANNEL_HELD_KEY_PREFIX = "registry:alarm-held:"
 # Set per window of the critical rules already emailed during it.
 CRITICAL_EMAILED_KEY_PREFIX = "registry:alarm-critical-emailed:"
 # When an absence rule ("<window>|<rule id>") was last emailed.
@@ -72,8 +75,8 @@ ABSENCE_EMAILED_KEY_PREFIX = "registry:absence-emailed:"
 # Hash of device key -> the absence emailed for its current silence, until it publishes again.
 ABSENCE_OPEN_KEY = "registry:absence-open"
 ABSENCE_EMAIL_INTERVAL_SECONDS = 24 * 3600
-# The last email time of each ongoing condition ("<window>|<rule id>"), and
-# the time it started. Refreshed by its hourly re-raises, so it lapses once they stop.
+# The last email of each ongoing condition ("<window>|<rule id>"), its time and severity, and
+# when the condition started. Refreshed by its hourly re-raises, so it lapses once they stop.
 CONDITION_KEY_PREFIX = "registry:alarm-condition:"
 CONDITION_TTL_SECONDS = 2 * 24 * 3600
 # Per window whose summary is waiting to be sent: attempts so far, an id for this window
@@ -118,8 +121,30 @@ class Command(BaseCommand):
             auto_offset_reset="latest", # avoid bursting
         )
         consumer.subscribe([topic])
+        self.adopt_channel_held()
         log.info("Starting quality-alarms consumer", topic=topic)
         consume_forever(consumer, self._handle_record, "handle quality alarm", tick=self.flush_due_windows)
+
+    @staticmethod
+    def adopt_channel_held() -> None:
+        """Move the alarms the previous version held to the rules copied from their settings."""
+        r = redis_client()
+        for key in r.scan_iter(match=CHANNEL_HELD_KEY_PREFIX + "*"):
+            window = key.removeprefix(CHANNEL_HELD_KEY_PREFIX)
+            mesh_id, device_id = window.rsplit(":", 1)
+            rules = AlarmRule.objects.select_related("measurement__measurement_type").filter(
+                device__mesh_id=mesh_id, device__device_id=int(device_id), device__is_allowed=True, is_enabled=True
+            )
+            by_field = {f"{rule.detector}|{rule.channel or ''}": rule for rule in rules}
+            pipe = r.pipeline()
+            for field, raw in r.hgetall(key).items():
+                rule = by_field.get(field)
+                if rule is None:
+                    continue
+                entry = {**json.loads(raw), "detector": rule.detector, "channel": rule.channel, "severity": rule.severity}
+                pipe.hsetnx(HELD_KEY_PREFIX + window, str(rule.pk), json.dumps(entry))
+            pipe.delete(key)
+            pipe.execute()
 
     @staticmethod
     def _handle_record(value: bytes) -> None:
@@ -166,6 +191,8 @@ class Command(BaseCommand):
             if not repeat:
                 redis_client().set(absence_key, now, ex=ABSENCE_EMAIL_INTERVAL_SECONDS)
         critical = event.get("severity") == CRITICAL
+        if repeat and critical and detector != ABSENCE and Command._was_warning(window, event):
+            repeat = False
         opened, urgent = False, detector == ABSENCE
         if cooldown_seconds > 0:
             r = redis_client()
@@ -204,10 +231,8 @@ class Command(BaseCommand):
             Command._send_alarm_email(rule, event, cooldown_seconds)
             Command._remember(window, event, now)
             if critical and cooldown_seconds > 0:
-                pipe = redis_client().pipeline()
-                pipe.sadd(CRITICAL_EMAILED_KEY_PREFIX + window, rule_id)
-                pipe.expire(CRITICAL_EMAILED_KEY_PREFIX + window, cooldown_seconds)
-                pipe.execute()
+                # Deleted with the window, whose length the owner may change while it is open.
+                redis_client().sadd(CRITICAL_EMAILED_KEY_PREFIX + window, rule_id)
         except Exception as e:
             if cooldown_seconds <= 0:
                 if detector == ABSENCE:
@@ -243,10 +268,18 @@ class Command(BaseCommand):
         return json.loads(raw).get("since") if raw else None
 
     @staticmethod
+    def _was_warning(window: str, event: dict) -> bool:
+        """Whether an ongoing condition was held or emailed as a warning only, before its rule became critical."""
+        r = redis_client()
+        records = (r.hget(HELD_KEY_PREFIX + window, event["rule_id"]), r.get(Command._condition_key(window, event)))
+        severities = [json.loads(raw).get("severity") for raw in records if raw]
+        return bool(severities) and CRITICAL not in severities
+
+    @staticmethod
     def _remember(window: str, event: dict, now: float) -> None:
         """Note that the condition was just emailed, keeping when it started."""
         since = Command._since(window, event) or event.get("triggered_at")
-        value = json.dumps({"emailed_at": now, "since": since})
+        value = json.dumps({"emailed_at": now, "since": since, "severity": event.get("severity")})
         redis_client().set(Command._condition_key(window, event), value, ex=CONDITION_TTL_SECONDS)
 
     @staticmethod
@@ -440,11 +473,22 @@ class Command(BaseCommand):
             log.info("Owner has no verified email, dropping summary", owner_id=str(owner.id))
             return
 
-        rules = AlarmRule.objects.in_bulk(held)
+        names = {
+            str(pk): name
+            for pk, name in AlarmRule.objects.filter(pk__in=held, device=device, is_enabled=True).values_list("pk", "name")
+        }
+        held = {rule_id: raw for rule_id, raw in held.items() if rule_id in names}
+        if not held:
+            log.info("Summary without an active rule, dropping", window=window)
+            return
+        # Some were held as a warning, then emailed on their own once their rule became critical.
+        emailed_critical = redis_client().smembers(CRITICAL_EMAILED_KEY_PREFIX + window)
         alarms = []
         for rule_id, raw in held.items():
             alarm = json.loads(raw)
-            name = rules[uuid.UUID(rule_id)].name if uuid.UUID(rule_id) in rules else ""
+            if rule_id in emailed_critical:
+                alarm["severity"] = CRITICAL
+            name = names[rule_id]
             severity = (alarm.get("severity") or "").capitalize()
             alarms.append({
                 **alarm,
@@ -476,7 +520,11 @@ class Command(BaseCommand):
             Command._open_silence(device, alarm.get("silence"))
             Command._remember(
                 window,
-                {"rule_id": alarm["rule_id"], "triggered_at": alarm["first_triggered_at"]},
+                {
+                    "rule_id": alarm["rule_id"],
+                    "triggered_at": alarm["first_triggered_at"],
+                    "severity": alarm.get("severity"),
+                },
                 time.time() if now is None else now,
             )
 
