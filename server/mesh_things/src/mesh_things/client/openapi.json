@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.9.12"
+    "version": "0.9.13"
   },
   "paths": {
     "/algorithms": {
@@ -1751,6 +1751,49 @@
         "responses": {
           "204": {
             "description": "Deleted."
+          }
+        }
+      }
+    },
+    "/meshes/{mesh_id}/detectors": {
+      "get": {
+        "operationId": "meshes_detectors_list",
+        "description": "List the channels of a mesh that have a detector on, on any of its devices.\n\nThese are the channels that can raise an alarm, whether the device chose\nits detectors or they come from the shared catalog default. Absence\ndetection is set on the whole device, so it is on the mesh's devices\ninstead. Rejected registrations are shown only to the mesh's owner.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mesh_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "meshes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MeshDetector"
+                  }
+                }
+              }
+            },
+            "description": ""
           }
         }
       }
@@ -4287,6 +4330,47 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AlarmListResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/readings/meshes/{mesh_id}/alarms/daily": {
+      "get": {
+        "operationId": "readings_meshes_alarms_daily_retrieve",
+        "description": "Return how many alarms were raised on a mesh on each of the last 371 days.\n\nDays are UTC and only those with an alarm are listed. An alarm raised again\nwhile its condition held counts each time, as in the mesh's alarms. From\n`listed_since` on, a day left out had no alarms. Before it only daily\ncounts are kept, so a day left out had none or was never counted.\n\nResults are computed at most once a minute per mesh. A public mesh is\nreadable without credentials.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mesh_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "readings"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {}
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeshAlarmDaysResponse"
                 }
               }
             },
@@ -7992,6 +8076,54 @@
           "points"
         ]
       },
+      "MeshAlarmDay": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "description": "UTC day."
+          },
+          "alarms": {
+            "type": "integer",
+            "description": "Alarms raised that day, repeats included."
+          }
+        },
+        "required": [
+          "alarms",
+          "date"
+        ]
+      },
+      "MeshAlarmDaysResponse": {
+        "type": "object",
+        "properties": {
+          "mesh_id": {
+            "type": "string"
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "listed_since": {
+            "type": "string",
+            "format": "date",
+            "description": "First UTC day whose alarms can all still be listed one by one. Before it only the counts are kept."
+          },
+          "days": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MeshAlarmDay"
+            },
+            "description": "Days with at least one alarm, oldest first."
+          }
+        },
+        "required": [
+          "days",
+          "generated_at",
+          "listed_since",
+          "mesh_id"
+        ]
+      },
       "MeshCreate": {
         "type": "object",
         "description": "Creating a mesh: its own schema component, so the response's owner-only fields can be optional.",
@@ -8132,6 +8264,89 @@
           "terms_accepted_version",
           "terms_expires_at",
           "updated_at"
+        ]
+      },
+      "MeshDetector": {
+        "type": "object",
+        "description": "GET /meshes/{id}/detectors - a channel with a detector on, and the device it is on",
+        "properties": {
+          "device_uuid": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "telemetry_variant_id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "measurement_type": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MeasurementTypeRead"
+              }
+            ],
+            "readOnly": true
+          },
+          "produced_by": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true,
+            "nullable": true,
+            "description": "The device postprocessing computing this channel, null for a channel the device reports."
+          },
+          "enabled_detectors": {
+            "readOnly": true,
+            "nullable": true
+          },
+          "effective_detectors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "readOnly": true
+          },
+          "valid_min": {
+            "type": "number",
+            "format": "double",
+            "readOnly": true,
+            "nullable": true
+          },
+          "valid_max": {
+            "type": "number",
+            "format": "double",
+            "readOnly": true,
+            "nullable": true
+          },
+          "first_seen": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true
+          }
+        },
+        "required": [
+          "device_uuid",
+          "effective_detectors",
+          "enabled_detectors",
+          "first_seen",
+          "id",
+          "last_seen",
+          "measurement_type",
+          "produced_by",
+          "telemetry_variant_id",
+          "valid_max",
+          "valid_min"
         ]
       },
       "MeshGatewayPair": {

@@ -35,6 +35,7 @@ PUBLIC = {
     ("GET", "readings/meshes/<uuid:mesh_id>/nodes/<int:node_id>/latest"),
     ("GET", "readings/meshes/<uuid:mesh_id>/nodes/<int:node_id>/traffic"),
     ("GET", "readings/meshes/<uuid:mesh_id>/stats"), ("GET", "readings/meshes/<uuid:mesh_id>/alarms"),
+    ("GET", "readings/meshes/<uuid:mesh_id>/alarms/daily"),
     ("GET", "readings/meshes/<uuid:mesh_id>/uptime"),
 }
 

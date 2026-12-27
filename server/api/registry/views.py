@@ -10,7 +10,7 @@ from django.contrib.auth import login as auth_login, logout as auth_logout, upda
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Q, RestrictedError, Value
+from django.db.models import Exists, OuterRef, Q, RestrictedError, Value
 from django.db.models.functions import Coalesce, Lower, NullIf
 from django.middleware.csrf import get_token as get_csrf_token
 from django.utils import timezone
@@ -103,6 +103,7 @@ from .serializers import (
     MeasurementTypeReadSerializer,
     MeasurementTypeUpdateSerializer,
     MeshCreateSerializer,
+    MeshDetectorSerializer,
     MeshSerializer,
     MeshUpdateSerializer,
     EmailStatusSerializer,
@@ -1745,6 +1746,46 @@ class DeviceMeasurementsView(APIView):
         )
         return Response(
             DeviceMeasurementSerializer(
+                measurements, many=True, context={"catalog_defaults": catalog_defaults_for(measurements)}
+            ).data
+        )
+
+
+class MeshDetectorsView(APIView):
+    """List the channels of a mesh that have a detector on, on any of its devices.
+
+    These are the channels that can raise an alarm, whether the device chose
+    its detectors or they come from the shared catalog default. Absence
+    detection is set on the whole device, so it is on the mesh's devices
+    instead. Rejected registrations are shown only to the mesh's owner.
+    """
+
+    permission_classes = [IsVerifiedOwner]
+
+    @extend_schema(responses=MeshDetectorSerializer(many=True))
+    def get(self, request, mesh_id):
+        mesh = _get_mesh_or_404(mesh_id)
+        _require_mesh_visible(mesh, request.user)
+        inherits = TelemetryVariantMeasurement.objects.filter(
+            telemetry_variant_id=OuterRef("device_telemetry_variant__telemetry_variant_id"),
+            measurement_type_id=OuterRef("measurement_type_id"),
+        ).exclude(default_enabled_detectors=[])
+        measurements = Measurement.objects.filter(
+            (Q(enabled_detectors__isnull=False) & ~Q(enabled_detectors=[]))
+            | (Q(enabled_detectors__isnull=True) & Exists(inherits)),
+            device_telemetry_variant__device__mesh=mesh,
+        )
+        if not can_edit_mesh(request.user, mesh):
+            measurements = measurements.filter(device_telemetry_variant__device__is_allowed=True)
+        measurements = list(
+            measurements.select_related("measurement_type", "device_telemetry_variant").order_by(
+                "device_telemetry_variant__device__device_id",
+                "measurement_type__payload_kind",
+                "measurement_type__field_name",
+            )
+        )
+        return Response(
+            MeshDetectorSerializer(
                 measurements, many=True, context={"catalog_defaults": catalog_defaults_for(measurements)}
             ).data
         )

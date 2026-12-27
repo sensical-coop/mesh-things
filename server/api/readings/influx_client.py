@@ -195,14 +195,15 @@ from(bucket: "{bucket}")
         now = now or datetime.now(timezone.utc)
         # Older alarms are gone from the bucket, so a wider range would only cost more to scan.
         oldest = now - timedelta(days=ALARMS_RETENTION_DAYS)
-        if bound_to_datetime(start, now) < oldest:
-            start = _flux_time(oldest)
+        start_at, stop_at = bound_to_datetime(start, now), bound_to_datetime(stop, now)
+        if start_at < oldest:
+            start, start_at = _flux_time(oldest), oldest
         cursor_at, skipped = _parse_alarm_cursor(before) if before is not None else (None, 0)
         if cursor_at is not None:
             # A cursor's own time is included, and its first `skipped` alarms are passed over.
             until = cursor_at + timedelta(microseconds=1) if skipped else cursor_at
-            if until < bound_to_datetime(stop, now):
-                stop = _flux_time(until)
+            if until < stop_at:
+                stop, stop_at = _flux_time(until), until
         conditions = [f'r._measurement == "{ALARMS}"', f'r.mesh_id == "{mesh_id}"']
         if node_id is not None:
             conditions.append(f'r.node_id == "{int(node_id)}"')
@@ -212,6 +213,9 @@ from(bucket: "{bucket}")
             conditions.append(f'r.channel == "{_validate_ident(channel, "channel")}"')
         if not repeats:
             conditions.append("not exists r.repeat")
+        # InfluxDB refuses an empty range, such as one that ended before the retention.
+        if stop_at <= start_at:
+            return [], None
         # Sorting on every tag after the time keeps alarms raised at the same moment in a fixed order.
         flux = f'''
 from(bucket: "{ALARMS_BUCKET}")
@@ -252,6 +256,38 @@ from(bucket: "{ALARMS_BUCKET}")
         if last == cursor_at:
             at_last += skipped
         return rows, f"{_flux_time(last)}~{at_last}"
+
+    def alarm_days(self, mesh_id: str, since: datetime, listed_since: datetime) -> list[tuple[date, int]]:
+        """Alarms raised on a mesh on each UTC day since `since`, oldest first, without the days that had none.
+
+        `listed_since` is the first midnight whose alarms are all still kept. From then on
+        they are counted one by one, and before it read from the daily counts.
+        """
+        mesh_id = _validate_mesh_id(mesh_id)
+        # An alarm stores several fields and always a message, so counting messages counts alarms.
+        queries = [f'''
+from(bucket: "{ALARMS_BUCKET}")
+  |> range(start: {_flux_time(max(since, listed_since))})
+  |> filter(fn: (r) => r._measurement == "{ALARMS}" and r._field == "message" and r.mesh_id == "{mesh_id}")
+  |> group()
+  |> aggregateWindow(every: 1d, fn: count, createEmpty: false, timeSrc: "_start")
+''']
+        if since < listed_since:
+            queries.append(f'''
+from(bucket: "{ALARM_COUNTS_BUCKET}")
+  |> range(start: {_flux_time(since)}, stop: {_flux_time(listed_since)})
+  |> filter(fn: (r) => r._measurement == "{ALARM_COUNTS}" and r._field == "alarms" and r.mesh_id == "{mesh_id}")
+  |> group(columns: ["_time"])
+  |> sum()
+''')
+        # A day a silence only went on has a daily count, of no alarms.
+        return sorted(
+            (record.values["_time"].date(), int(record.get_value()))
+            for flux in queries
+            for table in self._query_api.query(flux)
+            for record in table.records
+            if record.get_value()
+        )
 
     def device_metrics(self, mesh_id: str, node_id: int, start: str, stop: str, now: datetime | None = None) -> dict:
         """Aggregates the `quality` metrics and the alarms the quality tiers already write.
