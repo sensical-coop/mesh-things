@@ -130,18 +130,10 @@ class Command(BaseCommand):
     def adopt_channel_held() -> None:
         """Move the alarms the previous version held to the rules copied from their settings."""
         r = redis_client()
-        # Rules created since then are not copies, even when they share a channel with one.
-        copied_at = MigrationRecorder.Migration.objects.get(
-            app="registry", name__endswith="_copy_alarm_rules"
-        ).applied
         for key in r.scan_iter(match=CHANNEL_HELD_KEY_PREFIX + "*"):
             window = key.removeprefix(CHANNEL_HELD_KEY_PREFIX)
             mesh_id, device_id = window.rsplit(":", 1)
-            rules = AlarmRule.objects.select_related("measurement__measurement_type").filter(
-                device__mesh_id=mesh_id, device__device_id=int(device_id), device__is_allowed=True,
-                is_enabled=True, created_at__lte=copied_at,
-            )
-            by_field = {f"{rule.detector}|{rule.channel or ''}": rule for rule in rules}
+            by_field = Command._copied_rules(mesh_id, device_id)
             pipe = r.pipeline()
             for field, raw in r.hgetall(key).items():
                 rule = by_field.get(field)
@@ -151,6 +143,19 @@ class Command(BaseCommand):
                 pipe.hsetnx(HELD_KEY_PREFIX + window, str(rule.pk), json.dumps(entry))
             pipe.delete(key)
             pipe.execute()
+
+    @staticmethod
+    def _copied_rules(mesh_id: str, device_id: int | str) -> dict[str, AlarmRule]:
+        """The active rules copied from a device's previous settings, by "<detector>|<channel>"."""
+        # Rules created since then are not copies, even when they share a channel with one.
+        copied_at = MigrationRecorder.Migration.objects.get(
+            app="registry", name__endswith="_copy_alarm_rules"
+        ).applied
+        rules = AlarmRule.objects.select_related("measurement__measurement_type").filter(
+            device__mesh_id=mesh_id, device__device_id=int(device_id), device__is_allowed=True,
+            is_enabled=True, created_at__lte=copied_at,
+        )
+        return {f"{rule.detector}|{rule.channel or ''}": rule for rule in rules}
 
     @staticmethod
     def _handle_record(value: bytes) -> None:
@@ -164,9 +169,17 @@ class Command(BaseCommand):
             log.debug("Skipping replayed alarm", detector=detector)
             return
         mesh_id, device_id, rule_id = event.get("mesh_id"), event.get("device_id"), event.get("rule_id")
-        if not detector or not mesh_id or device_id is None or not rule_id:
+        if not detector or not mesh_id or device_id is None:
             log.debug("Skipping unroutable alarm", detector=detector)
             return
+        if not rule_id:
+            # Queued by the version from before alarm rules, to go in the next release.
+            copied = Command._copied_rules(mesh_id, device_id).get(f"{detector}|{event.get('channel') or ''}")
+            if copied is None:
+                log.info("Alarm without a rule, skipping", mesh_id=mesh_id, device_id=device_id, detector=detector)
+                return
+            rule_id = str(copied.pk)
+            event = {**event, "rule_id": rule_id, "severity": copied.severity}
 
         rule = (
             AlarmRule.objects.select_related("device__mesh__owner")

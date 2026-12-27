@@ -246,7 +246,13 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         """Without it, an upgrade would forget a silence it already alarmed, or alarm one again."""
         self.last_seen(at(9, 0))
         key = f"{self.device.mesh_id}:7"
-        for by_device, alarmed in (({key: {"last_alarm": at(9, 15), "alarmed_for": at(9, 0)}}, 0), ({}, 1)):
+        # The previous version could hold a later time, from the quality channels of a silent device.
+        for by_device, alarmed in (
+            ({key: {"last_alarm": at(9, 15), "alarmed_for": at(9, 0)}}, 0),
+            ({key: {"last_alarm": at(9, 15), "alarmed_for": at(9, 10)}}, 0),
+            ({key: {"last_alarm": at(8, 15), "alarmed_for": at(8, 0)}}, 1),
+            ({}, 1),
+        ):
             with self.subTest(by_device=by_device):
                 self.store.delete(*KEYS)
                 self.store.set(DEVICE_SEEDED_KEY, 1)

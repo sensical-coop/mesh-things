@@ -67,7 +67,13 @@ def first_memory(store, rules: list[Watched], now_ms: int) -> dict:
     if not store.exists(DEVICE_SEEDED_KEY):
         return silences(rules, now_ms)
     by_device = store.hgetall(DEVICE_MEMORY_KEY)
-    return {rule.rule_id: json.loads(by_device[rule.key]) for rule in rules if rule.key in by_device}
+    memory = {rule.rule_id: json.loads(by_device[rule.key]) for rule in rules if rule.key in by_device}
+    for rule in rules:
+        known = memory.get(rule.rule_id)
+        # The previous version also counted the quality channels, so it can hold a later time for the same silence.
+        if known and rule.last_seen_ms and (known["alarmed_for"] or 0) > rule.last_seen_ms:
+            known["alarmed_for"] = rule.last_seen_ms
+    return memory
 
 
 class Command(BaseCommand):

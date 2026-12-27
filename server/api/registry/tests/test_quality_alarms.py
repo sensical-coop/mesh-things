@@ -612,8 +612,6 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         events = {state: _alarm_of(_rule(mesh["id"], 1, "range", "env.temperature")) for state in ("paused", "deleted")}
         AlarmRule.objects.filter(pk=events["paused"]["rule_id"]).update(is_enabled=False)
         AlarmRule.objects.filter(pk=events["deleted"]["rule_id"]).delete()
-        # Queued by a version from before rules existed.
-        events["without a rule"] = {k: v for k, v in events["paused"].items() if k != "rule_id"}
         for state, event in events.items():
             with self.subTest(state):
                 AlarmCommand._handle(event, now=NOW)
@@ -748,6 +746,19 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         for left_out in ("env.humidity", "env.pressure", "Added since"):
             self.assertNotIn(left_out, summary.body)
         self.assertFalse(redis_client().exists(old_key))
+
+    def test_an_alarm_queued_before_the_upgrade_is_emailed_under_its_copied_rule(self):
+        _, mesh = self._device()
+        copied = [_alarm_of(_rule(mesh["id"], 1, "absence", None)), _alarm_of(_rule(mesh["id"], 1, "range", "env.humidity"))]
+        AlarmRule.objects.update(created_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+        added_since = _alarm_of(_rule(mesh["id"], 1, "range", "env.temperature"))
+        for event, emails in ((copied[0], 1), (copied[1], 1), (added_since, 0)):
+            with self.subTest(detector=event["detector"], channel=event["channel"]):
+                mail.outbox.clear()
+                redis_client().delete(WINDOWS_KEY)
+                queued = {k: v for k, v in event.items() if k not in ("rule_id", "severity")}
+                AlarmCommand._handle(queued, now=NOW)
+                self.assertEqual(len(mail.outbox), emails)
 
     def test_two_silence_rules_are_both_emailed(self):
         _, mesh = self._device()
