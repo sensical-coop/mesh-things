@@ -1,4 +1,5 @@
 """Absence detection: the alarm timeline of one device, the command that runs it, and the email once it is back."""
+import json
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -290,19 +291,43 @@ class RunAbsenceDetectionTests(RegistryTestCase):
 
         self.assertIn("after a silence of 1 h 10 min", mail.outbox[1].body)
 
-    def test_a_held_silence_whose_record_is_missing_is_recorded_with_its_summary(self):
+    def test_a_held_silence_that_was_not_recorded_is_recorded_with_its_summary(self):
+        older = json.dumps({"silent_since": "1970-01-01T08:00:00+00:00", "alarmed_at": "1970-01-01T08:15:00+00:00"})
+        for left in (None, older):
+            with self.subTest(left=left):
+                cache.clear()
+                mail.outbox.clear()
+                self.last_seen(at(9, 55))
+                self.check(at(10, 0))
+                [alarm] = self.check(at(10, 10))
+                with patch.object(email_health, "paused_until", return_value=at(10, 20) / 1000):
+                    AlarmCommand._handle(alarm, now=at(10, 10) / 1000)
+                [key] = self.store.hkeys(ABSENCE_OPEN_KEY)
+                self.store.delete(ABSENCE_OPEN_KEY)
+                if left:
+                    self.store.hset(ABSENCE_OPEN_KEY, key, left)
+
+                AlarmCommand.flush_due_windows(now=at(10, 20) / 1000)
+                self.last_seen(at(10, 40))
+                self.check(at(10, 41))
+
+                self.assertIn("after a silence of 45 min", mail.outbox[1].body)
+
+    def test_an_alarm_read_twice_keeps_the_time_the_device_came_back(self):
         cache.clear()
         mail.outbox.clear()
         self.last_seen(at(9, 55))
         self.check(at(10, 0))
         [alarm] = self.check(at(10, 10))
-        with patch.object(email_health, "paused_until", return_value=at(10, 20) / 1000):
+        with patch.object(email_health, "paused_until", return_value=at(11, 20) / 1000):
             AlarmCommand._handle(alarm, now=at(10, 10) / 1000)
-        self.store.delete(ABSENCE_OPEN_KEY)
+            self.last_seen(at(10, 40))
+            self.check(at(10, 41))
+            AlarmCommand._handle(alarm, now=at(10, 42) / 1000)
 
-        AlarmCommand.flush_due_windows(now=at(10, 20) / 1000)
-        self.last_seen(at(10, 40))
-        self.check(at(10, 41))
+        AlarmCommand.flush_due_windows(now=at(11, 20) / 1000)
+        self.last_seen(at(11, 30))
+        self.check(at(11, 31))
 
         self.assertIn("after a silence of 45 min", mail.outbox[1].body)
 

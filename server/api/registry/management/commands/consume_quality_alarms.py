@@ -390,13 +390,18 @@ class Command(BaseCommand):
             Command._open_silence(f"{device.mesh_id}:{device.device_id}", _silence(event))
 
     @staticmethod
-    def _open_silence(window: str, silence: dict | None, replace: bool = True) -> None:
-        """Remember a silence its owner is emailed about, to tell them when the device publishes again."""
+    def _open_silence(window: str, silence: dict | None) -> None:
+        """Remember a silence its owner is emailed about, to tell them when the device publishes again.
+
+        A silence remembered already keeps the time the device came back.
+        """
         if not silence:
             return
         try:
             r = redis_client()
-            (r.hset if replace else r.hsetnx)(ABSENCE_OPEN_KEY, window, json.dumps(silence))
+            known = json.loads(r.hget(ABSENCE_OPEN_KEY, window) or "null")
+            if known is None or known["alarmed_at"] < silence["alarmed_at"]:
+                r.hset(ABSENCE_OPEN_KEY, window, json.dumps(silence))
         except redis.RedisError as e:
             # The absence is emailed or held already; only the email saying it is back is lost.
             log.warning("Absence not remembered for its back online email", window=window, error=str(e))
@@ -453,7 +458,7 @@ class Command(BaseCommand):
         # A summary counts as emailing each of its conditions, so no reminder follows straight away.
         for alarm in alarms:
             # Recorded when it was held, unless that failed or an older version held it.
-            Command._open_silence(window, alarm.get("silence"), replace=False)
+            Command._open_silence(window, alarm.get("silence"))
             Command._remember(
                 window,
                 {"detector": alarm["detector"], "channel": alarm["channel"], "triggered_at": alarm["first_triggered_at"]},
