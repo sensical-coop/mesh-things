@@ -113,7 +113,8 @@ class PatternDetector:
         alarms = []
         flat = detectors.track_flat(state["flat"], value, reading_time)
         state["flat"] = flat
-        if detectors.FLAT_VALUE in enabled:
+        # An older reading is not part of the stretch, so it cannot raise its alarm.
+        if detectors.FLAT_VALUE in enabled and reading_time >= flat["last"]:
             hours = (flat["last"] - flat["since"]) / 3600
             alarms += self._raise(
                 state, detectors.FLAT_VALUE, detectors.flat_value_triggered(flat, hours=FLAT_VALUE_HOURS),
