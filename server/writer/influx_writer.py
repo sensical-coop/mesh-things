@@ -7,6 +7,7 @@ import structlog
 from influxdb_client.client.influxdb_client_async import InfluxDBClientAsync
 from influxdb_client import WriteOptions
 from influxdb_client.client.write_api import WriteType
+from influxdb_client.rest import ApiException
 from kafka import KafkaConsumer
 from tools.healthcheck import HealthState, KafkaConsumerHealth
 from common.alarm_counts import ALARMS_BUCKET
@@ -80,9 +81,9 @@ class InfluxWriter(object):
                 async with InfluxDBClientAsync(url=self.influx_url, token=os.environ['INFLUX__TOKEN'], org=os.environ['INFLUX__ORG']) as influxdb_client:
                     influx_write_api = influxdb_client.write_api()
                     if points:
-                        await influx_write_api.write(bucket=os.environ['INFLUX__BUCKET'], record=points)
+                        await self._write(influx_write_api, os.environ['INFLUX__BUCKET'], points)
                     if alarm_points:
-                        await influx_write_api.write(bucket=ALARMS_BUCKET, record=alarm_points)
+                        await self._write(influx_write_api, ALARMS_BUCKET, alarm_points)
             except Exception as e:
                 self._rewind(messages)
                 log.exception("Write failed, rewound to retry next poll", exc_info=e)
@@ -91,6 +92,26 @@ class InfluxWriter(object):
         # Commits a batch that produced no points
         self.kafka_consumer.commit()
         log.debug("Commit offset")
+
+    async def _write(self, write_api, bucket: str, points: list) -> None:
+        """Write the points, leaving out any that InfluxDB will never accept.
+
+        Retrying one, such as a point older than the bucket keeps, would hold up
+        every device's readings and alarms for good.
+        """
+        try:
+            await write_api.write(bucket=bucket, record=points)
+        except ApiException as e:
+            if e.status == 400 and len(points) > 1:
+                # Nothing was stored, so narrow it down to the points at fault.
+                middle = len(points) // 2
+                await self._write(write_api, bucket, points[:middle])
+                await self._write(write_api, bucket, points[middle:])
+            elif e.status in (400, 422):
+                # A 422 stored every other point.
+                log.warning("InfluxDB refused points, left out", bucket=bucket, error=str(e.body)[:500])
+            else:
+                raise
 
     def _rewind(self, messages) -> None:
         """Re-read this batch on the next poll.

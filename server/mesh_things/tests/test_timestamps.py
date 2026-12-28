@@ -15,6 +15,18 @@ def test_an_implausible_payload_time_falls_back_to_the_gateway():
     assert resolve_timestamp(event) == (RX_TIME_S, RX_TIME)
 
 
+def test_a_time_well_after_the_arrival_is_passed_over():
+    received = RX_TIME_S + 5
+    for payload_time, rx_time, expected in (
+        (received + 600, RX_TIME_S, (received + 600, PAYLOAD)),
+        (received + 601, RX_TIME_S, (RX_TIME_S, RX_TIME)),
+        (received + 601, received + 601, (received, RECEIVED)),
+    ):
+        event = {"rx_time": rx_time, "received_at": received * 1000, "payload": {"time": payload_time}}
+
+        assert resolve_timestamp(event) == expected
+
+
 def test_a_gateway_without_a_clock_falls_back_to_the_pipeline():
     event = {"rx_time": 0, "received_at": 1700000005999, "payload": {}}
 

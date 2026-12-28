@@ -59,11 +59,14 @@ MIN_FLAT_READINGS = 3
 
 def track_flat(state: dict | None, value: float, reading_time: float) -> dict:
     """Update a channel's flat stretch: its value, since when, and how many readings it spans."""
+    # An older reading, delivered late or dated by a wrong clock, says nothing about the current stretch.
+    if state and reading_time < state["last"]:
+        return state
     if state and state["value"] == value:
         return {
             "value": value,
-            "since": min(state["since"], reading_time),
-            "last": max(state["last"], reading_time),
+            "since": state["since"],
+            "last": reading_time,
             "count": state["count"] + 1,
         }
     return {"value": value, "since": reading_time, "last": reading_time, "count": 1}
