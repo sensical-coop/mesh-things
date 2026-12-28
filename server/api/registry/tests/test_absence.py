@@ -220,6 +220,40 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         self.assertIn("after a silence of 45 min", email.body)
         self.assertEqual(self.store.hgetall(ABSENCE_OPEN_KEY), {})
 
+    def outbox_over(self, published, until):
+        """The emails, as `S` for silent and `B` for back, with a check every minute and these readings."""
+        cache.clear()
+        mail.outbox.clear()
+        self.last_seen(published[0])
+        times = []
+        with patch.object(email_health, "paused_until", return_value=None):
+            for now in range(published[0], until, MINUTE):
+                if now in published:
+                    self.last_seen(now)
+                sent = len(mail.outbox)
+                for alarm in self.check(now):
+                    AlarmCommand._handle(alarm, now=now / 1000)
+                times += [
+                    ("B" if "Publishing again" in email.subject else "S") + hhmm(now) for email in mail.outbox[sent:]
+                ]
+        return times
+
+    def test_a_silence_after_a_back_online_email_is_emailed_too(self):
+        published = [at(8, 0), *range(at(10, 0), at(12, 0), 5 * MINUTE)]
+
+        self.assertEqual(self.outbox_over(published, at(20, 0)), ["S08:15", "B10:00", "S12:10"])
+
+    def test_a_device_slower_than_configured_does_not_email_all_day(self):
+        """Its last email says it is silent, until it publishes steadily and a day has passed."""
+        steady = range(at(20, 0), at(36, 0), 5 * MINUTE)
+        published = [*range(at(1, 0), at(20, 0), 60 * MINUTE), *steady]
+
+        self.assertEqual(
+            self.outbox_over(published, at(36, 0)),
+            ["S01:15", "B02:00", "S02:15", "B03:00", "S03:15", "B04:00", "S04:15", "B26:01"],
+        )
+        self.assertIn("after a silence of 1 h 0 min", mail.outbox[-1].body)
+
     def test_a_silence_that_was_not_emailed_gets_no_email_when_it_ends(self):
         self.last_seen(at(9, 55))
         self.check(at(10, 0))

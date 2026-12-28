@@ -15,8 +15,9 @@ closes. A cooldown of 0 emails every alarm.
 Exceptions:
 - `absence` is emailed straight away, even during an open window, since a
   device going silent alarms only once. At most one is emailed per device per
-  ABSENCE_EMAIL_INTERVAL_SECONDS; later ones are treated like `repeat`, so a
-  device publishing slower than configured does not email all day.
+  ABSENCE_EMAIL_INTERVAL_SECONDS, unless its owner was told in between that it
+  publishes again; later ones are treated like `repeat`, so a device publishing
+  slower than configured does not email all day.
 - Alarms marked `repeat` re-raise a condition already emailed when it started.
   They are counted in an open window's summary. Outside a window, one is emailed
   as a reminder once REGISTRY__ALARM_REMINDER_HOURS (default 24, 0 for never)
@@ -66,6 +67,9 @@ ABSENCE_EMAILED_KEY_PREFIX = "registry:absence-emailed:"
 # While that email waits for a summary, summary_reports_silence is true.
 ABSENCE_OPEN_KEY = "registry:absence-open"
 ABSENCE_EMAIL_INTERVAL_SECONDS = 24 * 3600
+# Sorted set per device of when its back online emails were sent, at most BACK_ONLINE_EMAILS_PER_DAY a day.
+BACK_ONLINE_EMAILED_KEY_PREFIX = "registry:absence-back-emailed:"
+BACK_ONLINE_EMAILS_PER_DAY = 3
 # The last email time of each ongoing condition ("<window>|<detector>|<channel>"), and
 # the time it started. Refreshed by its hourly re-raises, so it lapses once they stop.
 CONDITION_KEY_PREFIX = "registry:alarm-condition:"

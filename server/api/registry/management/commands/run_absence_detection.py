@@ -11,9 +11,12 @@ from django.db import close_old_connections
 from django.db.models import Max, Q
 from kafka import KafkaProducer
 
-from registry.absence import Watched, due_alarms, silences
+from registry.absence import Watched, due_alarms, silence_ms, silences
 from registry.management.commands.consume_quality_alarms import (
+    ABSENCE_EMAILED_KEY_PREFIX,
     ABSENCE_OPEN_KEY,
+    BACK_ONLINE_EMAILED_KEY_PREFIX,
+    BACK_ONLINE_EMAILS_PER_DAY,
     send_back_online_email,
     summary_reports_silence,
 )
@@ -22,6 +25,7 @@ from registry.models import Device
 log = structlog.get_logger()
 
 CHECK_SECONDS = 60
+DAY_SECONDS = 24 * 3600
 # Hash of device key -> {"last_alarm", "alarmed_for"}, kept across restarts.
 MEMORY_KEY = "registry:absence"
 # Set once the memory has been seeded with the silences found on the first run.
@@ -106,16 +110,18 @@ class Command(BaseCommand):
         stale = set(memory) - {device.key for device in devices}
         if stale:
             store.hdel(MEMORY_KEY, *stale)
-        Command.send_back_online(store, devices)
+        Command.send_back_online(store, devices, now_ms)
         return alarms
 
     @staticmethod
-    def send_back_online(store, devices: list[Watched]) -> int:
+    def send_back_online(store, devices: list[Watched], now_ms: int) -> int:
         """Email the owner of every device that publishes again after an emailed absence.
 
         Once per silence. A device no longer watched is forgotten without an email; one whose
-        email fails, or whose absence is still held for a summary, stays with the time it came
-        back, and is tried again on the next check.
+        email fails, whose absence is still held for a summary, or whose owner was told
+        BACK_ONLINE_EMAILS_PER_DAY times in a day, stays with the time it came back, and is
+        tried again on the next check. Once the email is sent, the next silence can be emailed
+        too, so the last email always says how the device is.
         """
         def replace(key: str, read: str, value: str = "") -> None:
             # The alarms consumer may have recorded a newer silence since, which stays.
@@ -132,9 +138,16 @@ class Command(BaseCommand):
             alarmed_ms = int(datetime.fromisoformat(silence["alarmed_at"]).timestamp() * 1000)
             if device.last_seen_ms is None or device.last_seen_ms <= alarmed_ms:
                 continue
+            if now_ms - device.last_seen_ms >= silence_ms(device.interval_seconds):
+                # Silent again before its owner was told it was back, so the email will be about this silence.
+                silence.pop("back_at", None)
+                silence["silent_since"] = datetime.fromtimestamp(device.last_seen_ms / 1000, timezone.utc).isoformat()
+                replace(key, read, json.dumps(silence))
+                continue
             # Kept with the time it came back, so that a later try does not report a longer silence.
             silence.setdefault("back_at", datetime.fromtimestamp(device.last_seen_ms / 1000, timezone.utc).isoformat())
-            if summary_reports_silence(store, key):
+            recent = store.zcount(BACK_ONLINE_EMAILED_KEY_PREFIX + key, now_ms / 1000 - DAY_SECONDS, "+inf")
+            if recent >= BACK_ONLINE_EMAILS_PER_DAY or summary_reports_silence(store, key):
                 replace(key, read, json.dumps(silence))
                 continue
             registration = (
@@ -150,5 +163,12 @@ class Command(BaseCommand):
                     log.warning("Back online email not sent, tried again next check", key=key, error=str(e))
                     continue
                 sent += 1
+                replace(key, read)
+                emailed = BACK_ONLINE_EMAILED_KEY_PREFIX + key
+                store.zadd(emailed, {str(now_ms): now_ms / 1000})
+                store.zremrangebyscore(emailed, "-inf", now_ms / 1000 - DAY_SECONDS)
+                store.expire(emailed, DAY_SECONDS)
+                store.delete(ABSENCE_EMAILED_KEY_PREFIX + key)
+                continue
             replace(key, read)
         return sent
