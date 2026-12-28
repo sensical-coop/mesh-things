@@ -1,9 +1,11 @@
 """Offset handling for the InfluxDB writer."""
 import asyncio
 import json
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from influxdb_client.rest import ApiException
 
 from common.alarm_counts import ALARMS_BUCKET
 from tools.healthcheck import HealthState
@@ -74,6 +76,46 @@ def test_failed_write_rewinds_to_the_start_of_the_batch_and_does_not_commit(monk
     # Rewound to the first offset of the batch, not the last.
     writer.kafka_consumer.seek.assert_called_once_with(TOPIC_PARTITION, 10)
     writer.kafka_consumer.commit.assert_not_called()
+
+def _refusal(status):
+    error = ApiException(status=status, reason="refused")
+    error.body = "refused"
+    return error
+
+def test_points_influxdb_refuses_are_left_out_and_not_retried(monkeypatch):
+    messages = {TOPIC_PARTITION: [_Record(10 + n, _telemetry(n)) for n in range(5)]}
+    stored = []
+
+    async def write(bucket, record):
+        # InfluxDB stores nothing of a request it cannot parse, and all but the refused points otherwise.
+        nodes = [int(re.search(r"node_id=(\d+)", p.to_line_protocol())[1]) for p in record]
+        good = [n for n in nodes if n != 3]
+        if status == 422 or len(good) == len(record):
+            stored.extend(good)
+        if len(good) < len(record):
+            raise _refusal(status)
+
+    for status in (422, 400):
+        stored.clear()
+        writer = _make_writer(monkeypatch)
+
+        with patch("writer.influx_writer.InfluxDBClientAsync", return_value=_influx_client(write)):
+            asyncio.run(writer.write_batch(messages))
+
+        assert stored == [0, 1, 2, 4], status
+        writer.kafka_consumer.commit.assert_called_once()
+        writer.kafka_consumer.seek.assert_not_called()
+
+def test_an_error_that_may_pass_is_retried(monkeypatch):
+    for status in (401, 404, 429, 503):
+        writer = _make_writer(monkeypatch)
+        messages = {TOPIC_PARTITION: [_Record(10, _telemetry(1))]}
+
+        with patch("writer.influx_writer.InfluxDBClientAsync", return_value=_influx_client(_refusal(status))):
+            asyncio.run(writer.write_batch(messages))
+
+        writer.kafka_consumer.seek.assert_called_once_with(TOPIC_PARTITION, 10)
+        writer.kafka_consumer.commit.assert_not_called()
 
 def test_batch_with_nothing_to_persist_still_commits(monkeypatch):
     # device:portnum_1 is in SKIP_PAYLOAD_KINDS, so the batch yields no points.

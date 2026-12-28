@@ -77,6 +77,14 @@ class TestFlatValue:
     def test_a_short_flat_stretch_raises_nothing(self):
         assert _run(PatternDetector(_flat_config()), [21.0] * 10)["pending"] == []
 
+    def test_an_older_reading_does_not_raise_the_alarm_of_the_stretch(self):
+        # The stretch builds up with the detector off, so nothing was raised yet when it is turned on.
+        state = _run(PatternDetector({}), [21.0] * 76)
+
+        PatternDetector(_flat_config()).observe(_obs(5.0, 1_790_000_000.0), state, NOW_MS + 77 * 60_000)
+
+        assert state["pending"] == []
+
 
 class TestHoldAndRepeat:
     def test_release_sends_the_held_alarms_and_clears_the_hold(self):

@@ -36,6 +36,12 @@ def test_a_changed_value_starts_a_new_flat_stretch():
     assert state["since"] == 7 * HOUR
     assert flat_value_triggered(state, hours=12) is False
 
+def test_an_older_reading_leaves_the_flat_stretch_as_it_was():
+    state = _flat([(1.0, 20 * HOUR), (1.0, 21 * HOUR)])
+    before = dict(state)
+    for value in (1.0, 2.0):
+        assert track_flat(state, value, 5 * HOUR) == before
+
 def test_range_check_triggered_below_min():
     assert range_check_triggered(-5.0, min_value=0.0, max_value=100.0) is True
 
