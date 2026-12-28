@@ -122,6 +122,9 @@ class PatternDetector:
                 entry = {"streak": 0, "last_raised": None, "condition": None, "settings": settings}
             entries[rule["id"]] = entry
             if rule["detector"] == detectors.FLAT_VALUE:
+                if reading_time < flat["last"]:
+                    # An older reading is not part of the stretch, so it cannot raise its alarm.
+                    continue
                 holds = detectors.flat_value_triggered(flat, rule["duration_seconds"])
                 message = f"Value flat at {value} for {_span(flat['last'] - flat['since'])} ({flat['count']} readings)"
             else:
