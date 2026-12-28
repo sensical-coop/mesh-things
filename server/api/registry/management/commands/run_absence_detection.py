@@ -110,7 +110,8 @@ class Command(BaseCommand):
         """Email the owner of every device that publishes again after an emailed absence.
 
         Once per silence. A device no longer watched is forgotten without an email; one whose
-        email fails stays, and is tried again on the next check.
+        email fails, or whose absence is still held for a summary, stays with the time it came
+        back, and is tried again on the next check.
         """
         def replace(key: str, read: str, value: str = "") -> None:
             # The alarms consumer may have recorded a newer silence since, which stays.
@@ -127,17 +128,20 @@ class Command(BaseCommand):
             alarmed_ms = int(datetime.fromisoformat(silence["alarmed_at"]).timestamp() * 1000)
             if device.last_seen_ms is None or device.last_seen_ms <= alarmed_ms:
                 continue
+            # Kept with the time it came back, so that a later try does not report a longer silence.
+            silence.setdefault("back_at", datetime.fromtimestamp(device.last_seen_ms / 1000, timezone.utc).isoformat())
+            if silence.get("held"):
+                replace(key, read, json.dumps(silence))
+                continue
             registration = (
                 Device.objects.select_related("mesh__owner")
                 .filter(mesh_id=device.mesh_id, device_id=device.device_id).first()
             )
             owner = registration.mesh.owner if registration else None
             if owner is not None and owner.email and owner.is_active:
-                silence.setdefault("back_at", datetime.fromtimestamp(device.last_seen_ms / 1000, timezone.utc).isoformat())
                 try:
                     send_back_online_email(registration, silence, datetime.fromisoformat(silence["back_at"]))
                 except Exception as e:
-                    # Kept with the time it came back, so that a later try does not report a longer silence.
                     replace(key, read, json.dumps(silence))
                     log.warning("Back online email not sent, tried again next check", key=key, error=str(e))
                     continue

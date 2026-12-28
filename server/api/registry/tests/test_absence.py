@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import redis
 from django.core import mail
+from django.core.cache import cache
 from django.core.management import call_command
 from django.test import SimpleTestCase
 
@@ -243,21 +244,30 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         self.assertIn("after a silence of 45 min", email.body)
 
     def test_an_absence_first_emailed_in_a_summary_is_also_followed_up(self):
-        self.last_seen(at(9, 55))
-        self.check(at(10, 0))
-        [alarm] = self.check(at(10, 10))
-        with patch.object(email_health, "paused_until", return_value=at(10, 20) / 1000):
-            AlarmCommand._handle(alarm, now=at(10, 10) / 1000)
-        self.assertEqual(self.store.hgetall(ABSENCE_OPEN_KEY), {})
-        mail.outbox.clear()
-        AlarmCommand.flush_due_windows(now=at(10, 20) / 1000)
-        [summary] = mail.outbox
-        self.assertIn("Alarm summary", summary.subject)
+        """With when the device came back, whether that was before the summary or after it."""
+        for summary_at in (at(10, 20), at(11, 20)):
+            with self.subTest(summary_at=summary_at):
+                cache.clear()
+                mail.outbox.clear()
+                self.last_seen(at(9, 55))
+                self.check(at(10, 0))
+                [alarm] = self.check(at(10, 10))
+                with patch.object(email_health, "paused_until", return_value=summary_at / 1000):
+                    AlarmCommand._handle(alarm, now=at(10, 10) / 1000)
+                published = [at(10, 40), at(11, 15), at(11, 30)]
+                for seen in [t for t in published if t < summary_at]:
+                    self.last_seen(seen)
+                    self.check(seen + 1000)
+                self.assertEqual(mail.outbox, [])
 
-        self.last_seen(at(10, 40))
-        self.check(at(10, 41))
+                AlarmCommand.flush_due_windows(now=summary_at / 1000)
+                for seen in [t for t in published if t > summary_at]:
+                    self.last_seen(seen)
+                    self.check(seen + 1000)
 
-        self.assertIn("after a silence of 45 min", mail.outbox[-1].body)
+                summary, back = mail.outbox
+                self.assertIn("Alarm summary", summary.subject)
+                self.assertIn("after a silence of 45 min", back.body)
 
     def test_a_sent_email_is_not_repeated_when_recording_it_fails(self):
         self.silence_emailed()

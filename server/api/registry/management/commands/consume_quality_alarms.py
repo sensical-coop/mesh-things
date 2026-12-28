@@ -63,6 +63,7 @@ WINDOWS_KEY = "registry:alarm-windows"
 HELD_KEY_PREFIX = "registry:alarm-held:"
 ABSENCE_EMAILED_KEY_PREFIX = "registry:absence-emailed:"
 # Hash of device key -> the absence emailed for its current silence, until it publishes again.
+# Marked `held` while that email waits for a summary.
 ABSENCE_OPEN_KEY = "registry:absence-open"
 ABSENCE_EMAIL_INTERVAL_SECONDS = 24 * 3600
 # The last email time of each ongoing condition ("<window>|<detector>|<channel>"), and
@@ -280,6 +281,8 @@ class Command(BaseCommand):
         entry["last_message"] = event.get("message")
         if silence:
             entry["silence"] = silence
+            # Recorded now, so that the time the device comes back is known even if the summary is later.
+            r.hset(ABSENCE_OPEN_KEY, window, json.dumps({**silence, "held": True}))
         r.hset(key, field, json.dumps(entry))
 
     @staticmethod
@@ -395,6 +398,17 @@ class Command(BaseCommand):
             log.warning("Absence not remembered for its back online email", device_id=device.device_id, error=str(e))
 
     @staticmethod
+    def _release_silence(window: str) -> None:
+        """Allow the back online email of a silence, now that a summary has reported it."""
+        try:
+            r = redis_client()
+            silence = json.loads(r.hget(ABSENCE_OPEN_KEY, window) or "{}")
+            if silence.pop("held", False):
+                r.hset(ABSENCE_OPEN_KEY, window, json.dumps(silence))
+        except redis.RedisError as e:
+            log.warning("Absence not released for its back online email", window=window, error=str(e))
+
+    @staticmethod
     def _send_summary_email(window: str, held: dict, now: float | None = None) -> None:
         mesh_id, device_id = window.rsplit(":", 1)
         device = (
@@ -445,7 +459,8 @@ class Command(BaseCommand):
         log.info("Sent quality alarm summary", device_id=device.device_id, kinds=len(alarms))
         # A summary counts as emailing each of its conditions, so no reminder follows straight away.
         for alarm in alarms:
-            Command._open_silence(device, alarm.get("silence"))
+            if alarm.get("silence"):
+                Command._release_silence(window)
             Command._remember(
                 window,
                 {"detector": alarm["detector"], "channel": alarm["channel"], "triggered_at": alarm["first_triggered_at"]},
