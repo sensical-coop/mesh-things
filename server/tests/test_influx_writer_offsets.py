@@ -1,6 +1,7 @@
 """Offset handling for the InfluxDB writer."""
 import asyncio
 import json
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -87,7 +88,8 @@ def test_points_influxdb_refuses_are_left_out_and_not_retried(monkeypatch):
 
     async def write(bucket, record):
         # InfluxDB stores nothing of a request it cannot parse, and all but the refused points otherwise.
-        good = [p for p in record if "node_id=3" not in p.to_line_protocol()]
+        nodes = [int(re.search(r"node_id=(\d+)", p.to_line_protocol())[1]) for p in record]
+        good = [n for n in nodes if n != 3]
         if status == 422 or len(good) == len(record):
             stored.extend(good)
         if len(good) < len(record):
@@ -100,7 +102,7 @@ def test_points_influxdb_refuses_are_left_out_and_not_retried(monkeypatch):
         with patch("writer.influx_writer.InfluxDBClientAsync", return_value=_influx_client(write)):
             asyncio.run(writer.write_batch(messages))
 
-        assert len(stored) == 4, status
+        assert stored == [0, 1, 2, 4], status
         writer.kafka_consumer.commit.assert_called_once()
         writer.kafka_consumer.seek.assert_not_called()
 
