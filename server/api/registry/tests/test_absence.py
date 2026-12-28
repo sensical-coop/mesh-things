@@ -276,7 +276,7 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         self.check(at(10, 0))
         [alarm] = self.check(at(10, 10))
         AlarmCommand._handle(alarm)
-        self.assertIn("You will get an email when it publishes again", mail.outbox[-1].body)
+        self.assertIn("We will email you when it is back", mail.outbox[-1].body)
         mail.outbox.clear()
 
     def test_a_device_publishing_after_an_emailed_silence_is_reported_once(self):
@@ -289,8 +289,8 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         self.check(at(10, 42))
 
         [email] = mail.outbox
-        self.assertIn("Publishing again", email.subject)
-        self.assertIn("after a silence of 45 min", email.body)
+        self.assertTrue(email.subject.startswith("Back online - "), email.subject)
+        self.assertIn("after 45 minutes", email.body)
         self.assertEqual(self.store.hgetall(ABSENCE_OPEN_KEY), {})
 
     def test_a_silence_that_was_not_emailed_gets_no_email_when_it_ends(self):
@@ -315,7 +315,7 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         self.check(at(11, 41))
 
         [email] = mail.outbox
-        self.assertIn("after a silence of 45 min", email.body)
+        self.assertIn("after 45 minutes", email.body)
 
     def test_an_absence_first_emailed_in_a_summary_is_also_followed_up(self):
         self.last_seen(at(9, 55))
@@ -327,12 +327,12 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         mail.outbox.clear()
         AlarmCommand.flush_due_windows(now=at(10, 20) / 1000)
         [summary] = mail.outbox
-        self.assertIn("Alarm summary", summary.subject)
+        self.assertIn("could not email you about this", summary.body)
 
         self.last_seen(at(10, 40))
         self.check(at(10, 41))
 
-        self.assertIn("after a silence of 45 min", mail.outbox[-1].body)
+        self.assertIn("after 45 minutes", mail.outbox[-1].body)
 
     def test_a_sent_email_is_not_repeated_when_recording_it_fails(self):
         self.silence_emailed()
