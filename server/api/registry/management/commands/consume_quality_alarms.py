@@ -279,6 +279,9 @@ class Command(BaseCommand):
         entry["last_triggered_at"] = event.get("triggered_at")
         entry["last_value"] = event.get("value")
         entry["last_message"] = event.get("message")
+        if silence is None and json.loads(r.hget(ABSENCE_OPEN_KEY, window) or "{}").get("held"):
+            # The summary reports this later silence too, so the email that follows is about it.
+            silence = _silence(event)
         if silence:
             entry["silence"] = silence
             # Recorded now, so that the time the device comes back is known even if the summary is later.
