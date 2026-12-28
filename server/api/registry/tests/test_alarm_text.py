@@ -1,4 +1,6 @@
 """The words an alarm is reported with, from its rule and the event's value."""
+from datetime import datetime, timezone
+
 from django.test import SimpleTestCase
 
 from registry.alarm_text import alarm_sentence, alarm_title, duration, when_between
@@ -37,9 +39,12 @@ class AlarmTextTests(SimpleTestCase):
             (_rule("flat_value", "Wind direction", "deg", duration_seconds=900), 0, "Wind direction stuck at 0°",
              "The wind direction stayed at exactly 0° for at least 15 minutes, until 28 December at 10:21 UTC."),
             (_rule("completeness", "pH", "pH"), 0.497, "Missing pH readings",
-             "Only 50 % of the pH readings expected in the last 24 hours arrived."),
+             "Only 50 % of the pH readings expected in the last 24 hours arrived. We noticed on 28 December at 10:21 UTC."),
             (_rule("completeness"), 7260, "Missing temperature readings",
-             "No temperature readings arrived for 2 hours and 1 minute."),
+             "No temperature readings arrived for 2 hours and 1 minute. We noticed on 28 December at 10:21 UTC."),
+            # A 32-bit reading barely past the limit does not read as the limit.
+            (_rule("range", valid_max=40), 40.000003814697266, "Temperature above 40 °C",
+             "The temperature reached 40.0000038 °C on 28 December at 10:21 UTC. Your limit is 40 °C."),
             (_rule("absence", duration_seconds=900), 3600, "No readings for 1 hour",
              "We have not received any readings for 1 hour, since 28 December at 09:21 UTC."),
         ]
@@ -64,6 +69,11 @@ class AlarmTextTests(SimpleTestCase):
         self.assertEqual(
             alarm_sentence(silent, 3600, AT, dated=False), "No readings arrived for 1 hour, since 28 December at 09:21 UTC."
         )
+
+    def test_a_stuck_alarm_does_not_claim_a_duration_set_later(self):
+        stuck = _rule("flat_value", duration_seconds=86400, updated_at=datetime(2026, 12, 28, 10, 30, tzinfo=timezone.utc))
+
+        self.assertEqual(alarm_sentence(stuck, 20, AT, dated=False), "The temperature stayed at exactly 20 °C.")
 
     def test_durations_keep_their_two_largest_units(self):
         for seconds, words in (

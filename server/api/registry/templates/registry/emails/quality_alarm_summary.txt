@@ -3,7 +3,7 @@
 {% for line in lines %}{{ line }}
 {% endfor %}
 Device: {{ device_label }}
-Mesh:   {{ mesh_label }}
+Mesh:   {{ mesh_label }} ({{ mesh_link }})
 {% for alarm in alarms %}
 - {% if alarm.critical %}Critical: {% endif %}{{ alarm.title }}
   {{ alarm.text }}

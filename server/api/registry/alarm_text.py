@@ -50,23 +50,31 @@ def alarm_sentence(rule: AlarmRule, value: float | None, at: str | None, *, date
         return f"{said} for {duration(silent)}{since}."
 
     channel = _mid_sentence(_channel_name(rule))
+    moment = when(_time(at)) if dated else None
     if rule.detector == COMPLETENESS:
+        # Checked every so often, so this is not when the readings went missing.
+        noticed = f" We noticed on {moment}." if moment else ""
         if value is None:
-            return f"Some {channel} readings are missing."
+            return f"Some {channel} readings are missing.{noticed}"
         # A low share of the readings, or the seconds one gap lasted.
         if value <= 1:
             window = duration(COMPLETENESS_WINDOW_SECONDS)
-            return f"Only {value * 100:.0f} % of the {channel} readings expected in the last {window} arrived."
-        return f"No {channel} readings arrived for {duration(value)}."
+            return f"Only {value * 100:.0f} % of the {channel} readings expected in the last {window} arrived.{noticed}"
+        return f"No {channel} readings arrived for {duration(value)}.{noticed}"
 
-    moment = when(_time(at)) if dated else None
     if value is None:
         return f"The {channel} set off this alarm{f' on {moment}' if moment else ''}."
     reading = _amount(rule, value)
     if rule.detector == FLAT_VALUE:
         until = f", until {moment}" if moment else ""
-        return f"The {channel} stayed at exactly {reading} for at least {duration(rule.duration_seconds)}{until}."
+        raised = _time(at)
+        # A rule changed since the alarm may have another duration now.
+        changed = raised and rule.updated_at and rule.updated_at > raised
+        lasted = "" if changed else f" for at least {duration(rule.duration_seconds)}"
+        return f"The {channel} stayed at exactly {reading}{lasted}{until}."
     side, limit = _crossed(rule, value)
+    if side and reading == _amount(rule, limit):
+        reading = _amount(rule, value, digits=9)
     verb = "was still" if still else {"above": "reached", "below": "fell to"}.get(side, "was")
     sentence = f"The {channel} {verb} {reading}{f' on {moment}' if moment else ''}."
     # The limits may have changed since the alarm.
@@ -127,9 +135,9 @@ def _mid_sentence(name: str) -> str:
     return name[:1].lower() + name[1:] if word[1:].islower() else name
 
 
-def _amount(rule: AlarmRule, value: float) -> str:
-    # Six digits hide the noise of 32-bit readings (42.79999923706055) without rounding onto the limit.
-    number = f"{value:.0f}" if abs(value) >= 100_000 else f"{value:.6g}"
+def _amount(rule: AlarmRule, value: float, digits: int = 6) -> str:
+    # Six digits hide the noise of 32-bit readings (42.79999923706055), and nine tell any two of them apart.
+    number = f"{value:.0f}" if abs(value) >= 10 ** (digits - 1) else f"{value:.{digits}g}"
     unit = rule.measurement.measurement_type.native_unit
     if not unit or unit in UNITLESS:
         return number

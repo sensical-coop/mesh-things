@@ -164,6 +164,14 @@ class EmailPauseTests(RegistryTestCase):
         self.assertEqual(mail.outbox[0].extra_headers["Message-ID"], "<fixed.1@example.com>")
         self.assertEqual(mail.outbox[0].message()["Message-ID"], "<fixed.1@example.com>")
 
+    def test_a_line_break_in_a_name_does_not_stop_the_email(self):
+        send_templated_email(
+            "someone@example.com", "Air\r\nquality above 30", "password_reset",
+            {"name": "A", "reset_link": "x", "ttl_hours": 1},
+        )
+
+        self.assertEqual(mail.outbox[0].message()["Subject"], "Air quality above 30")
+
 
 class RecipientCapTests(RegistryTestCase):
     """No recipient gets more than the hourly cap of alarm emails."""

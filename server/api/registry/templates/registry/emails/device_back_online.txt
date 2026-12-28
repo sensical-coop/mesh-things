@@ -3,7 +3,7 @@
 {% for line in lines %}{{ line }}
 {% endfor %}
 Device: {{ device_label }}
-Mesh:   {{ mesh_label }}
+Mesh:   {{ mesh_label }} ({{ mesh_link }})
 
 Open device: {{ device_link }}
 {% if note %}
