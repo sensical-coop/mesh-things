@@ -1,5 +1,6 @@
 """Absence detection: the alarm timeline of one device, the command that runs it, and the email once it is back."""
 import json
+import uuid
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -13,7 +14,7 @@ from registry import email_health
 from registry.absence import Watched, due_alarms, silences
 from registry.management.commands.run_absence_detection import MEMORY_KEY, SEEDED_KEY, Command
 from registry.management.commands import run_absence_detection
-from registry.management.commands.consume_quality_alarms import ABSENCE_OPEN_KEY, redis_client
+from registry.management.commands.consume_quality_alarms import ABSENCE_EMAILED_KEY_PREFIX, ABSENCE_OPEN_KEY, redis_client
 from registry.management.commands.consume_quality_alarms import Command as AlarmCommand
 from registry.models import Device, DeviceTelemetryVariant, TelemetryVariant
 
@@ -238,6 +239,20 @@ class RunAbsenceDetectionTests(RegistryTestCase):
                 ]
         return times
 
+    def test_a_device_registered_again_does_not_end_its_predecessors_silence(self):
+        self.silence_emailed()
+        again = Device.objects.get(pk=self.device.pk)
+        self.device.delete()
+        again.pk = uuid.uuid4()
+        again.save(force_insert=True)
+        self.link = DeviceTelemetryVariant.objects.create(device=again, telemetry_variant=self.variant)
+
+        self.last_seen(at(10, 40))
+        self.check(at(10, 41))
+
+        self.assertEqual(mail.outbox, [])
+        self.assertEqual(self.store.hgetall(ABSENCE_OPEN_KEY), {})
+
     def test_a_silence_after_a_back_online_email_is_emailed_too(self):
         published = [at(8, 0), *range(at(10, 0), at(12, 0), 5 * MINUTE)]
 
@@ -393,4 +408,5 @@ class RunAbsenceDetectionTests(RegistryTestCase):
                     self.check(at(10, 41))
 
                 self.assertEqual(self.store.hget(ABSENCE_OPEN_KEY, key), newer)
+                self.assertTrue(self.store.exists(ABSENCE_EMAILED_KEY_PREFIX + key))
 

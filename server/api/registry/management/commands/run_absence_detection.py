@@ -39,6 +39,18 @@ redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
 return 1
 """
 
+# Counts a back online email that was sent, then forgets its silence and lets the next one be emailed,
+# unless a newer silence was recorded meanwhile. One script, so a failure cannot leave half of it done.
+RECORD_BACK_ONLINE = """
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', ARGV[3] - ARGV[4])
+redis.call('ZADD', KEYS[2], ARGV[3], ARGV[3])
+redis.call('EXPIRE', KEYS[2], ARGV[4])
+if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+redis.call('HDEL', KEYS[1], ARGV[1])
+redis.call('DEL', KEYS[3])
+return 1
+"""
+
 
 def watched_devices() -> list[Watched]:
     """Devices with absence detection on and an interval, with their last telemetry."""
@@ -154,6 +166,9 @@ class Command(BaseCommand):
                 Device.objects.select_related("mesh__owner")
                 .filter(mesh_id=device.mesh_id, device_id=device.device_id).first()
             )
+            if registration and silence.get("registration") not in (None, str(registration.pk)):
+                # Registered again under the same node number; the silence was its predecessor's.
+                registration = None
             owner = registration.mesh.owner if registration else None
             if owner is not None and owner.email and owner.is_active:
                 try:
@@ -163,12 +178,11 @@ class Command(BaseCommand):
                     log.warning("Back online email not sent, tried again next check", key=key, error=str(e))
                     continue
                 sent += 1
-                replace(key, read)
-                emailed = BACK_ONLINE_EMAILED_KEY_PREFIX + key
-                store.zadd(emailed, {str(now_ms): now_ms / 1000})
-                store.zremrangebyscore(emailed, "-inf", now_ms / 1000 - DAY_SECONDS)
-                store.expire(emailed, DAY_SECONDS)
-                store.delete(ABSENCE_EMAILED_KEY_PREFIX + key)
+                store.eval(
+                    RECORD_BACK_ONLINE, 3,
+                    ABSENCE_OPEN_KEY, BACK_ONLINE_EMAILED_KEY_PREFIX + key, ABSENCE_EMAILED_KEY_PREFIX + key,
+                    key, read, now_ms / 1000, DAY_SECONDS,
+                )
                 continue
             replace(key, read)
         return sent
