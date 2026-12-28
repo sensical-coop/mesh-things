@@ -15,7 +15,8 @@ device is no longer allowed, is not emailed, nor kept in a summary.
 
 Exceptions:
 - A `critical` alarm is emailed straight away, even during an open window, once per
-  rule and window. Further ones of the same rule wait for the summary.
+  rule and window. Further ones of the same rule wait for the summary. Emails about
+  critical alarms, summaries included, are not held back by the hourly cap.
 - `absence` is emailed straight away, even during an open window, since a
   device going silent alarms only once. At most one is emailed per rule per
   ABSENCE_EMAIL_INTERVAL_SECONDS; later ones are treated like `repeat`, so a
@@ -467,6 +468,7 @@ class Command(BaseCommand):
                 "reminder_hours": round(ALARM_REMINDER_SECONDS / 3600, 1),
             },
             throttled=True,
+            urgent=severity == CRITICAL,
         )
         log.info("Sent quality alarm email", detector=detector, device_id=device.device_id)
         if not reminder:
@@ -526,23 +528,26 @@ class Command(BaseCommand):
                 "title": f"[{severity}] {name or DETECTOR_SUBJECTS.get(alarm['detector'], 'Data quality alarm')}",
             })
         alarms.sort(key=lambda a: (a.get("severity") != CRITICAL, a["first_triggered_at"] or ""))
+        critical = alarms[0].get("severity") == CRITICAL
         for alarm in alarms:
             alarm["first_triggered_at"] = _when(alarm.get("first_triggered_at"))
             alarm["last_triggered_at"] = _when(alarm.get("last_triggered_at"))
 
         send_templated_email(
             to_email=owner.email,
-            subject=f"[Mesh Things] Alarm summary - {_device_label(device)}",
+            subject=f"[Mesh Things] {'Critical: ' if critical else ''}Alarm summary - {_device_label(device)}",
             template_name="quality_alarm_summary",
             context={
                 **_device_context(device),
                 "alarms": alarms,
+                "critical": critical,
                 "total": sum(a["count"] for a in alarms),
                 "details": _device_details(device),
                 "first_unsent": bool(redis_client().hget(RETRY_KEY_PREFIX + window, "first_unsent")),
             },
             message_id=Command._summary_message_id(window, held),
             throttled=True,
+            urgent=critical,
         )
         log.info("Sent quality alarm summary", device_id=device.device_id, kinds=len(alarms))
         # A summary counts as emailing each of its conditions, so no reminder follows straight away.

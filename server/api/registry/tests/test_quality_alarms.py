@@ -782,6 +782,7 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
 
         body = mail.outbox[1].body
+        self.assertEqual(mail.outbox[1].subject, "[Mesh Things] Critical: Alarm summary - greenhouse")
         self.assertLess(body.index("[Critical] Hot (range)"), body.index("[Warning] Warm (range)"))
         for left_out in ("Deleted since", "completeness", "Paused since", "flat_value"):
             self.assertNotIn(left_out, body)
@@ -886,6 +887,32 @@ class RecipientCapAlarmTests(RegistryTestCase):
         self.assertEqual(len(mail.outbox), 4)
         self.assertTrue(all("Alarm summary" in m.subject for m in mail.outbox[2:]))
         self.assertIn("could not be emailed when they happened", mail.outbox[2].body)
+
+    def test_critical_alarms_are_not_held_back_by_the_cap(self):
+        owner = self.create_owner(name="Alice", email="critical@example.com")
+        mesh = self.create_mesh(owner)
+        for device_id in range(1, 4):
+            self.create_node(owner, mesh, device_id=device_id, label=f"node {device_id}")
+        mail.outbox.clear()
+        rules = [_rule(mesh["id"], n, "range", "env.temperature", severity="critical") for n in (1, 2)]
+
+        with patch.dict("os.environ", {"REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "1"}), \
+                patch.object(email_health, "time") as clock:
+            clock.time.return_value = NOW
+            # The second one is held during an outage, so its summary goes out over the cap.
+            AlarmCommand._handle(_alarm_of(rules[0]), now=NOW)
+            with patch.object(EmailMultiAlternatives, "send", side_effect=SMTP_TIMEOUT):
+                AlarmCommand._handle(_alarm_of(rules[1]), now=NOW)
+            AlarmCommand.flush_due_windows(now=NOW + RETRY_MIN_SECONDS)
+            # A warning is held, and a critical alarm on the same device is not.
+            AlarmCommand._handle(_alarm(mesh["id"], 3), now=NOW)
+            AlarmCommand._handle(_alarm_of(_rule(mesh["id"], 3, "range", "env.humidity", severity="critical")), now=NOW)
+
+        self.assertEqual([m.subject for m in mail.outbox], [
+            "[Mesh Things] Critical: Sensor value is out of range - node 1",
+            "[Mesh Things] Critical: Alarm summary - node 2",
+            "[Mesh Things] Critical: Sensor value is out of range - node 3",
+        ])
 
 
 class EmailOutageTests(RegistryTestCase):

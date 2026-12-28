@@ -1,6 +1,6 @@
 {% extends "emails/base.html" %}
 {% block content %}
-{% if reminder %}{% include "emails/_chip.html" with label="Still active" tone="warning" %}{% else %}{% include "emails/_chip.html" with label="Alarm" tone="warning" %}{% endif %}
+{% if severity == "critical" %}{% include "emails/_chip.html" with label="Critical" tone="error" %} {% endif %}{% if reminder %}{% include "emails/_chip.html" with label="Still active" tone="warning" %}{% else %}{% include "emails/_chip.html" with label="Alarm" tone="warning" %}{% endif %}
 <h1 style="margin:12px 0 8px 0;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-0.02em;color:#1b1c1f;">{{ detector_summary }}</h1>
 <p style="margin:0;font-size:15px;line-height:22px;color:#1b1c1f;">Hi {{ name }}, {% if reminder %}a data-quality check is still triggered on {{ device_label }}{% if since %}, since {{ since }}{% endif %}.{% else %}a data-quality check was triggered on {{ device_label }}.{% endif %}</p>
 {% if message %}<p style="margin:16px 0 0 0;padding:12px 14px;border-radius:8px;background:#f6f6f6;font-size:14px;line-height:20px;color:#1b1c1f;">{{ message }}</p>{% endif %}

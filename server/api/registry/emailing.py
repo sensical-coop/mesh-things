@@ -89,6 +89,7 @@ def send_templated_email(
     context: dict,
     message_id: str | None = None,
     throttled: bool = False,
+    urgent: bool = False,
 ) -> None:
     """Render registry/emails/<template_name>.txt and send it, with an HTML part when
     registry/emails/<template_name>.html exists, recording whether the mail server took it.
@@ -98,6 +99,8 @@ def send_templated_email(
         throttled: Hold back while the mail server keeps failing, and count the email
             against its recipient's hourly cap. Only for callers that keep what was not
             sent and try again later, as the alarm emails do.
+        urgent: With `throttled`, send the email even over the hourly cap. It still counts
+            against it.
 
     Raises:
         EmailPaused: With `throttled`, the email was not tried.
@@ -112,7 +115,7 @@ def send_templated_email(
             paused = capped = None
         if paused is not None:
             raise EmailPaused(paused)
-        if capped is not None:
+        if capped is not None and not urgent:
             raise EmailPaused(capped, f"for {to_email}, who reached the hourly cap")
     context = {"subject": subject, **context}
     message = HtmlEmail(
