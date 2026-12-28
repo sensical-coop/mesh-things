@@ -12,7 +12,11 @@ from django.db.models import Max, Q
 from kafka import KafkaProducer
 
 from registry.absence import Watched, due_alarms, silences
-from registry.management.commands.consume_quality_alarms import ABSENCE_OPEN_KEY, send_back_online_email
+from registry.management.commands.consume_quality_alarms import (
+    ABSENCE_OPEN_KEY,
+    send_back_online_email,
+    summary_reports_silence,
+)
 from registry.models import Device
 
 log = structlog.get_logger()
@@ -130,7 +134,7 @@ class Command(BaseCommand):
                 continue
             # Kept with the time it came back, so that a later try does not report a longer silence.
             silence.setdefault("back_at", datetime.fromtimestamp(device.last_seen_ms / 1000, timezone.utc).isoformat())
-            if silence.get("held"):
+            if summary_reports_silence(store, key):
                 replace(key, read, json.dumps(silence))
                 continue
             registration = (

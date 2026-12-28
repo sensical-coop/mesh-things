@@ -290,6 +290,22 @@ class RunAbsenceDetectionTests(RegistryTestCase):
 
         self.assertIn("after a silence of 1 h 10 min", mail.outbox[1].body)
 
+    def test_a_held_silence_whose_record_is_missing_is_recorded_with_its_summary(self):
+        cache.clear()
+        mail.outbox.clear()
+        self.last_seen(at(9, 55))
+        self.check(at(10, 0))
+        [alarm] = self.check(at(10, 10))
+        with patch.object(email_health, "paused_until", return_value=at(10, 20) / 1000):
+            AlarmCommand._handle(alarm, now=at(10, 10) / 1000)
+        self.store.delete(ABSENCE_OPEN_KEY)
+
+        AlarmCommand.flush_due_windows(now=at(10, 20) / 1000)
+        self.last_seen(at(10, 40))
+        self.check(at(10, 41))
+
+        self.assertIn("after a silence of 45 min", mail.outbox[1].body)
+
     def test_a_sent_email_is_not_repeated_when_recording_it_fails(self):
         self.silence_emailed()
         self.last_seen(at(10, 40))
