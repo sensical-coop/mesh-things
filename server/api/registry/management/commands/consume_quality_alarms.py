@@ -15,8 +15,9 @@ closes. A cooldown of 0 emails every alarm.
 Exceptions:
 - `absence` is emailed straight away, even during an open window, since a
   device going silent alarms only once. At most one is emailed per device per
-  ABSENCE_EMAIL_INTERVAL_SECONDS; later ones are treated like `repeat`, so a
-  device publishing slower than configured does not email all day.
+  ABSENCE_EMAIL_INTERVAL_SECONDS, unless its owner was told in between that it
+  publishes again; later ones are treated like `repeat`, so a device publishing
+  slower than configured does not email all day.
 - Alarms marked `repeat` re-raise a condition already emailed when it started.
   They are counted in an open window's summary. Outside a window, one is emailed
   as a reminder once REGISTRY__ALARM_REMINDER_HOURS (default 24, 0 for never)
@@ -63,8 +64,12 @@ WINDOWS_KEY = "registry:alarm-windows"
 HELD_KEY_PREFIX = "registry:alarm-held:"
 ABSENCE_EMAILED_KEY_PREFIX = "registry:absence-emailed:"
 # Hash of device key -> the absence emailed for its current silence, until it publishes again.
+# While that email waits for a summary, summary_reports_silence is true.
 ABSENCE_OPEN_KEY = "registry:absence-open"
 ABSENCE_EMAIL_INTERVAL_SECONDS = 24 * 3600
+# Sorted set per device of when its back online emails were sent, at most BACK_ONLINE_EMAILS_PER_DAY a day.
+BACK_ONLINE_EMAILED_KEY_PREFIX = "registry:absence-back-emailed:"
+BACK_ONLINE_EMAILS_PER_DAY = 3
 # The last email time of each ongoing condition ("<window>|<detector>|<channel>"), and
 # the time it started. Refreshed by its hourly re-raises, so it lapses once they stop.
 CONDITION_KEY_PREFIX = "registry:alarm-condition:"
@@ -278,9 +283,14 @@ class Command(BaseCommand):
         entry["last_triggered_at"] = event.get("triggered_at")
         entry["last_value"] = event.get("value")
         entry["last_message"] = event.get("message")
+        if silence is None and "silence" in entry:
+            # The summary reports this later silence too, so the email that follows is about it.
+            silence = _silence(event)
         if silence:
             entry["silence"] = silence
         r.hset(key, field, json.dumps(entry))
+        # Recorded now, so that the time the device comes back is known even if the summary is later.
+        Command._open_silence(window, silence, registration)
 
     @staticmethod
     def flush_due_windows(now: float | None = None) -> None:
@@ -381,18 +391,24 @@ class Command(BaseCommand):
         )
         log.info("Sent quality alarm email", detector=detector, device_id=device.device_id)
         if not reminder:
-            Command._open_silence(device, _silence(event))
+            Command._open_silence(f"{device.mesh_id}:{device.device_id}", _silence(event), str(device.pk))
 
     @staticmethod
-    def _open_silence(device: Device, silence: dict | None) -> None:
-        """Remember a silence its owner was emailed about, to tell them when the device publishes again."""
+    def _open_silence(window: str, silence: dict | None, registration: str) -> None:
+        """Remember a silence its owner is emailed about, to tell them when the device publishes again.
+
+        A silence remembered already keeps the time the device came back.
+        """
         if not silence:
             return
         try:
-            redis_client().hset(ABSENCE_OPEN_KEY, f"{device.mesh_id}:{device.device_id}", json.dumps(silence))
+            r = redis_client()
+            known = json.loads(r.hget(ABSENCE_OPEN_KEY, window) or "null")
+            if known is None or known["alarmed_at"] < silence["alarmed_at"]:
+                r.hset(ABSENCE_OPEN_KEY, window, json.dumps({**silence, "registration": registration}))
         except redis.RedisError as e:
-            # The absence email went out; only the one saying it is back is lost.
-            log.warning("Absence not remembered for its back online email", device_id=device.device_id, error=str(e))
+            # The absence is emailed or held already; only the email saying it is back is lost.
+            log.warning("Absence not remembered for its back online email", window=window, error=str(e))
 
     @staticmethod
     def _send_summary_email(window: str, held: dict, now: float | None = None) -> None:
@@ -445,12 +461,18 @@ class Command(BaseCommand):
         log.info("Sent quality alarm summary", device_id=device.device_id, kinds=len(alarms))
         # A summary counts as emailing each of its conditions, so no reminder follows straight away.
         for alarm in alarms:
-            Command._open_silence(device, alarm.get("silence"))
+            # Recorded when it was held, unless that failed or an older version held it.
+            Command._open_silence(window, alarm.get("silence"), str(device.pk))
             Command._remember(
                 window,
                 {"detector": alarm["detector"], "channel": alarm["channel"], "triggered_at": alarm["first_triggered_at"]},
                 time.time() if now is None else now,
             )
+
+
+def summary_reports_silence(store: redis.Redis, window: str) -> bool:
+    """Whether a summary still to be sent is the email that reports a device's silence."""
+    return any("silence" in json.loads(entry) for entry in store.hvals(HELD_KEY_PREFIX + window))
 
 
 def _silence(event: dict) -> dict | None:

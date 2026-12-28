@@ -1,9 +1,12 @@
 """Absence detection: the alarm timeline of one device, the command that runs it, and the email once it is back."""
+import json
+import uuid
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import redis
 from django.core import mail
+from django.core.cache import cache
 from django.core.management import call_command
 from django.test import SimpleTestCase
 
@@ -11,7 +14,7 @@ from registry import email_health
 from registry.absence import Watched, due_alarms, silences
 from registry.management.commands.run_absence_detection import MEMORY_KEY, SEEDED_KEY, Command
 from registry.management.commands import run_absence_detection
-from registry.management.commands.consume_quality_alarms import ABSENCE_OPEN_KEY, redis_client
+from registry.management.commands.consume_quality_alarms import ABSENCE_EMAILED_KEY_PREFIX, ABSENCE_OPEN_KEY, redis_client
 from registry.management.commands.consume_quality_alarms import Command as AlarmCommand
 from registry.models import Device, DeviceTelemetryVariant, TelemetryVariant
 
@@ -218,6 +221,54 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         self.assertIn("after a silence of 45 min", email.body)
         self.assertEqual(self.store.hgetall(ABSENCE_OPEN_KEY), {})
 
+    def outbox_over(self, published, until):
+        """The emails, as `S` for silent and `B` for back, with a check every minute and these readings."""
+        cache.clear()
+        mail.outbox.clear()
+        self.last_seen(published[0])
+        times = []
+        with patch.object(email_health, "paused_until", return_value=None):
+            for now in range(published[0], until, MINUTE):
+                if now in published:
+                    self.last_seen(now)
+                sent = len(mail.outbox)
+                for alarm in self.check(now):
+                    AlarmCommand._handle(alarm, now=now / 1000)
+                times += [
+                    ("B" if "Publishing again" in email.subject else "S") + hhmm(now) for email in mail.outbox[sent:]
+                ]
+        return times
+
+    def test_a_device_registered_again_does_not_end_its_predecessors_silence(self):
+        self.silence_emailed()
+        again = Device.objects.get(pk=self.device.pk)
+        self.device.delete()
+        again.pk = uuid.uuid4()
+        again.save(force_insert=True)
+        self.link = DeviceTelemetryVariant.objects.create(device=again, telemetry_variant=self.variant)
+
+        self.last_seen(at(10, 40))
+        self.check(at(10, 41))
+
+        self.assertEqual(mail.outbox, [])
+        self.assertEqual(self.store.hgetall(ABSENCE_OPEN_KEY), {})
+
+    def test_a_silence_after_a_back_online_email_is_emailed_too(self):
+        published = [at(8, 0), *range(at(10, 0), at(12, 0), 5 * MINUTE)]
+
+        self.assertEqual(self.outbox_over(published, at(20, 0)), ["S08:15", "B10:00", "S12:10"])
+
+    def test_a_device_slower_than_configured_does_not_email_all_day(self):
+        """Its last email says it is silent, until it publishes steadily and a day has passed."""
+        steady = range(at(20, 0), at(36, 0), 5 * MINUTE)
+        published = [*range(at(1, 0), at(20, 0), 60 * MINUTE), *steady]
+
+        self.assertEqual(
+            self.outbox_over(published, at(36, 0)),
+            ["S01:15", "B02:00", "S02:15", "B03:00", "S03:15", "B04:00", "S04:15", "B26:01"],
+        )
+        self.assertIn("after a silence of 1 h 0 min", mail.outbox[-1].body)
+
     def test_a_silence_that_was_not_emailed_gets_no_email_when_it_ends(self):
         self.last_seen(at(9, 55))
         self.check(at(10, 0))
@@ -243,21 +294,91 @@ class RunAbsenceDetectionTests(RegistryTestCase):
         self.assertIn("after a silence of 45 min", email.body)
 
     def test_an_absence_first_emailed_in_a_summary_is_also_followed_up(self):
+        """With when the device came back, whether that was before the summary or after it."""
+        for summary_at in (at(10, 20), at(11, 20)):
+            with self.subTest(summary_at=summary_at):
+                cache.clear()
+                mail.outbox.clear()
+                self.last_seen(at(9, 55))
+                self.check(at(10, 0))
+                [alarm] = self.check(at(10, 10))
+                with patch.object(email_health, "paused_until", return_value=summary_at / 1000):
+                    AlarmCommand._handle(alarm, now=at(10, 10) / 1000)
+                published = [at(10, 40), at(11, 15), at(11, 30)]
+                for seen in [t for t in published if t < summary_at]:
+                    self.last_seen(seen)
+                    self.check(seen + 1000)
+                self.assertEqual(mail.outbox, [])
+
+                AlarmCommand.flush_due_windows(now=summary_at / 1000)
+                for seen in [t for t in published if t > summary_at]:
+                    self.last_seen(seen)
+                    self.check(seen + 1000)
+
+                summary, back = mail.outbox
+                self.assertIn("Alarm summary", summary.subject)
+                self.assertIn("after a silence of 45 min", back.body)
+
+    def test_a_second_silence_before_the_summary_is_the_one_followed_up(self):
+        cache.clear()
+        mail.outbox.clear()
+        self.last_seen(at(9, 55))
+        self.check(at(10, 0))
+        with patch.object(email_health, "paused_until", return_value=at(11, 20) / 1000):
+            for alarmed, back in ((at(10, 10), at(10, 20)), (at(10, 55), None)):
+                [alarm] = self.check(alarmed)
+                AlarmCommand._handle(alarm, now=alarmed / 1000)
+                if back:
+                    self.last_seen(back)
+                    self.check(back + 1000)
+
+        AlarmCommand.flush_due_windows(now=at(11, 20) / 1000)
+        self.check(at(11, 21))
+        self.assertEqual(len(mail.outbox), 1)
+        self.last_seen(at(11, 30))
+        self.check(at(11, 31))
+
+        self.assertIn("after a silence of 1 h 10 min", mail.outbox[1].body)
+
+    def test_a_held_silence_that_was_not_recorded_is_recorded_with_its_summary(self):
+        older = json.dumps({"silent_since": "1970-01-01T08:00:00+00:00", "alarmed_at": "1970-01-01T08:15:00+00:00"})
+        for left in (None, older):
+            with self.subTest(left=left):
+                cache.clear()
+                mail.outbox.clear()
+                self.last_seen(at(9, 55))
+                self.check(at(10, 0))
+                [alarm] = self.check(at(10, 10))
+                with patch.object(email_health, "paused_until", return_value=at(10, 20) / 1000):
+                    AlarmCommand._handle(alarm, now=at(10, 10) / 1000)
+                [key] = self.store.hkeys(ABSENCE_OPEN_KEY)
+                self.store.delete(ABSENCE_OPEN_KEY)
+                if left:
+                    self.store.hset(ABSENCE_OPEN_KEY, key, left)
+
+                AlarmCommand.flush_due_windows(now=at(10, 20) / 1000)
+                self.last_seen(at(10, 40))
+                self.check(at(10, 41))
+
+                self.assertIn("after a silence of 45 min", mail.outbox[1].body)
+
+    def test_an_alarm_read_twice_keeps_the_time_the_device_came_back(self):
+        cache.clear()
+        mail.outbox.clear()
         self.last_seen(at(9, 55))
         self.check(at(10, 0))
         [alarm] = self.check(at(10, 10))
-        with patch.object(email_health, "paused_until", return_value=at(10, 20) / 1000):
+        with patch.object(email_health, "paused_until", return_value=at(11, 20) / 1000):
             AlarmCommand._handle(alarm, now=at(10, 10) / 1000)
-        self.assertEqual(self.store.hgetall(ABSENCE_OPEN_KEY), {})
-        mail.outbox.clear()
-        AlarmCommand.flush_due_windows(now=at(10, 20) / 1000)
-        [summary] = mail.outbox
-        self.assertIn("Alarm summary", summary.subject)
+            self.last_seen(at(10, 40))
+            self.check(at(10, 41))
+            AlarmCommand._handle(alarm, now=at(10, 42) / 1000)
 
-        self.last_seen(at(10, 40))
-        self.check(at(10, 41))
+        AlarmCommand.flush_due_windows(now=at(11, 20) / 1000)
+        self.last_seen(at(11, 30))
+        self.check(at(11, 31))
 
-        self.assertIn("after a silence of 45 min", mail.outbox[-1].body)
+        self.assertIn("after a silence of 45 min", mail.outbox[1].body)
 
     def test_a_sent_email_is_not_repeated_when_recording_it_fails(self):
         self.silence_emailed()
@@ -287,4 +408,5 @@ class RunAbsenceDetectionTests(RegistryTestCase):
                     self.check(at(10, 41))
 
                 self.assertEqual(self.store.hget(ABSENCE_OPEN_KEY, key), newer)
+                self.assertTrue(self.store.exists(ABSENCE_EMAILED_KEY_PREFIX + key))
 

@@ -11,13 +11,21 @@ from django.db import close_old_connections
 from django.db.models import Max, Q
 from kafka import KafkaProducer
 
-from registry.absence import Watched, due_alarms, silences
-from registry.management.commands.consume_quality_alarms import ABSENCE_OPEN_KEY, send_back_online_email
+from registry.absence import Watched, due_alarms, silence_ms, silences
+from registry.management.commands.consume_quality_alarms import (
+    ABSENCE_EMAILED_KEY_PREFIX,
+    ABSENCE_OPEN_KEY,
+    BACK_ONLINE_EMAILED_KEY_PREFIX,
+    BACK_ONLINE_EMAILS_PER_DAY,
+    send_back_online_email,
+    summary_reports_silence,
+)
 from registry.models import Device
 
 log = structlog.get_logger()
 
 CHECK_SECONDS = 60
+DAY_SECONDS = 24 * 3600
 # Hash of device key -> {"last_alarm", "alarmed_for"}, kept across restarts.
 MEMORY_KEY = "registry:absence"
 # Set once the memory has been seeded with the silences found on the first run.
@@ -28,6 +36,18 @@ REPLACE_IF_UNCHANGED = """
 if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
 if ARGV[3] == '' then return redis.call('HDEL', KEYS[1], ARGV[1]) end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
+return 1
+"""
+
+# Counts a back online email that was sent, then forgets its silence and lets the next one be emailed,
+# unless a newer silence was recorded meanwhile. One script, so a failure cannot leave half of it done.
+RECORD_BACK_ONLINE = """
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', ARGV[3] - ARGV[4])
+redis.call('ZADD', KEYS[2], ARGV[3], ARGV[3])
+redis.call('EXPIRE', KEYS[2], ARGV[4])
+if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+redis.call('HDEL', KEYS[1], ARGV[1])
+redis.call('DEL', KEYS[3])
 return 1
 """
 
@@ -102,15 +122,18 @@ class Command(BaseCommand):
         stale = set(memory) - {device.key for device in devices}
         if stale:
             store.hdel(MEMORY_KEY, *stale)
-        Command.send_back_online(store, devices)
+        Command.send_back_online(store, devices, now_ms)
         return alarms
 
     @staticmethod
-    def send_back_online(store, devices: list[Watched]) -> int:
+    def send_back_online(store, devices: list[Watched], now_ms: int) -> int:
         """Email the owner of every device that publishes again after an emailed absence.
 
         Once per silence. A device no longer watched is forgotten without an email; one whose
-        email fails stays, and is tried again on the next check.
+        email fails, whose absence is still held for a summary, or whose owner was told
+        BACK_ONLINE_EMAILS_PER_DAY times in a day, stays with the time it came back, and is
+        tried again on the next check. Once the email is sent, the next silence can be emailed
+        too, so the last email always says how the device is.
         """
         def replace(key: str, read: str, value: str = "") -> None:
             # The alarms consumer may have recorded a newer silence since, which stays.
@@ -127,20 +150,39 @@ class Command(BaseCommand):
             alarmed_ms = int(datetime.fromisoformat(silence["alarmed_at"]).timestamp() * 1000)
             if device.last_seen_ms is None or device.last_seen_ms <= alarmed_ms:
                 continue
+            if now_ms - device.last_seen_ms >= silence_ms(device.interval_seconds):
+                # Silent again before its owner was told it was back, so the email will be about this silence.
+                silence.pop("back_at", None)
+                silence["silent_since"] = datetime.fromtimestamp(device.last_seen_ms / 1000, timezone.utc).isoformat()
+                replace(key, read, json.dumps(silence))
+                continue
+            # Kept with the time it came back, so that a later try does not report a longer silence.
+            silence.setdefault("back_at", datetime.fromtimestamp(device.last_seen_ms / 1000, timezone.utc).isoformat())
+            recent = store.zcount(BACK_ONLINE_EMAILED_KEY_PREFIX + key, now_ms / 1000 - DAY_SECONDS, "+inf")
+            if recent >= BACK_ONLINE_EMAILS_PER_DAY or summary_reports_silence(store, key):
+                replace(key, read, json.dumps(silence))
+                continue
             registration = (
                 Device.objects.select_related("mesh__owner")
                 .filter(mesh_id=device.mesh_id, device_id=device.device_id).first()
             )
+            if registration and silence.get("registration") not in (None, str(registration.pk)):
+                # Registered again under the same node number; the silence was its predecessor's.
+                registration = None
             owner = registration.mesh.owner if registration else None
             if owner is not None and owner.email and owner.is_active:
-                silence.setdefault("back_at", datetime.fromtimestamp(device.last_seen_ms / 1000, timezone.utc).isoformat())
                 try:
                     send_back_online_email(registration, silence, datetime.fromisoformat(silence["back_at"]))
                 except Exception as e:
-                    # Kept with the time it came back, so that a later try does not report a longer silence.
                     replace(key, read, json.dumps(silence))
                     log.warning("Back online email not sent, tried again next check", key=key, error=str(e))
                     continue
                 sent += 1
+                store.eval(
+                    RECORD_BACK_ONLINE, 3,
+                    ABSENCE_OPEN_KEY, BACK_ONLINE_EMAILED_KEY_PREFIX + key, ABSENCE_EMAILED_KEY_PREFIX + key,
+                    key, read, now_ms / 1000, DAY_SECONDS,
+                )
+                continue
             replace(key, read)
         return sent
