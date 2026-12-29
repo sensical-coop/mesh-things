@@ -10,6 +10,7 @@
 # The workflow passes the commit to deploy as its command. The checkout moves to that commit,
 # so the compose files match the images. Once /health answers, the commit and the images'
 # digests are recorded as the last verified release; if it does not, that release goes back.
+# The first run on a server has none to go back to, so deploy the commit it already runs.
 # Migrations are not undone by going back, so a release that migrated stays migrated.
 set -euo pipefail
 
@@ -91,10 +92,15 @@ run() {
   for i in "${!VARIABLES[@]}"; do
     set_env "${VARIABLES[i]}" "${@:i+1:1}" || return 1
   done
-  # Compose pulls whatever else is missing.
-  docker compose up -d --no-build --wait --wait-timeout 300 || return 1
+  # Compose pulls whatever else is missing, and removes services the commit does not have.
+  docker compose up -d --no-build --remove-orphans --wait --wait-timeout 300 || return 1
   curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
     --retry 10 --retry-all-errors --retry-delay 3 --retry-max-time 90 -o /dev/null "$HEALTH"
+}
+
+# Prints the digest an image can be pulled again by, or fails when it has none.
+digest() {
+  docker inspect --format '{{index .RepoDigests 0}}' "$1" | grep '@sha256:'
 }
 
 release=("${IMAGES[@]/#/$REGISTRY-}")
@@ -111,13 +117,15 @@ fi
 
 previous=$(cat "$VERIFIED" 2>/dev/null || true)
 if run "$SHA" "${release[@]}"; then
-  {
-    printf '%s' "$SHA"
-    for image in "${release[@]}"; do
-      printf ' %s' "$(docker inspect --format '{{index .RepoDigests 0}}' "$image")"
-    done
-    echo
-  } > "$VERIFIED.tmp"
+  record=$SHA
+  for image in "${release[@]}"; do
+    if ! found=$(digest "$image"); then
+      echo "${SERVER^} API runs $SHA, but $image has no digest, so it was not recorded" >&2
+      exit 1
+    fi
+    record+=" $found"
+  done
+  echo "$record" > "$VERIFIED.tmp"
   mv "$VERIFIED.tmp" "$VERIFIED"
   echo "${SERVER^} API runs $SHA"
   # Unused published images only; the last verified ones can be pulled again by their digests.

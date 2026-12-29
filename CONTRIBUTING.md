@@ -100,6 +100,8 @@ Before you approve it, go through the deploy comments of every pull request in t
 
 Once it is approved, the deploy script on the server backs up the database, moves the checkout to the commit, runs its images, and checks `/health`. If the check fails, it goes back to the last release that passed. Migrations are not undone, so a change that needs a migration reversed is fixed forward, or restored from that backup.
 
+The first run on a server has no earlier release to go back to. Use it for the commit the server already runs.
+
 ### Staging
 
 Staging deploys itself, with the same script and without an approval or a backup. Every push to `develop` runs the Deploy staging workflow, for the `api` and `pipeline` images, the ones staging's lite profile runs.
@@ -108,14 +110,18 @@ A deploy comment still lists what staging needs beyond that, such as a new `.env
 
 ### By hand
 
-To deploy a commit again, run its workflow by hand from the Actions tab. A commit whose compose files have no image settings, or one that GitHub cannot build, is built on the server. On production the folder is `~/meshtastic-things`, the lock is `~/.deploy-production-api.lock`, and `QUALITY_WORKER_IMAGE` is blanked as well:
+To deploy a commit again, run its workflow by hand from the Actions tab. A commit whose compose files have no image settings, or one that GitHub cannot build, is built on the server. Blank image settings build there again:
 
 ```sh
+# Staging
 cd ~/mesh-things
 flock ~/.deploy-staging-api.lock sh -c 'git checkout <commit> && sed -i "s|^API_IMAGE=.*|API_IMAGE=|; s|^PIPELINE_IMAGE=.*|PIPELINE_IMAGE=|" .env && docker compose up -d --build'
-```
 
-Blank image settings build on the server again.
+# Production
+cd ~/meshtastic-things
+./scripts/backup.sh postgres
+flock ~/.deploy-production-api.lock sh -c 'git checkout <commit> && sed -i "s|^API_IMAGE=.*|API_IMAGE=|; s|^PIPELINE_IMAGE=.*|PIPELINE_IMAGE=|; s|^QUALITY_WORKER_IMAGE=.*|QUALITY_WORKER_IMAGE=|" .env && docker compose up -d --build'
+```
 
 - **API.** `registry_api` applies migrations and seeds the catalog when it starts, so there are no separate `manage.py` steps unless the deploy comment lists one.
 - **Monitor.** The monitor runs on its own machine. There, run `git pull`, then `docker compose -f compose/monitor.yml -f compose/monitor.caddy.yml --env-file monitor.env --profile monitor up -d --build`.
