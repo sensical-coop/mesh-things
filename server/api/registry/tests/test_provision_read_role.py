@@ -53,6 +53,9 @@ class GrantsTests(SimpleTestCase):
             assert table not in TABLE_GRANTS
             assert table not in COLUMN_GRANTS
 
+    def test_the_keys_that_sign_callers_in_are_readable(self):
+        assert "api_keys" in TABLE_GRANTS
+
     def test_operator_requests_are_not_readable(self):
         """Readings never needs them, and they hold requesters' reasons."""
         assert "operator_requests" not in TABLE_GRANTS

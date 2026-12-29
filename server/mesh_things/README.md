@@ -16,7 +16,7 @@ pip install mesh-things[codec]       # MQTT envelope parsing and channel decrypt
 
 ## Getting started
 
-To connect, you need the address of your instance and, for anything that is not public, an API key. You receive the key when you sign up (see `registry_create_owner.py` in the [examples](examples/README.md)). You can pass both directly, or set `MESH_THINGS_URL` and `MESH_THINGS_API_KEY` once in your environment:
+To connect, you need the address of your instance and, for anything that is not public, an API key. You receive a key when you sign up, and can create more (see `registry_create_owner.py` and `registry_api_keys.py` in the [examples](examples/README.md)). You can pass both directly, or set `MESH_THINGS_URL` and `MESH_THINGS_API_KEY` once in your environment:
 
 ```python
 from mesh_things.client import MeshThings

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.11.0"
+    "version": "0.12.0"
   },
   "paths": {
     "/algorithms": {
@@ -2373,7 +2373,7 @@
       },
       "put": {
         "operationId": "operator_requests_update",
-        "description": "Approve or reject a pending operator request. Superusers only.\n\nApproving makes the requester an operator. The requester is emailed\nthe decision, and the decision stands even if that email fails.\n\nArgs:\n    decision: `approve` or `reject`. Required.\n    note: Message to the requester, included in the email. Optional.",
+        "description": "Approve or reject a pending operator request. Superusers only.\n\nApproving makes the requester an operator. The requester is emailed\nthe decision, and the decision stands even if that email fails. Refused\nto an API key that expires.\n\nArgs:\n    decision: `approve` or `reject`. Required.\n    note: Message to the requester, included in the email. Optional.",
         "parameters": [
           {
             "in": "path",
@@ -2464,7 +2464,7 @@
       },
       "post": {
         "operationId": "owners_create",
-        "description": "Register an owner, sign it in and return its API key.\n\nSigning up accepts the current account terms, which are recorded. The\nkey is for scripts and is shown in this response only; it cannot be\nretrieved again afterwards. A browser uses the session cookie set by\nthis response instead. A new owner stays inactive until its email\naddress is verified, and until then can only reach its own account.\n\nArgs:\n    terms_version: The `version` of the account terms accepted, as\n        served by the terms endpoint. Required, and refused once the\n        terms have changed, unless the instance does not enforce terms.\n    terms_locale: Locale the terms were shown in, `en` or `es`. Defaults\n        to `en`.\n    next: Frontend page the verification link leads to once the email is\n        verified. Optional, and limited to the pages the instance allows,\n        such as `/start`.",
+        "description": "Register an owner, sign it in and return its API key.\n\nSigning up accepts the current account terms, which are recorded. The\nkey is for scripts and never expires. It is shown in this response only\nand cannot be retrieved again. A browser uses the session cookie set by\nthis response instead. A new owner stays inactive until its email\naddress is verified, and until then can only reach its own account.\n\nArgs:\n    terms_version: The `version` of the account terms accepted, as\n        served by the terms endpoint. Required, and refused once the\n        terms have changed, unless the instance does not enforce terms.\n    terms_locale: Locale the terms were shown in, `en` or `es`. Defaults\n        to `en`.\n    next: Frontend page the verification link leads to once the email is\n        verified. Optional, and limited to the pages the instance allows,\n        such as `/start`.",
         "tags": [
           "owners"
         ],
@@ -2553,7 +2553,7 @@
       },
       "put": {
         "operationId": "owners_update",
-        "description": "Change an owner's role. Superusers only.\n\nArgs:\n    role: `member`, the default, or `operator`, which may also manage\n        sources and archive devices. Granting `operator` also approves any\n        pending operator request from this owner, without emailing them.\n        Taking it away stops archiving the owner's devices, and the role\n        is kept if the pipeline cannot be told.",
+        "description": "Change an owner's role. Superusers only, and refused to an API key that expires.\n\nArgs:\n    role: `member`, the default, or `operator`, which may also manage\n        sources and archive devices. Granting `operator` also approves any\n        pending operator request from this owner, without emailing them.\n        Taking it away stops archiving the owner's devices, and the role\n        is kept if the pipeline cannot be told.",
         "parameters": [
           {
             "in": "path",
@@ -2900,7 +2900,7 @@
       },
       "put": {
         "operationId": "owners_me_update",
-        "description": "Update the authenticated owner's name, email address, or email preferences.\n\nChanging the email address deactivates the account until the new one\nis verified, and sends a fresh verification email.\n\nArgs:\n    alarm_email_cooldown_seconds: Length of a device's alarm window,\n        in seconds. The first alarm on a device is emailed straight\n        away; any further alarms on that device during the window are\n        sent as one summary when it ends. Accepts 0 (email on every\n        alarm, no summaries) up to 2592000 (30 days). Leave unset or\n        null to use the server default.\n    status_alerts_enabled: Email me when a source I created stays\n        disconnected or stops receiving messages, a sink I created\n        with meshes or devices attached has nobody connected, or a\n        device on a mesh I own runs a newer protocol than the mesh\n        declares. Defaults to false. Superusers are always emailed\n        about silent sources.\n    source_rate_alerts_enabled: Email me when a source I created\n        averages more messages per second over an hour than this\n        instance allows. Defaults to false. Superusers are always\n        emailed about busy sources.",
+        "description": "Update the authenticated owner's name, email address, or email preferences.\n\nChanging the email address deactivates the account until the new one\nis verified, and sends a fresh verification email. An API key that\nexpires cannot change it.\n\nArgs:\n    alarm_email_cooldown_seconds: Length of a device's alarm window,\n        in seconds. The first alarm on a device is emailed straight\n        away; any further alarms on that device during the window are\n        sent as one summary when it ends. Accepts 0 (email on every\n        alarm, no summaries) up to 2592000 (30 days). Leave unset or\n        null to use the server default.\n    status_alerts_enabled: Email me when a source I created stays\n        disconnected or stops receiving messages, a sink I created\n        with meshes or devices attached has nobody connected, or a\n        device on a mesh I own runs a newer protocol than the mesh\n        declares. Defaults to false. Superusers are always emailed\n        about silent sources.\n    source_rate_alerts_enabled: Email me when a source I created\n        averages more messages per second over an hour than this\n        instance allows. Defaults to false. Superusers are always\n        emailed about busy sources.",
         "tags": [
           "owners"
         ],
@@ -2965,10 +2965,122 @@
         }
       }
     },
+    "/owners/me/api-keys": {
+      "get": {
+        "operationId": "owners_me_api_keys_list",
+        "description": "List the authenticated owner's API keys, newest first.\n\nExpired keys are listed until they are revoked. The keys themselves are\nnever included.",
+        "tags": [
+          "owners"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApiKey"
+                  }
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "post": {
+        "operationId": "owners_me_api_keys_create",
+        "description": "Create an API key and return it.\n\nThe key is shown in this response only and cannot be retrieved again.\nRefused to an API key that expires, and with a 409 to an account that\nalready has 20 keys. Expired keys do not count.\n\nArgs:\n    name: Name to tell the key apart by. Required, up to 100 characters.\n    expires_in: How long the key works: `24h`, `7d`, `30d`, or `never`.\n        Required. A key that never expires gives access to the account\n        until it is revoked, so prefer one that does.",
+        "tags": [
+          "owners"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiKeyCreate"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiKeyCreate"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiKeyCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyCreated"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/owners/me/api-keys/{key_id}": {
+      "delete": {
+        "operationId": "owners_me_api_keys_destroy",
+        "description": "Revoke one of the authenticated owner's API keys. It stops working immediately.\n\nRefused to an API key that expires.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "owners"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          }
+        }
+      }
+    },
     "/owners/me/change-password": {
       "post": {
         "operationId": "owners_me_change_password_create",
-        "description": "Change the authenticated owner's password, confirming the current one first.\n\nThe new password must differ from the current one. The session that made the change\nstays signed in. Other sessions of the owner are signed out.",
+        "description": "Change the authenticated owner's password, confirming the current one first.\n\nThe new password must differ from the current one. The session that made the change\nstays signed in. Other sessions of the owner are signed out. Refused to an API key that\nexpires.",
         "tags": [
           "owners"
         ],
@@ -3335,35 +3447,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Detail"
-                }
-              }
-            },
-            "description": ""
-          }
-        }
-      }
-    },
-    "/owners/me/rotate-key": {
-      "post": {
-        "operationId": "owners_me_rotate_key_create",
-        "description": "Issue a new API key and revoke the previous one immediately.\n\nThe new key is shown in this response and cannot be retrieved again.",
-        "tags": [
-          "owners"
-        ],
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "cookieAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OwnerWithApiKey"
                 }
               }
             },
@@ -4440,7 +4523,7 @@
     "/readings/archive/meshes/{mesh_id}/credentials": {
       "post": {
         "operationId": "readings_archive_meshes_credentials_create",
-        "description": "Issue temporary S3 credentials that can read this mesh's archive and nothing else.\n\nUse them with DuckDB, pandas or any S3 client to query the archive as a\npartitioned dataset. The secret is shown in this response only. The\ncredentials cannot be revoked and stay valid until `expires_at`, even if\nthe caller loses access to the mesh in the meantime. Available to the\nmesh's owner while they are an operator, and to superusers.",
+        "description": "Issue temporary S3 credentials that can read this mesh's archive and nothing else.\n\nUse them with DuckDB, pandas or any S3 client to query the archive as a\npartitioned dataset. The secret is shown in this response only. The\ncredentials cannot be revoked and stay valid until `expires_at`, even if\nthe caller loses access to the mesh in the meantime. Requested with an API\nkey that expires, they stop working no later than the key, and a key with\nless than 15 minutes left is refused. Available to the mesh's owner while\nthey are an operator, and to superusers.",
         "parameters": [
           {
             "in": "path",
@@ -4480,7 +4563,7 @@
     "/readings/archive/meshes/{mesh_id}/partitions/{day}/{hour}": {
       "get": {
         "operationId": "readings_archive_meshes_partitions_retrieve",
-        "description": "Download one hour of a mesh's archive as a Parquet file.\n\nAnswers with a redirect to a temporary link, valid for the same time as\nissued credentials, that any HTTP client can follow. The file does not\ncarry `mesh_id` as a column. Available to the mesh's owner while they are\nan operator, and to superusers.",
+        "description": "Download one hour of a mesh's archive as a Parquet file.\n\nAnswers with a redirect to a temporary link, valid for the same time as\nissued credentials and never longer than the API key used, that any HTTP\nclient can follow. The file does not carry `mesh_id` as a column. Available\nto the mesh's owner while they are an operator, and to superusers.",
         "parameters": [
           {
             "in": "path",
@@ -5197,7 +5280,7 @@
     "/readings/meshes/{mesh_id}/exports/{export_id}": {
       "get": {
         "operationId": "readings_meshes_exports_retrieve",
-        "description": "Return one of the caller's exports: its status, progress in days and, once ready, a download link.\n\nThe link is valid until `expires_at`, 24 hours after the export finished,\nand works for anyone who has it. The status then becomes `expired`.",
+        "description": "Return one of the caller's exports: its status, progress in days and, once ready, a download link.\n\nThe link is valid until `expires_at`, 24 hours after the export finished,\nand works for anyone who has it. The status then becomes `expired`. A link\nrequested with an API key that expires sooner stops working with the key.",
         "parameters": [
           {
             "in": "path",
@@ -5677,7 +5760,7 @@
       },
       "post": {
         "operationId": "sinks_create",
-        "description": "Create a sink and return the credentials its consumer subscribes with. Operators only.\n\nThe consumer connects to `broker` over TLS as `username` with the returned\npassword and subscribes under `topic_filter`, where each message is one\nreading or alarm as JSON. The password is shown in this response only.\nThe caller must first accept the current sink terms. Nothing is kept if\nthe broker or the pipeline cannot be set up, or if the broker does not\nyet keep sink topics private.\n\nArgs:\n    label: Name for the sink.\n    streams: Readings to send: `decoded`, `derived` and `alarms`.\n        Defaults to `decoded`. Derived readings are sent only by\n        instances that run postprocessing, and alarms only by those that\n        run quality checks.\n    mesh_ids: Meshes whose every node is sent, including nodes that\n        appear later. Each must be one the caller may edit, owned by an\n        operator.\n    device_ids: Registrations of single devices to send, under the same\n        conditions.\n    terms_version: The `version` of the sink terms the caller accepted.\n        Required unless the instance does not enforce terms.\n    terms_locale: Locale the terms were shown in, `en` or `es`. Defaults\n        to `en`.",
+        "description": "Create a sink and return the credentials its consumer subscribes with. Operators only.\n\nThe consumer connects to `broker` over TLS as `username` with the returned\npassword and subscribes under `topic_filter`, where each message is one\nreading or alarm as JSON. The password is shown in this response only.\nRefused to an API key that expires.\nThe caller must first accept the current sink terms. Nothing is kept if\nthe broker or the pipeline cannot be set up, or if the broker does not\nyet keep sink topics private.\n\nArgs:\n    label: Name for the sink.\n    streams: Readings to send: `decoded`, `derived` and `alarms`.\n        Defaults to `decoded`. Derived readings are sent only by\n        instances that run postprocessing, and alarms only by those that\n        run quality checks.\n    mesh_ids: Meshes whose every node is sent, including nodes that\n        appear later. Each must be one the caller may edit, owned by an\n        operator.\n    device_ids: Registrations of single devices to send, under the same\n        conditions.\n    terms_version: The `version` of the sink terms the caller accepted.\n        Required unless the instance does not enforce terms.\n    terms_locale: Locale the terms were shown in, `en` or `es`. Defaults\n        to `en`.",
         "tags": [
           "sinks"
         ],
@@ -5853,7 +5936,7 @@
     "/sinks/{sink_id}/credentials": {
       "post": {
         "operationId": "sinks_credentials_create",
-        "description": "Replace a sink's password and disconnect its consumers. Operators only, on the sinks they created.\n\nThe new password is shown in this response only. The old one is kept if\nthe broker cannot be told.",
+        "description": "Replace a sink's password and disconnect its consumers. Operators only, on the sinks they created.\n\nThe new password is shown in this response only. The old one is kept if\nthe broker cannot be told. Refused to an API key that expires.",
         "parameters": [
           {
             "in": "path",
@@ -7054,6 +7137,91 @@
           "name",
           "required",
           "unit"
+        ]
+      },
+      "ApiKey": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "name": {
+            "type": "string",
+            "readOnly": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true,
+            "description": "Null for a key that never expires."
+          }
+        },
+        "required": [
+          "created_at",
+          "expires_at",
+          "id",
+          "name"
+        ]
+      },
+      "ApiKeyCreate": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "expires_in": {
+            "$ref": "#/components/schemas/ExpiresInEnum"
+          }
+        },
+        "required": [
+          "expires_in",
+          "name"
+        ]
+      },
+      "ApiKeyCreated": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "name": {
+            "type": "string",
+            "readOnly": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true,
+            "description": "Null for a key that never expires."
+          },
+          "api_key": {
+            "type": "string",
+            "readOnly": true
+          }
+        },
+        "required": [
+          "api_key",
+          "created_at",
+          "expires_at",
+          "id",
+          "name"
         ]
       },
       "ArchiveCredentials": {
@@ -8266,6 +8434,16 @@
           "name",
           "started_at"
         ]
+      },
+      "ExpiresInEnum": {
+        "enum": [
+          "24h",
+          "7d",
+          "30d",
+          "never"
+        ],
+        "type": "string",
+        "description": "* `24h` - 24h\n* `7d` - 7d\n* `30d` - 30d\n* `never` - never"
       },
       "Export": {
         "type": "object",
@@ -10348,7 +10526,7 @@
       },
       "OwnerWithApiKey": {
         "type": "object",
-        "description": "In POST /owners and POST /owners/me/rotate-key",
+        "description": "In POST /owners",
         "properties": {
           "id": {
             "type": "string",

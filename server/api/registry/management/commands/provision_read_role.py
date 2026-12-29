@@ -21,7 +21,7 @@ COLUMN_GRANTS = {
 # Whole-table grants
 # django_session backs SessionAuthentication so a browser holding registry's
 # session cookie is also recognized here; readings never writes to it.
-TABLE_GRANTS = ("owners", "measurement_types", "django_session")
+TABLE_GRANTS = ("owners", "api_keys", "measurement_types", "django_session")
 
 CONNECTION_LIMIT = int(os.environ.get("READINGS__DB_MAX_CONNECTIONS", "10"))
 

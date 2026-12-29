@@ -76,7 +76,7 @@ class VerifyEmailTests(VerificationTestCase):
             ("post", "/meshes", mesh),
             ("post", "/devices", {"node_id": 1, "mesh_id": "00000000-0000-0000-0000-000000000000", "is_gateway": False}),
             ("get", "/owners/me/devices", None),
-            ("post", "/owners/me/rotate-key", None),
+            ("get", "/owners/me/api-keys", None),
         ]
         for method, url, body in gated:
             with self.subTest(f"{method} {url}"):

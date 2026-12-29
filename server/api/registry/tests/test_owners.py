@@ -117,16 +117,6 @@ class OwnerMeTests(RegistryTestCase):
                 if status == 200:
                     self.assertEqual(resp.json()["alarm_email_cooldown_seconds"], value)
 
-    def test_rotating_the_key_invalidates_the_old_one_immediately(self):
-        owner = self.create_owner()
-
-        resp = self.client.post("/owners/me/rotate-key", **self.auth_headers(owner))
-
-        new_key = resp.json()["api_key"]
-        self.assertNotEqual(new_key, owner["api_key"])
-        self.assertEqual(self.client.get("/owners/me", **self.auth_headers(owner)).status_code, 401)
-        self.assertEqual(self.client.get("/owners/me", **self.auth_headers(new_key)).json()["id"], owner["id"])
-
 
 class OwnerDeletionTests(RegistryTestCase):
     def setUp(self):

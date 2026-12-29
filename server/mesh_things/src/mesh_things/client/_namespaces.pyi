@@ -481,7 +481,8 @@ class OperatorRequests:
         """Approve or reject a pending operator request. Superusers only.
 
         Approving makes the requester an operator. The requester is emailed
-        the decision, and the decision stands even if that email fails.
+        the decision, and the decision stands even if that email fails. Refused
+        to an API key that expires.
 
         Args:
             decision: `approve` or `reject`. Required.
@@ -493,8 +494,8 @@ class Owners:
         """Register an owner, sign it in and return its API key.
 
         Signing up accepts the current account terms, which are recorded. The
-        key is for scripts and is shown in this response only; it cannot be
-        retrieved again afterwards. A browser uses the session cookie set by
+        key is for scripts and never expires. It is shown in this response only
+        and cannot be retrieved again. A browser uses the session cookie set by
         this response instead. A new owner stays inactive until its email
         address is verified, and until then can only reach its own account.
 
@@ -549,11 +550,39 @@ class Owners:
     def logout_create(self) -> Any:
         """End the current session."""
 
+    def me_api_keys_create(self, *, body: dict[str, Any]) -> Any:
+        """Create an API key and return it.
+
+        The key is shown in this response only and cannot be retrieved again.
+        Refused to an API key that expires, and with a 409 to an account that
+        already has 20 keys. Expired keys do not count.
+
+        Args:
+            name: Name to tell the key apart by. Required, up to 100 characters.
+            expires_in: How long the key works: `24h`, `7d`, `30d`, or `never`.
+                Required. A key that never expires gives access to the account
+                until it is revoked, so prefer one that does.
+        """
+
+    def me_api_keys_delete(self, key_id: str) -> Any:
+        """Revoke one of the authenticated owner's API keys. It stops working immediately.
+
+        Refused to an API key that expires.
+        """
+
+    def me_api_keys_list(self) -> Any:
+        """List the authenticated owner's API keys, newest first.
+
+        Expired keys are listed until they are revoked. The keys themselves are
+        never included.
+        """
+
     def me_change_password_create(self, *, body: dict[str, Any]) -> Any:
         """Change the authenticated owner's password, confirming the current one first.
 
         The new password must differ from the current one. The session that made the change
-        stays signed in. Other sessions of the owner are signed out.
+        stays signed in. Other sessions of the owner are signed out. Refused to an API key that
+        expires.
         """
 
     def me_delete(self) -> Any:
@@ -650,12 +679,6 @@ class Owners:
                 `/start`.
         """
 
-    def me_rotate_key_create(self) -> Any:
-        """Issue a new API key and revoke the previous one immediately.
-
-        The new key is shown in this response and cannot be retrieved again.
-        """
-
     def me_terms_acceptance_create(self, *, body: dict[str, Any] | None = None) -> Any:
         """Accept the current account terms, when they have changed since signing up.
 
@@ -672,7 +695,8 @@ class Owners:
         """Update the authenticated owner's name, email address, or email preferences.
 
         Changing the email address deactivates the account until the new one
-        is verified, and sends a fresh verification email.
+        is verified, and sends a fresh verification email. An API key that
+        expires cannot change it.
 
         Args:
             alarm_email_cooldown_seconds: Length of a device's alarm window,
@@ -754,7 +778,7 @@ class Owners:
         """
 
     def update(self, owner_id: str, *, body: dict[str, Any]) -> Any:
-        """Change an owner's role. Superusers only.
+        """Change an owner's role. Superusers only, and refused to an API key that expires.
 
         Args:
             role: `member`, the default, or `operator`, which may also manage
@@ -946,8 +970,10 @@ class Readings:
         Use them with DuckDB, pandas or any S3 client to query the archive as a
         partitioned dataset. The secret is shown in this response only. The
         credentials cannot be revoked and stay valid until `expires_at`, even if
-        the caller loses access to the mesh in the meantime. Available to the
-        mesh's owner while they are an operator, and to superusers.
+        the caller loses access to the mesh in the meantime. Requested with an API
+        key that expires, they stop working no later than the key, and a key with
+        less than 15 minutes left is refused. Available to the mesh's owner while
+        they are an operator, and to superusers.
         """
 
     def archive_meshes_get(self, mesh_id: str, *, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
@@ -967,9 +993,9 @@ class Readings:
         """Download one hour of a mesh's archive as a Parquet file.
 
         Answers with a redirect to a temporary link, valid for the same time as
-        issued credentials, that any HTTP client can follow. The file does not
-        carry `mesh_id` as a column. Available to the mesh's owner while they are
-        an operator, and to superusers.
+        issued credentials and never longer than the API key used, that any HTTP
+        client can follow. The file does not carry `mesh_id` as a column. Available
+        to the mesh's owner while they are an operator, and to superusers.
         """
 
     def devices_alarms_get(self, device_uuid: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
@@ -1106,7 +1132,8 @@ class Readings:
         """Return one of the caller's exports: its status, progress in days and, once ready, a download link.
 
         The link is valid until `expires_at`, 24 hours after the export finished,
-        and works for anyone who has it. The status then becomes `expired`.
+        and works for anyone who has it. The status then becomes `expired`. A link
+        requested with an API key that expires sooner stops working with the key.
         """
 
     def meshes_exports_list(self, mesh_id: str) -> Any:
@@ -1259,6 +1286,7 @@ class Sinks:
         The consumer connects to `broker` over TLS as `username` with the returned
         password and subscribes under `topic_filter`, where each message is one
         reading or alarm as JSON. The password is shown in this response only.
+        Refused to an API key that expires.
         The caller must first accept the current sink terms. Nothing is kept if
         the broker or the pipeline cannot be set up, or if the broker does not
         yet keep sink topics private.
@@ -1284,7 +1312,7 @@ class Sinks:
         """Replace a sink's password and disconnect its consumers. Operators only, on the sinks they created.
 
         The new password is shown in this response only. The old one is kept if
-        the broker cannot be told.
+        the broker cannot be told. Refused to an API key that expires.
         """
 
     def delete(self, sink_id: str) -> Any:
@@ -1967,7 +1995,8 @@ class AsyncOperatorRequests:
         """Approve or reject a pending operator request. Superusers only.
 
         Approving makes the requester an operator. The requester is emailed
-        the decision, and the decision stands even if that email fails.
+        the decision, and the decision stands even if that email fails. Refused
+        to an API key that expires.
 
         Args:
             decision: `approve` or `reject`. Required.
@@ -1979,8 +2008,8 @@ class AsyncOwners:
         """Register an owner, sign it in and return its API key.
 
         Signing up accepts the current account terms, which are recorded. The
-        key is for scripts and is shown in this response only; it cannot be
-        retrieved again afterwards. A browser uses the session cookie set by
+        key is for scripts and never expires. It is shown in this response only
+        and cannot be retrieved again. A browser uses the session cookie set by
         this response instead. A new owner stays inactive until its email
         address is verified, and until then can only reach its own account.
 
@@ -2035,11 +2064,39 @@ class AsyncOwners:
     async def logout_create(self) -> Any:
         """End the current session."""
 
+    async def me_api_keys_create(self, *, body: dict[str, Any]) -> Any:
+        """Create an API key and return it.
+
+        The key is shown in this response only and cannot be retrieved again.
+        Refused to an API key that expires, and with a 409 to an account that
+        already has 20 keys. Expired keys do not count.
+
+        Args:
+            name: Name to tell the key apart by. Required, up to 100 characters.
+            expires_in: How long the key works: `24h`, `7d`, `30d`, or `never`.
+                Required. A key that never expires gives access to the account
+                until it is revoked, so prefer one that does.
+        """
+
+    async def me_api_keys_delete(self, key_id: str) -> Any:
+        """Revoke one of the authenticated owner's API keys. It stops working immediately.
+
+        Refused to an API key that expires.
+        """
+
+    async def me_api_keys_list(self) -> Any:
+        """List the authenticated owner's API keys, newest first.
+
+        Expired keys are listed until they are revoked. The keys themselves are
+        never included.
+        """
+
     async def me_change_password_create(self, *, body: dict[str, Any]) -> Any:
         """Change the authenticated owner's password, confirming the current one first.
 
         The new password must differ from the current one. The session that made the change
-        stays signed in. Other sessions of the owner are signed out.
+        stays signed in. Other sessions of the owner are signed out. Refused to an API key that
+        expires.
         """
 
     async def me_delete(self) -> Any:
@@ -2136,12 +2193,6 @@ class AsyncOwners:
                 `/start`.
         """
 
-    async def me_rotate_key_create(self) -> Any:
-        """Issue a new API key and revoke the previous one immediately.
-
-        The new key is shown in this response and cannot be retrieved again.
-        """
-
     async def me_terms_acceptance_create(self, *, body: dict[str, Any] | None = None) -> Any:
         """Accept the current account terms, when they have changed since signing up.
 
@@ -2158,7 +2209,8 @@ class AsyncOwners:
         """Update the authenticated owner's name, email address, or email preferences.
 
         Changing the email address deactivates the account until the new one
-        is verified, and sends a fresh verification email.
+        is verified, and sends a fresh verification email. An API key that
+        expires cannot change it.
 
         Args:
             alarm_email_cooldown_seconds: Length of a device's alarm window,
@@ -2240,7 +2292,7 @@ class AsyncOwners:
         """
 
     async def update(self, owner_id: str, *, body: dict[str, Any]) -> Any:
-        """Change an owner's role. Superusers only.
+        """Change an owner's role. Superusers only, and refused to an API key that expires.
 
         Args:
             role: `member`, the default, or `operator`, which may also manage
@@ -2432,8 +2484,10 @@ class AsyncReadings:
         Use them with DuckDB, pandas or any S3 client to query the archive as a
         partitioned dataset. The secret is shown in this response only. The
         credentials cannot be revoked and stay valid until `expires_at`, even if
-        the caller loses access to the mesh in the meantime. Available to the
-        mesh's owner while they are an operator, and to superusers.
+        the caller loses access to the mesh in the meantime. Requested with an API
+        key that expires, they stop working no later than the key, and a key with
+        less than 15 minutes left is refused. Available to the mesh's owner while
+        they are an operator, and to superusers.
         """
 
     async def archive_meshes_get(self, mesh_id: str, *, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
@@ -2453,9 +2507,9 @@ class AsyncReadings:
         """Download one hour of a mesh's archive as a Parquet file.
 
         Answers with a redirect to a temporary link, valid for the same time as
-        issued credentials, that any HTTP client can follow. The file does not
-        carry `mesh_id` as a column. Available to the mesh's owner while they are
-        an operator, and to superusers.
+        issued credentials and never longer than the API key used, that any HTTP
+        client can follow. The file does not carry `mesh_id` as a column. Available
+        to the mesh's owner while they are an operator, and to superusers.
         """
 
     async def devices_alarms_get(self, device_uuid: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
@@ -2592,7 +2646,8 @@ class AsyncReadings:
         """Return one of the caller's exports: its status, progress in days and, once ready, a download link.
 
         The link is valid until `expires_at`, 24 hours after the export finished,
-        and works for anyone who has it. The status then becomes `expired`.
+        and works for anyone who has it. The status then becomes `expired`. A link
+        requested with an API key that expires sooner stops working with the key.
         """
 
     async def meshes_exports_list(self, mesh_id: str) -> Any:
@@ -2745,6 +2800,7 @@ class AsyncSinks:
         The consumer connects to `broker` over TLS as `username` with the returned
         password and subscribes under `topic_filter`, where each message is one
         reading or alarm as JSON. The password is shown in this response only.
+        Refused to an API key that expires.
         The caller must first accept the current sink terms. Nothing is kept if
         the broker or the pipeline cannot be set up, or if the broker does not
         yet keep sink topics private.
@@ -2770,7 +2826,7 @@ class AsyncSinks:
         """Replace a sink's password and disconnect its consumers. Operators only, on the sinks they created.
 
         The new password is shown in this response only. The old one is kept if
-        the broker cannot be told.
+        the broker cannot be told. Refused to an API key that expires.
         """
 
     async def delete(self, sink_id: str) -> Any:

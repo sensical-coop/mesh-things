@@ -9,7 +9,7 @@ import re
 import zipfile
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timezone
+from datetime import date, datetime, timezone
 
 from django.conf import settings
 
@@ -19,6 +19,9 @@ STS_AWS = "aws"
 # boto3 needs a region to sign; MinIO accepts its default.
 _DEFAULT_REGION = "us-east-1"
 _PARTITION = re.compile(r"/dt=(\d{4}-\d{2}-\d{2})/hour=(\d{2})/" + re.escape(PARTITION_FILENAME) + "$")
+
+# The shortest session STS issues, on AWS and MinIO alike.
+MIN_CREDENTIAL_TTL_S = 900
 
 # Parallel object reads while zipping: S3 answers each GET in tens of milliseconds.
 ZIP_READERS = 8
@@ -69,6 +72,20 @@ def _client(service: str, endpoint_url: str, access_key: str | None = None, secr
     return _clients[key]
 
 
+def capped_ttl(api_key, seconds: int | None = None) -> int:
+    """`seconds`, or the time the caller's API key has left when that is shorter.
+
+    Args:
+        api_key: The key that signed the request, or None for a session.
+        seconds: Defaults to the configured credential lifetime.
+    """
+    seconds = seconds or settings.ARCHIVE_CREDENTIAL_TTL_S
+    if api_key is None or api_key.expires_at is None:
+        return seconds
+    left = int((api_key.expires_at - datetime.now(timezone.utc)).total_seconds())
+    return max(1, min(seconds, left))
+
+
 def list_partitions(mesh_id, start: date | None = None, stop: date | None = None) -> list[dict]:
     """Every current-layout partition of the mesh within [start, stop], oldest first."""
     s3 = _client("s3", settings.ARCHIVE_ENDPOINT_URL)
@@ -117,11 +134,11 @@ def session_policy(mesh_id) -> dict:
     }
 
 
-def assume_role_args(mesh_id, session_name: str) -> dict:
+def assume_role_args(mesh_id, session_name: str, expires_in: int | None = None) -> dict:
     args = {
         "RoleSessionName": session_name,
         "Policy": json.dumps(session_policy(mesh_id)),
-        "DurationSeconds": settings.ARCHIVE_CREDENTIAL_TTL_S,
+        "DurationSeconds": expires_in or settings.ARCHIVE_CREDENTIAL_TTL_S,
     }
     if settings.ARCHIVE_STS == STS_AWS:
         args["RoleArn"] = settings.ARCHIVE_ROLE_ARN
@@ -131,10 +148,10 @@ def assume_role_args(mesh_id, session_name: str) -> dict:
     return args
 
 
-def issue_credentials(mesh_id, session_name: str) -> dict:
+def issue_credentials(mesh_id, session_name: str, expires_in: int | None = None) -> dict:
     """Temporary credentials that can read one mesh's archive and nothing else."""
     endpoint = settings.ARCHIVE_ENDPOINT_URL if settings.ARCHIVE_STS == STS_MINIO else ""
-    response = _client("sts", endpoint).assume_role(**assume_role_args(mesh_id, session_name))
+    response = _client("sts", endpoint).assume_role(**assume_role_args(mesh_id, session_name, expires_in))
     credentials = response["Credentials"]
     expires_at = credentials["Expiration"]
     if expires_at.tzinfo is None:

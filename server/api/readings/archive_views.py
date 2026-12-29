@@ -7,7 +7,7 @@ from django.http import HttpResponseRedirect
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, OpenApiTypes, extend_schema
 from registry.exceptions import BadGateway
 from registry.models import Mesh
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -90,12 +90,17 @@ class ArchiveCredentialsView(APIView):
         Use them with DuckDB, pandas or any S3 client to query the archive as a
         partitioned dataset. The secret is shown in this response only. The
         credentials cannot be revoked and stay valid until `expires_at`, even if
-        the caller loses access to the mesh in the meantime. Available to the
-        mesh's owner while they are an operator, and to superusers.
+        the caller loses access to the mesh in the meantime. Requested with an API
+        key that expires, they stop working no later than the key, and a key with
+        less than 15 minutes left is refused. Available to the mesh's owner while
+        they are an operator, and to superusers.
         """
         _require_archive_access(request, mesh_id, credentials=True)
+        expires_in = archive.capped_ttl(request.auth)
+        if expires_in < archive.MIN_CREDENTIAL_TTL_S:
+            raise PermissionDenied("This API key expires in less than 15 minutes. Use another key, or sign in.")
         with storage():
-            credentials = archive.issue_credentials(mesh_id, session_name=f"owner-{request.user.id}")
+            credentials = archive.issue_credentials(mesh_id, f"owner-{request.user.id}", expires_in)
         log.info(
             "archive_credentials_issued",
             owner_id=str(request.user.id),
@@ -116,9 +121,9 @@ class ArchivePartitionView(APIView):
         """Download one hour of a mesh's archive as a Parquet file.
 
         Answers with a redirect to a temporary link, valid for the same time as
-        issued credentials, that any HTTP client can follow. The file does not
-        carry `mesh_id` as a column. Available to the mesh's owner while they are
-        an operator, and to superusers.
+        issued credentials and never longer than the API key used, that any HTTP
+        client can follow. The file does not carry `mesh_id` as a column. Available
+        to the mesh's owner while they are an operator, and to superusers.
         """
         _require_archive_access(request, mesh_id)
         if hour > 23:
@@ -130,4 +135,4 @@ class ArchivePartitionView(APIView):
         with storage():
             if not archive.object_exists(key):
                 raise NotFound("Partition not found")
-            return HttpResponseRedirect(archive.presigned_url(key))
+            return HttpResponseRedirect(archive.presigned_url(key, archive.capped_ttl(request.auth)))

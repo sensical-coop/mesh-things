@@ -63,6 +63,7 @@ from common.topology import distance_km, traceroute_paths
 
 from .models import (
     AlarmRule,
+    ApiKey,
     BackfillStatus,
     BlueprintVersion,
     DataDeletion,
@@ -107,6 +108,10 @@ from .serializers import (
     BackfillClaimSerializer,
     BackfillResultSerializer,
     BlueprintVersionSerializer,
+    API_KEY_LIFETIMES,
+    ApiKeyCreatedSerializer,
+    ApiKeyCreateSerializer,
+    ApiKeySerializer,
     DetailSerializer,
     DeviceCreateSerializer,
     DevicePostprocessingSerializer,
@@ -338,8 +343,8 @@ class OwnerListCreateView(APIView):
         """Register an owner, sign it in and return its API key.
 
         Signing up accepts the current account terms, which are recorded. The
-        key is for scripts and is shown in this response only; it cannot be
-        retrieved again afterwards. A browser uses the session cookie set by
+        key is for scripts and never expires. It is shown in this response only
+        and cannot be retrieved again. A browser uses the session cookie set by
         this response instead. A new owner stays inactive until its email
         address is verified, and until then can only reach its own account.
 
@@ -355,7 +360,6 @@ class OwnerListCreateView(APIView):
         """
         serializer = OwnerCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        api_key = generate_api_key()
         verification_token = generate_api_key()
         try:
             with transaction.atomic():
@@ -363,17 +367,16 @@ class OwnerListCreateView(APIView):
                     email=serializer.validated_data["email"],
                     name=serializer.validated_data["name"],
                     password=serializer.validated_data["password"],
-                    api_key_hash=hash_api_key(api_key),
                     is_active=False,
                     email_verification_token_hash=hash_api_key(verification_token),
                     email_verification_sent_at=timezone.now(),
                 )
+                # api_key is never persisted or retrievable again
+                _, owner.api_key = ApiKey.issue(owner, "Sign-up key")
                 record_acceptance(TermsKind.ACCOUNT, owner, serializer.validated_data["terms_locale"])
         except IntegrityError:
             raise Conflict(f"Owner with email {serializer.validated_data['email']} already exists")
         auth_login(request, owner)
-        # api_key is never persisted or retrievable again
-        owner.api_key = api_key
         try:
             send_verification_email(owner, verification_token, serializer.validated_data.get("next"))
         except Exception as e:
@@ -562,13 +565,15 @@ class OperatorRequestDetailView(APIView):
         """Approve or reject a pending operator request. Superusers only.
 
         Approving makes the requester an operator. The requester is emailed
-        the decision, and the decision stands even if that email fails.
+        the decision, and the decision stands even if that email fails. Refused
+        to an API key that expires.
 
         Args:
             decision: `approve` or `reject`. Required.
             note: Message to the requester, included in the email. Optional.
         """
         _require_superuser(request)
+        _require_lasting_access(request)
         serializer = OperatorRequestDecisionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         approve = serializer.validated_data["decision"] == "approve"
@@ -1166,7 +1171,7 @@ class OwnerDetailView(APIView):
 
     @extend_schema(request=OwnerRoleSerializer, responses=OwnerReadSerializer)
     def put(self, request, owner_id):
-        """Change an owner's role. Superusers only.
+        """Change an owner's role. Superusers only, and refused to an API key that expires.
 
         Args:
             role: `member`, the default, or `operator`, which may also manage
@@ -1176,6 +1181,7 @@ class OwnerDetailView(APIView):
                 is kept if the pipeline cannot be told.
         """
         _require_superuser(request)
+        _require_lasting_access(request)
         owner = _get_owner_or_404(owner_id)
         serializer = OwnerRoleSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -1229,7 +1235,8 @@ class OwnerMeView(APIView):
         """Update the authenticated owner's name, email address, or email preferences.
 
         Changing the email address deactivates the account until the new one
-        is verified, and sends a fresh verification email.
+        is verified, and sends a fresh verification email. An API key that
+        expires cannot change it.
 
         Args:
             alarm_email_cooldown_seconds: Length of a device's alarm window,
@@ -1250,6 +1257,8 @@ class OwnerMeView(APIView):
                 emailed about busy sources.
         """
         email_changing = "email" in request.data and request.data["email"] != request.user.email
+        if email_changing:
+            _require_lasting_access(request)
         serializer = OwnerUpdateSerializer(request.user, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         try:
@@ -1290,34 +1299,82 @@ class OwnerMeView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class OwnerRotateKeyView(APIView):
-    """Issue a new API key and revoke the previous one immediately.
+API_KEYS_MAX = 20
 
-    The new key is shown in this response and cannot be retrieved again.
-    """
 
+class OwnerApiKeysView(APIView):
     permission_classes = [IsVerifiedOwner]
 
-    @extend_schema(request=None, responses=OwnerWithApiKeySerializer)
+    @extend_schema(responses=ApiKeySerializer(many=True))
+    def get(self, request):
+        """List the authenticated owner's API keys, newest first.
+
+        Expired keys are listed until they are revoked. The keys themselves are
+        never included.
+        """
+        return Response(ApiKeySerializer(request.user.api_keys.order_by("-created_at"), many=True).data)
+
+    @extend_schema(request=ApiKeyCreateSerializer, responses={201: ApiKeyCreatedSerializer})
     def post(self, request):
-        new_api_key = generate_api_key()
-        request.user.api_key_hash = hash_api_key(new_api_key)
-        request.user.save(update_fields=["api_key_hash"])
-        request.user.api_key = new_api_key
-        return Response(OwnerWithApiKeySerializer(request.user).data)
+        """Create an API key and return it.
+
+        The key is shown in this response only and cannot be retrieved again.
+        Refused to an API key that expires, and with a 409 to an account that
+        already has 20 keys. Expired keys do not count.
+
+        Args:
+            name: Name to tell the key apart by. Required, up to 100 characters.
+            expires_in: How long the key works: `24h`, `7d`, `30d`, or `never`.
+                Required. A key that never expires gives access to the account
+                until it is revoked, so prefer one that does.
+        """
+        _require_lasting_access(request)
+        serializer = ApiKeyCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            # Locked so that two requests at once cannot both take the last place.
+            owner = Owner.objects.select_for_update().get(pk=request.user.pk)
+            if owner.api_keys.exclude(expires_at__lte=timezone.now()).count() >= API_KEYS_MAX:
+                raise Conflict(f"An account can have up to {API_KEYS_MAX} API keys. Revoke one you no longer use first.")
+            key, key.api_key = ApiKey.issue(
+                owner, serializer.validated_data["name"], API_KEY_LIFETIMES[serializer.validated_data["expires_in"]]
+            )
+        return Response(ApiKeyCreatedSerializer(key).data, status=status.HTTP_201_CREATED)
+
+
+class OwnerApiKeyDetailView(APIView):
+    permission_classes = [IsVerifiedOwner]
+
+    @extend_schema(responses={204: NO_CONTENT})
+    def delete(self, request, key_id):
+        """Revoke one of the authenticated owner's API keys. It stops working immediately.
+
+        Refused to an API key that expires.
+        """
+        _require_lasting_access(request)
+        key = request.user.api_keys.filter(pk=key_id).first()
+        if key is None:
+            raise NotFound("API key not found")
+        with transaction.atomic():
+            # The previous release reads this column, so going back to it must not revive the key.
+            Owner.objects.filter(pk=request.user.pk, api_key_hash=key.key_hash).update(api_key_hash=None)
+            key.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class OwnerChangePasswordView(APIView):
     """Change the authenticated owner's password, confirming the current one first.
 
     The new password must differ from the current one. The session that made the change
-    stays signed in. Other sessions of the owner are signed out.
+    stays signed in. Other sessions of the owner are signed out. Refused to an API key that
+    expires.
     """
 
     permission_classes = [IsVerifiedOwner]
 
     @extend_schema(request=OwnerChangePasswordSerializer, responses=DetailSerializer)
     def post(self, request):
+        _require_lasting_access(request)
         serializer = OwnerChangePasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         owner = request.user
@@ -2331,6 +2388,12 @@ def _require_operator(request, what: str = "sources") -> None:
         raise AuthenticationFailed()
     if not IsOperator().has_permission(request, None):
         raise PermissionDenied(f"Only an operator may access {what}")
+
+
+def _require_lasting_access(request) -> None:
+    """Keep a key that expires from handing out access that outlives it."""
+    if isinstance(request.auth, ApiKey) and request.auth.expires_at is not None:
+        raise PermissionDenied("A key that expires cannot do this. Use a key without an expiry date, or sign in.")
 
 
 def _require_superuser(request) -> None:
@@ -3584,6 +3647,7 @@ class SinkListCreateView(APIView):
         The consumer connects to `broker` over TLS as `username` with the returned
         password and subscribes under `topic_filter`, where each message is one
         reading or alarm as JSON. The password is shown in this response only.
+        Refused to an API key that expires.
         The caller must first accept the current sink terms. Nothing is kept if
         the broker or the pipeline cannot be set up, or if the broker does not
         yet keep sink topics private.
@@ -3606,6 +3670,7 @@ class SinkListCreateView(APIView):
         """
         _require_sinks_available()
         _require_operator(request, "sinks")
+        _require_lasting_access(request)
         plans.check(request.user, "sinks")
         serializer = SinkCreateSerializer(data=request.data, context={"owner": request.user})
         serializer.is_valid(raise_exception=True)
@@ -3705,10 +3770,11 @@ class SinkCredentialsView(APIView):
         """Replace a sink's password and disconnect its consumers. Operators only, on the sinks they created.
 
         The new password is shown in this response only. The old one is kept if
-        the broker cannot be told.
+        the broker cannot be told. Refused to an API key that expires.
         """
         _require_sinks_available()
         _require_operator(request, "sinks")
+        _require_lasting_access(request)
         sink = _get_sink_or_404(request, sink_id)
         client = get_emqx_client()
         password = secrets.token_urlsafe(24)

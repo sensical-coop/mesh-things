@@ -1,6 +1,6 @@
 import math
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
@@ -30,6 +30,7 @@ from . import postprocessing
 from .terms import DEFAULT_LOCALE, LOCALES, VERSIONS, is_current, terms_enforced
 from .models import (
     AlarmRule,
+    ApiKey,
     BlueprintVersion,
     RfLinkSource,
     Device,
@@ -468,12 +469,36 @@ class PlanRequestAdminSerializer(PlanRequestSerializer):
 
 
 class OwnerWithApiKeySerializer(OwnerReadSerializer):
-    """In POST /owners and POST /owners/me/rotate-key"""
+    """In POST /owners"""
 
     api_key = serializers.CharField(read_only=True)
 
     class Meta(OwnerReadSerializer.Meta):
         fields = OwnerReadSerializer.Meta.fields + ["api_key"]
+
+
+API_KEY_LIFETIMES = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30), "never": None}
+
+
+class ApiKeySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ApiKey
+        fields = ["id", "name", "created_at", "expires_at"]
+        read_only_fields = fields
+        extra_kwargs = {"expires_at": {"help_text": "Null for a key that never expires."}}
+
+
+class ApiKeyCreateSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=100)
+    expires_in = serializers.ChoiceField(choices=list(API_KEY_LIFETIMES))
+
+
+class ApiKeyCreatedSerializer(ApiKeySerializer):
+    api_key = serializers.CharField(read_only=True)
+
+    class Meta(ApiKeySerializer.Meta):
+        fields = ApiKeySerializer.Meta.fields + ["api_key"]
+        read_only_fields = fields
 
 
 class OwnerLoginSerializer(serializers.Serializer):

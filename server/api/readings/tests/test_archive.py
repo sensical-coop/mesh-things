@@ -2,7 +2,7 @@
 import io
 import json
 import zipfile
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from botocore.exceptions import EndpointConnectionError
@@ -13,7 +13,7 @@ from rest_framework.test import APIClient, APITestCase
 
 from readings import archive
 from registry.auth import hash_api_key
-from registry.models import Mesh, Owner, OwnerRole
+from registry.models import ApiKey, Mesh, Owner, OwnerRole
 
 ARCHIVE = {
     "ARCHIVE_BUCKET": "meshtastic-telemetry",
@@ -46,9 +46,13 @@ class ArchiveTestCase(APITestCase):
 
     @staticmethod
     def owner(email, role=OwnerRole.MEMBER, is_superuser=False):
-        return Owner.objects.create_user(
-            email=email, name=email, api_key_hash=hash_api_key(email), role=role, is_superuser=is_superuser
-        )
+        owner = Owner.objects.create_user(email=email, name=email, role=role, is_superuser=is_superuser)
+        ApiKey.objects.create(owner=owner, name="Test", key_hash=hash_api_key(email))
+        return owner
+
+    @staticmethod
+    def key_expires_in(owner, **left):
+        ApiKey.objects.filter(owner=owner).update(expires_at=datetime.now(timezone.utc) + timedelta(**left))
 
     @staticmethod
     def auth(owner):
@@ -145,6 +149,22 @@ class ArchiveCredentialsTests(ArchiveTestCase):
         )
         self.assertEqual(sts.assume_role.call_args.kwargs["DurationSeconds"], 3600)
 
+    def test_credentials_do_not_outlive_the_key(self):
+        sts = self.fake_sts()
+        for minutes, status, longest in ((120, 201, 3600), (30, 201, 1800), (10, 403, None)):
+            with self.subTest(minutes=minutes):
+                sts.assume_role.reset_mock()
+                self.key_expires_in(self.operator, minutes=minutes)
+
+                response = self.client.post(self.url("credentials"), **self.auth(self.operator))
+
+                self.assertEqual(response.status_code, status)
+                if longest is None:
+                    sts.assume_role.assert_not_called()
+                else:
+                    seconds = sts.assume_role.call_args.kwargs["DurationSeconds"]
+                    self.assertTrue(longest - 60 < seconds <= longest, seconds)
+
     @override_settings(CSRF_TRUSTED_ORIGINS=["https://things.example.org"])
     def test_a_session_needs_a_csrf_token_from_a_trusted_origin(self):
         self.fake_sts()
@@ -188,6 +208,14 @@ class ArchivePartitionTests(ArchiveTestCase):
         self.assertEqual(response["Location"], "https://s3.example.org/signed")
         key = s3.generate_presigned_url.call_args.kwargs["Params"]["Key"]
         self.assertEqual(key, f"telemetry/mesh_id={self.mesh.id}/dt=2026-09-01/hour=13/data.parquet")
+
+    def test_the_link_does_not_outlive_the_key(self):
+        s3 = self.fake_s3()
+        self.key_expires_in(self.operator, minutes=5)
+
+        self.client.get(self.url("partitions/2026-09-01/13"), **self.auth(self.operator))
+
+        self.assertLessEqual(s3.generate_presigned_url.call_args.kwargs["ExpiresIn"], 300)
 
     def test_an_hour_with_nothing_archived_is_not_found(self):
         self.fake_s3(exists=False)

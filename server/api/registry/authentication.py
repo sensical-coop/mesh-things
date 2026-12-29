@@ -4,7 +4,7 @@ from drf_spectacular.extensions import OpenApiAuthenticationExtension
 from rest_framework import authentication, exceptions
 
 from .auth import hash_api_key
-from .models import Owner
+from .models import ApiKey
 from .throttling import client_ident
 
 FAILED_AUTH_RATE_LIMIT = 30
@@ -16,7 +16,7 @@ class OwnerBearerAuthentication(authentication.BaseAuthentication):
     Authenticates the caller as the Owner whose API key was presented, via
     `Authorization: Bearer <api_key>`. Falls back to an `access_token` query
     parameter and only checked when no Authorization header is
-    present.
+    present. `request.auth` is the key.
     """
 
     keyword = b"bearer"
@@ -27,16 +27,19 @@ class OwnerBearerAuthentication(authentication.BaseAuthentication):
             return None
 
         cache_key = f"registry:failed-auth:{client_ident(request)}"
-        owner = Owner.objects.filter(api_key_hash=hash_api_key(token)).first()
+        key = ApiKey.objects.select_related("owner").filter(key_hash=hash_api_key(token)).first()
+        # Not counted as a failed attempt: a forgotten script would lock out its whole address.
+        if key is not None and key.is_expired:
+            raise exceptions.AuthenticationFailed("This API key has expired")
         # Superusers are never throttled, even from an address that sent bad keys.
-        if owner is not None and owner.is_superuser:
-            return (owner, None)
+        if key is not None and key.owner.is_superuser:
+            return (key.owner, key)
         if (cache.get(cache_key) or 0) >= FAILED_AUTH_RATE_LIMIT:
             raise exceptions.Throttled(detail="Too many invalid credentials, slow down")
-        if owner is None:
+        if key is None:
             self._record_failed_attempt(cache_key)
             raise exceptions.AuthenticationFailed("Invalid API key")
-        return (owner, None)
+        return (key.owner, key)
 
     def _record_failed_attempt(self, cache_key: str) -> None:
         try:

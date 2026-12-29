@@ -32,8 +32,9 @@ def _require_mesh_owner(request, mesh_id) -> None:
         raise NotFound("Mesh not found")
 
 
-def _data(job: dict) -> dict:
-    return ExportSerializer({**job, "filename": exports.filename(job), "url": exports.download_url(job)}).data
+def _data(job: dict, api_key) -> dict:
+    url = exports.download_url(job, api_key)
+    return ExportSerializer({**job, "filename": exports.filename(job), "url": url}).data
 
 
 class ExportListView(APIView):
@@ -47,7 +48,7 @@ class ExportListView(APIView):
         """
         if not archive.is_enabled():
             return Response([])
-        return Response([_data(job) for job in exports.list_for(request.user.id)])
+        return Response([_data(job, request.auth) for job in exports.list_for(request.user.id)])
 
 
 class ExportListCreateView(APIView):
@@ -64,7 +65,7 @@ class ExportListCreateView(APIView):
         is deleted. Available to the mesh's owner and to superusers.
         """
         _require_mesh_owner(request, mesh_id)
-        return Response([_data(job) for job in exports.list_for(request.user.id, mesh_id)])
+        return Response([_data(job, request.auth) for job in exports.list_for(request.user.id, mesh_id)])
 
     @extend_schema(
         request=ExportRequestSerializer,
@@ -110,7 +111,7 @@ class ExportListCreateView(APIView):
             )
         except exports.ExportLimitReached:
             raise ExportInProgress()
-        return Response(_data(job), status=status.HTTP_202_ACCEPTED if created else status.HTTP_200_OK)
+        return Response(_data(job, request.auth), status=status.HTTP_202_ACCEPTED if created else status.HTTP_200_OK)
 
 
 class ExportDetailView(APIView):
@@ -119,10 +120,11 @@ class ExportDetailView(APIView):
         """Return one of the caller's exports: its status, progress in days and, once ready, a download link.
 
         The link is valid until `expires_at`, 24 hours after the export finished,
-        and works for anyone who has it. The status then becomes `expired`.
+        and works for anyone who has it. The status then becomes `expired`. A link
+        requested with an API key that expires sooner stops working with the key.
         """
         _require_mesh_owner(request, mesh_id)
         job = exports.get(export_id)
         if not job or job["owner_id"] != str(request.user.id) or job["mesh_id"] != str(mesh_id):
             raise NotFound("Export not found")
-        return Response(_data(job))
+        return Response(_data(job, request.auth))

@@ -196,14 +196,16 @@ def list_for(owner_id, mesh_id=None) -> list[dict]:
     return [job for job in jobs if job and (mesh_id is None or job["mesh_id"] == str(mesh_id))]
 
 
-def download_url(job: dict) -> str | None:
-    """A link to a ready export, valid until the file expires."""
+def download_url(job: dict, api_key=None) -> str | None:
+    """A link to a ready export, valid until the file expires, or the API key asking for it."""
     if job["status"] != READY:
         return None
     seconds = int((job["expires_at"] - _now()).total_seconds())
     if seconds <= 0:
         return None
-    return archive.presigned_url(object_key(job["mesh_id"], job["id"]), expires_in=seconds, filename=filename(job))
+    return archive.presigned_url(
+        object_key(job["mesh_id"], job["id"]), expires_in=archive.capped_ttl(api_key, seconds), filename=filename(job)
+    )
 
 
 def _release(job: dict) -> None:
