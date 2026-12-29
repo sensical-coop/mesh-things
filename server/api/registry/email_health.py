@@ -69,30 +69,34 @@ def record_failed(template: str, error: Exception, now: float | None = None) -> 
     _record(FAILED_KEY, {"last_failed_at": now, "last_failed_template": template, "last_error": message}, now, outage=is_outage(error))
 
 
-RECIPIENT_KEY_PREFIX = "registry:email-recipient:"
-HOUR_S = 3600
+# Sorted set per recipient of when the alarm emails of the last day were sent.
+RECIPIENT_KEY_PREFIX = "registry:alarm-emails:"
 
 
-def take_recipient_slot(email: str, cap: int, now: float | None = None) -> float | None:
-    """Count an attempt to email `email` in this clock hour.
+def record_recipient(email: str, now: float | None = None) -> None:
+    """Count an alarm email sent to `email`."""
+    now = time.time() if now is None else now
+    key = RECIPIENT_KEY_PREFIX + email.lower()
+    pipe = _client().pipeline()
+    pipe.zadd(key, {f"{now}:{uuid.uuid4().hex[:8]}": now})
+    pipe.zremrangebyscore(key, "-inf", now - WINDOW_S)
+    pipe.expire(key, WINDOW_S)
+    pipe.execute()
 
-    Attempts count whether or not they succeed, since one that timed out may still have
-    been delivered.
 
-    Returns:
-        None when it may be sent, or the start of the next hour once `cap` is reached.
-        A cap of 0 never limits.
+def recipient_full_until(email: str, limit: int, adding: int = 0, now: float | None = None) -> float | None:
+    """When `email` may get another alarm email, or None when it may now.
+
+    Args:
+        limit: Alarm emails allowed in any 24 hours. 0 never limits.
+        adding: Count this many more, as if sent now.
     """
-    if cap <= 0:
+    if limit <= 0:
         return None
     now = time.time() if now is None else now
-    hour = int(now // HOUR_S)
-    key = f"{RECIPIENT_KEY_PREFIX}{email.lower()}:{hour}"
-    pipe = _client().pipeline()
-    pipe.incr(key)
-    pipe.expire(key, 2 * HOUR_S)
-    count, _ = pipe.execute()
-    return None if count <= cap else float((hour + 1) * HOUR_S)
+    recent = _client().zrangebyscore(RECIPIENT_KEY_PREFIX + email.lower(), f"({now - WINDOW_S}", "+inf", withscores=True)
+    sent = [score for _, score in recent] + [now] * adding
+    return sent[-limit] + WINDOW_S if len(sent) >= limit else None
 
 
 def paused_until(now: float | None = None) -> float | None:

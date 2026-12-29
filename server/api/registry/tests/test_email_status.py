@@ -173,51 +173,65 @@ class EmailPauseTests(RegistryTestCase):
         self.assertEqual(mail.outbox[0].message()["Subject"], "Air quality above 30")
 
 
-class RecipientCapTests(RegistryTestCase):
-    """No recipient gets more than the hourly cap of alarm emails."""
+class RecipientLimitTests(RegistryTestCase):
+    """No recipient gets more than the daily limit of alarm emails."""
+
+    LIMIT = {"REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_DAY": "4"}
 
     def setUp(self):
         super().setUp()
         mail.outbox.clear()
 
     @staticmethod
-    def send_alarm(to="capped@example.com", throttled=True):
+    def send_alarm(to="limited@example.com", throttled=True, urgent=False):
         send_templated_email(
             to, "Subject", "disk_space",
             {"name": "A", "percent": 90, "free_gb": 1, "threshold": 80, "instance": "x"},
-            throttled=throttled,
+            throttled=throttled, urgent=urgent,
         )
 
-    def test_slots_run_out_at_the_cap_and_come_back_next_hour(self):
-        hour = 1_800_000_000.0 - 1_800_000_000.0 % email_health.HOUR_S
+    def test_each_email_makes_room_for_another_a_day_later(self):
+        start, day = 1_800_000_000.0, email_health.WINDOW_S
+        for hours in (0, 1, 2):
+            email_health.record_recipient("Mixed@Example.com", now=start + hours * 3600)
+        now = start + 3 * 3600
 
-        taken = [email_health.take_recipient_slot("a@example.com", 3, now=hour + i) for i in range(4)]
+        for case, args, until in (
+            ("full until the first one is a day old", {"limit": 3}, start + day),
+            ("room left", {"limit": 4}, None),
+            ("the next one fills it", {"limit": 4, "adding": 1}, start + day),
+            ("over a limit lowered since", {"limit": 2}, start + 3600 + day),
+            ("no limit", {"limit": 0}, None),
+            ("a day later", {"limit": 3, "now": start + day}, None),
+        ):
+            with self.subTest(case):
+                self.assertEqual(email_health.recipient_full_until("mixed@example.com", **{"now": now, **args}), until)
+        self.assertIsNone(email_health.recipient_full_until("someone-else@example.com", 1, now=now))
 
-        self.assertEqual(taken, [None, None, None, hour + email_health.HOUR_S])
-        self.assertIsNone(email_health.take_recipient_slot("a@example.com", 3, now=hour + email_health.HOUR_S))
-        self.assertIsNone(email_health.take_recipient_slot("b@example.com", 3, now=hour + 5))
-
-    def test_the_address_is_counted_whatever_its_case(self):
-        email_health.take_recipient_slot("Mixed@Example.com", 1, now=1_000.0)
-
-        self.assertIsNotNone(email_health.take_recipient_slot("mixed@example.com", 1, now=1_001.0))
-
-    def test_a_cap_of_zero_never_limits(self):
-        for i in range(50):
-            self.assertIsNone(email_health.take_recipient_slot("a@example.com", 0, now=1_000.0 + i))
-
-    def test_throttled_emails_over_the_cap_are_not_sent(self):
-        with patch.dict("os.environ", {"REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "2"}):
-            self.send_alarm()
-            self.send_alarm()
+    def test_warnings_stop_first_and_critical_alarms_at_the_limit(self):
+        with patch.dict("os.environ", self.LIMIT):
+            for _ in range(3):
+                self.send_alarm()
             with self.assertRaises(EmailPaused):
                 self.send_alarm()
+            self.send_alarm(urgent=True)
+            with self.assertRaises(EmailPaused):
+                self.send_alarm(urgent=True)
             self.send_alarm(to="someone-else@example.com")
 
-        self.assertEqual([m.to[0] for m in mail.outbox], ["capped@example.com", "capped@example.com", "someone-else@example.com"])
+        self.assertEqual([m.to[0] for m in mail.outbox], ["limited@example.com"] * 4 + ["someone-else@example.com"])
 
-    def test_other_emails_are_not_capped(self):
-        with patch.dict("os.environ", {"REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "1"}):
+    def test_an_email_that_fails_does_not_count(self):
+        refused = SMTPDataError(550, b"refused")
+        with patch.dict("os.environ", self.LIMIT), patch.object(mail.EmailMultiAlternatives, "send", side_effect=refused):
+            for _ in range(5):
+                with self.assertRaises(SMTPDataError):
+                    self.send_alarm()
+
+        self.assertIsNone(email_health.recipient_full_until("limited@example.com", 1))
+
+    def test_other_emails_are_not_limited(self):
+        with patch.dict("os.environ", {"REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_DAY": "1"}):
             for _ in range(3):
                 self.send_alarm(throttled=False)
 

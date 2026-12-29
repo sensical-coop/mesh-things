@@ -15,8 +15,7 @@ device is no longer allowed, is not emailed, nor kept in a summary.
 
 Exceptions:
 - A `critical` alarm is emailed straight away, even during an open window, once per
-  rule and window. Further ones of the same rule wait for the summary. Emails about
-  critical alarms, summaries included, are not held back by the hourly cap.
+  rule and window. Further ones of the same rule wait for the summary.
 - `absence` is emailed straight away, even during an open window, since a
   device going silent alarms only once. At most one is emailed per rule per
   ABSENCE_EMAIL_INTERVAL_SECONDS, unless its owner was told in between that it
@@ -30,6 +29,10 @@ Exceptions:
   since that email, they are emailed like a new critical alarm.
 - Alarms marked `replay` come from history being reprocessed, not from a
   device reporting now, and are never emailed.
+
+A recipient gets at most REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_DAY of these emails
+in any 24 hours, the last quarter only about critical alarms. An alarm over that is held
+for its device's summary, which waits until the recipient may get another.
 
 An absence that is emailed is remembered in Redis, so run_absence_detection
 emails the owner once the device publishes again (send_back_online_email).
@@ -275,13 +278,14 @@ class Command(BaseCommand):
 
         With `schedule`, the window is moved to its next try first, so a failure while
         holding leaves an empty window rather than an alarm that nothing will send. A
-        pause or a full hourly cap waits for its end without counting as an attempt.
+        pause or a reached daily limit is waited for without counting as an attempt.
         """
         if schedule:
             if isinstance(error, EmailPaused):
                 r = redis_client()
                 r.hset(RETRY_KEY_PREFIX + window, "first_unsent", 1)
-                r.zadd(WINDOWS_KEY, {window: error.until})
+                # Never later than its close, when a summary of critical alarms may still be sent.
+                r.zadd(WINDOWS_KEY, {window: error.until}, lt=True)
             else:
                 Command._retry_later(window, now, first_unsent=True)
         Command._hold(window, event, registration, silence=_silence(event))

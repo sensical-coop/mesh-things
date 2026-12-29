@@ -10,4 +10,6 @@ Mesh:   {{ mesh_label }} ({{ mesh_link }})
   {{ alarm.when }}
 {% endfor %}
 Open device: {{ device_link }}
-{% endautoescape %}
+{% if note %}
+{{ note }}
+{% endif %}{% endautoescape %}
