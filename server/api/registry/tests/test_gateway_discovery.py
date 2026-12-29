@@ -3,11 +3,14 @@ import json
 import os
 import uuid
 
+from django.core import mail
+from django.test import override_settings
+
 from mesh_things import codec
 from mesh_things.protocols.v2_7 import mesh_pb2, mqtt_pb2
 from registry.gateways import discover_gateway
 from registry.management.commands.consume_gateway_candidates import Command as DiscoveryCommand
-from registry.models import Device, Mesh, Owner, OwnerRole
+from registry.models import Device, Mesh, Owner, OwnerRole, PlanLimitHit
 
 from .helpers import MESH_TERMS, RegistryTestCase
 
@@ -132,6 +135,22 @@ class DiscoverGatewayTests(DiscoveryTestCase):
         self.assertIsNotNone(discover_gateway(_event(_envelope(PSK))))
         self.fake_publisher.publish_gateway_delete.assert_called_once()
         self.fake_publisher.publish_gateway_upsert.assert_not_called()
+
+    @override_settings(PLAN_LIMITS_ENABLED=True)
+    def test_a_gateway_over_the_plan_limit_is_registered_rejected_once(self):
+        for node in range(1, 6):
+            self.create_node(self.owner, self.mesh, device_id=node)
+        self.fake_publisher.reset_mock()
+        mail.outbox.clear()
+
+        self.assertIsNone(discover_gateway(_event(_envelope(PSK))))
+        self.assertIsNone(discover_gateway(_event(_envelope(PSK))))
+
+        device = Device.objects.get(device_id=GATEWAY_NUM)
+        self.assertEqual((device.is_gateway, device.is_allowed), (True, False))
+        self.fake_publisher.publish_gateway_upsert.assert_not_called()
+        self.assertEqual(PlanLimitHit.objects.get().count, 1)
+        self.assertEqual(len(mail.outbox), 1)
 
     def test_the_mesh_api_shows_where_a_gateway_came_from(self):
         discover_gateway(_event(_envelope(PSK)))

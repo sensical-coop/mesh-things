@@ -87,6 +87,19 @@ class OperatorRequestThrottle(SuperuserExempt, SimpleRateThrottle):
         return self.cache_format % {"scope": self.scope, "ident": request.user.id}
 
 
+class PlanRequestThrottle(SuperuserExempt, SimpleRateThrottle):
+    """POST /owners/me/plan-request"""
+
+    scope = "plan-request"
+
+    def get_cache_key(self, request, view):
+        if request.method != "POST" or request.path != "/owners/me/plan-request":
+            return None
+        if not (request.user and getattr(request.user, "is_authenticated", False)):
+            return None
+        return self.cache_format % {"scope": self.scope, "ident": request.user.id}
+
+
 class RequestPasswordResetThrottle(SuperuserExempt, SimpleRateThrottle):
     """POST /owners/request-password-reset"""
 

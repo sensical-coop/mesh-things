@@ -39,6 +39,11 @@ from .models import (
     MeasurementType,
     Mesh,
     OperatorRequest,
+    PLAN_MONTHS_MAX,
+    Plan,
+    PlanLimitHit,
+    PlanLimitKind,
+    PlanRequest,
     Owner,
     OwnerRole,
     PostprocessingBackfill,
@@ -277,6 +282,189 @@ class OperatorRequestAdminSerializer(OperatorRequestSerializer):
 class OperatorRequestDecisionSerializer(serializers.Serializer):
     decision = serializers.ChoiceField(choices=["approve", "reject"])
     note = serializers.CharField(required=False, allow_blank=True, default="", max_length=2000)
+
+
+_LIMIT_HELP = "Null is unlimited."
+# The largest value PostgreSQL's integer columns hold.
+_LIMIT_MAX = 2_147_483_647
+
+
+class PlanSerializer(serializers.ModelSerializer):
+    max_meshes = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, help_text=_LIMIT_HELP)
+    max_active_devices = serializers.IntegerField(
+        allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False,
+        help_text="Allowed devices heard or registered within the active period. Null is unlimited.",
+    )
+    max_sources = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, help_text=_LIMIT_HELP)
+    max_sinks = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, help_text=_LIMIT_HELP)
+    retention_days = serializers.IntegerField(
+        allow_null=True, min_value=1, max_value=36500, required=False,
+        help_text=(
+            "Readings older than this many days are deleted, daily, from the meshes of accounts on the "
+            "plan, in the time-series store and the archive. Null keeps them for as long as the terms do."
+        ),
+    )
+
+    class Meta:
+        model = Plan
+        fields = [
+            "code", "name", "description", "max_meshes", "max_active_devices", "max_sources", "max_sinks",
+            "retention_days",
+            "is_public", "sort_order",
+        ]
+        read_only_fields = ["code"]
+
+
+class PlanLimitsSerializer(serializers.Serializer):
+    meshes = serializers.IntegerField(allow_null=True)
+    active_devices = serializers.IntegerField(allow_null=True)
+    sources = serializers.IntegerField(allow_null=True)
+    sinks = serializers.IntegerField(allow_null=True)
+
+
+class PlanUsageSerializer(serializers.Serializer):
+    meshes = serializers.IntegerField()
+    active_devices = serializers.IntegerField()
+    sources = serializers.IntegerField()
+    sinks = serializers.IntegerField()
+
+
+class PlanLimitHitSerializer(serializers.ModelSerializer):
+    """A limit of the plan the account was held to."""
+
+    kind = serializers.ChoiceField(choices=PlanLimitKind.choices, help_text="The limit reached.")
+    count = serializers.IntegerField(help_text="How many times something was refused, or a device rejected, for it.")
+    offer_sent_at = serializers.DateTimeField(
+        allow_null=True, help_text="When the owner was emailed an offer of a higher plan for it. Sent once."
+    )
+
+    class Meta:
+        model = PlanLimitHit
+        fields = ["kind", "first_at", "last_at", "count", "offer_sent_at"]
+
+
+class PlanLimitHitListSerializer(PlanLimitHitSerializer):
+    """A limit an account was held to, with the account and its plan at the time."""
+
+    plan = serializers.SlugRelatedField(slug_field="code", read_only=True)
+    owner_id = serializers.UUIDField()
+    owner_name = serializers.CharField(source="owner.name")
+    owner_email = serializers.EmailField(source="owner.email")
+
+    class Meta(PlanLimitHitSerializer.Meta):
+        fields = ["owner_id", "owner_name", "owner_email", "plan", *PlanLimitHitSerializer.Meta.fields]
+
+
+class EndedPlanSerializer(serializers.Serializer):
+    """A plan the owner started, which has since ended."""
+
+    code = serializers.CharField(source="plan.code")
+    name = serializers.CharField(source="plan.name")
+    started_at = serializers.DateTimeField()
+    ended_at = serializers.DateTimeField()
+
+
+class PlanReadingsDeletionSerializer(serializers.Serializer):
+    """A pending deletion of the readings the account's plan no longer keeps."""
+
+    delete_after = serializers.DateTimeField(help_text="When they are deleted, unless a plan that keeps them starts first.")
+    data_until = serializers.DateTimeField(help_text="Readings older than this are deleted.")
+
+
+class OwnerPlanSerializer(serializers.Serializer):
+    """An account's plan, its effective limits and what it uses."""
+
+    plan = PlanSerializer()
+    limits = PlanLimitsSerializer(help_text="The plan's limits with any granted for this account alone. Null is unlimited.")
+    usage = PlanUsageSerializer()
+    limits_enabled = serializers.BooleanField(
+        help_text="Whether this instance holds accounts to their plan. When false, nothing is limited."
+    )
+    unlimited = serializers.BooleanField(help_text="True for superusers, who are never limited.")
+    granted = serializers.BooleanField(help_text="Whether a superuser granted the plan. Without a grant it is Free.")
+    granted_at = serializers.DateTimeField(allow_null=True, help_text="When the plan was granted or started.")
+    ends_at = serializers.DateTimeField(
+        allow_null=True, help_text="When the account returns to Free. Null while the plan has no end."
+    )
+    ended_plan = EndedPlanSerializer(
+        allow_null=True, help_text="On Free, the last plan the owner started, now ended. Null otherwise."
+    )
+    readings_deletion = PlanReadingsDeletionSerializer(
+        allow_null=True, help_text="Set while a move to a plan that keeps less has readings waiting to be deleted."
+    )
+    note = serializers.CharField(allow_blank=True, help_text="The superuser's note on the grant.")
+    limit_hits = PlanLimitHitSerializer(
+        many=True, help_text="The limits of the current plan the account was held to, most recent first."
+    )
+
+
+class PlanGrantSerializer(serializers.Serializer):
+    plan = serializers.SlugRelatedField(slug_field="code", queryset=Plan.objects.all())
+    max_meshes = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, default=None)
+    max_active_devices = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, default=None)
+    max_sources = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, default=None)
+    max_sinks = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, default=None)
+    note = serializers.CharField(required=False, allow_blank=True, default="", max_length=2000)
+    months = serializers.IntegerField(
+        min_value=1, max_value=PLAN_MONTHS_MAX, required=False, allow_null=True, default=None,
+        help_text="Months the plan lasts from now, after which the account returns to Free. Null has no end.",
+    )
+
+
+class PlanRequestDecisionSerializer(OperatorRequestDecisionSerializer):
+    months = serializers.IntegerField(
+        min_value=1, max_value=PLAN_MONTHS_MAX, required=False, allow_null=True, default=None,
+        help_text="Months to approve, in place of those asked for. Null keeps them.",
+    )
+
+
+class PlanRequestCreateSerializer(serializers.ModelSerializer):
+    plan = serializers.SlugRelatedField(
+        slug_field="code", queryset=Plan.objects.filter(is_public=True), help_text="Code of the plan asked for."
+    )
+
+    class Meta:
+        model = PlanRequest
+        fields = ["plan", "reason", "months"]
+        extra_kwargs = {
+            "reason": {"help_text": "What the higher plan is for. Shown to superusers."},
+            "months": {"help_text": f"How long the plan is wanted for, from 1 to {PLAN_MONTHS_MAX} months."},
+        }
+
+
+class PlanRequestSerializer(serializers.ModelSerializer):
+    """A plan request as its requester sees it."""
+
+    plan = serializers.SlugRelatedField(slug_field="code", read_only=True)
+    plan_name = serializers.CharField(source="plan.name", read_only=True)
+    awaiting_start = serializers.BooleanField(
+        read_only=True, help_text="Approved and not started yet: its owner starts it, and its months count from then."
+    )
+    ended_at = serializers.DateTimeField(
+        read_only=True, allow_null=True,
+        help_text="When the plan it started stopped: its months ran out, it was revoked, or another plan replaced it.",
+    )
+
+    class Meta:
+        model = PlanRequest
+        fields = [
+            "id", "plan", "plan_name", "reason", "months", "status", "decision_note", "decided_at",
+            "awaiting_start", "started_at", "ended_at", "created_at",
+        ]
+        read_only_fields = fields
+
+
+class PlanRequestAdminSerializer(PlanRequestSerializer):
+    """A plan request as a superuser sees it."""
+
+    owner_id = serializers.UUIDField(read_only=True)
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
+    owner_email = serializers.EmailField(source="owner.email", read_only=True)
+    decided_by_id = serializers.UUIDField(read_only=True, allow_null=True)
+
+    class Meta(PlanRequestSerializer.Meta):
+        fields = PlanRequestSerializer.Meta.fields + ["owner_id", "owner_name", "owner_email", "decided_by_id"]
+        read_only_fields = fields
 
 
 class OwnerWithApiKeySerializer(OwnerReadSerializer):

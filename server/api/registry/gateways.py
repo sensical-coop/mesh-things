@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from mesh_things import codec, node_ids
 
+from . import plans
 from .exceptions import BadGateway
 from .kafka_publisher import get_publisher, publish_gateway_state
 from .models import Device, Mesh
@@ -76,6 +77,18 @@ def discover_gateway(event: dict) -> Device | None:
     if rows.filter(is_allowed=False).exists():
         return None
     device = rows.first()
+    if device is None and not plans.has_room(mesh.owner, "active_devices"):
+        # Registered rejected, as a heard node is: the owner sees it and can allow it, and later
+        # samples stop at the rejected row above. The decoder is never given its key.
+        Device.objects.create(
+            mesh=mesh, device_id=gateway_num, is_gateway=True, is_allowed=False, discovered_at=timezone.now()
+        )
+        log.info("Gateway registered rejected, plan limit reached", mesh_id=str(mesh.id), gateway_id=event["gateway_id"])
+        try:
+            plans.note_device_limit(mesh.owner, mesh, gateway_num)
+        except Exception as e:
+            log.warning("plan_limit_email_failed", owner_id=str(mesh.owner_id), error=str(e))
+        return None
     if device is None:
         device = Device(mesh=mesh, device_id=gateway_num, is_gateway=True, discovered_at=timezone.now())
         save_gateway(device)

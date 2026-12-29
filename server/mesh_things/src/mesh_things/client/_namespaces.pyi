@@ -32,6 +32,9 @@ class DataDeletions:
         deletion can be run. Its `delete_after` becomes now, and the instance's
         lifecycle worker deletes the readings from the time-series store and the
         archive within about a minute; follow its `status` in the deletion list.
+        A deletion of readings older than the owner's plan keeps deletes only
+        those the plan already drops today; the daily trim takes the rest as they
+        age.
         If that fails, the deletion stays pending, with the error in
         `last_error`, and is tried again a minute later.
 
@@ -596,6 +599,48 @@ class Owners:
     def me_operator_request_get(self) -> Any:
         """Return the caller's most recent operator request and its status."""
 
+    def me_plan_get(self) -> Any:
+        """Return the caller's plan, its limits, and how much of each the account uses.
+
+        An account without a plan granted by a superuser is on Free. When
+        `limits_enabled` is false the instance limits nobody, and superusers are
+        never limited. `limit_hits` lists the limits of the current plan the
+        account reached: the first time for each, its owner is emailed an offer
+        of a higher plan.
+
+        `usage` can be over `limits` after a plan ends. Nothing is removed for
+        it: what the account holds keeps working, and only new meshes, devices,
+        sources and sinks are refused until it is back under the limit.
+        """
+
+    def me_plan_request_create(self, *, body: dict[str, Any]) -> Any:
+        """Ask for a plan for some months, which a superuser approves or rejects.
+
+        Every superuser is emailed. Billing, where the plan has a price, is
+        arranged with the cooperative directly. Once approved, the caller starts
+        the plan when they are ready, and its months count from then. Only one
+        request can be open at a time, pending or approved and not started. The
+        plan cannot be the one the caller is already on, unless that plan has an
+        end: asking for it again renews it. Limited to 3 requests a day.
+
+        Args:
+            plan: Code of a plan from the plan list. Required.
+            reason: What the plan is for. Shown to superusers. Required.
+            months: How long the plan is wanted for, from 1 to 36 months. Required.
+        """
+
+    def me_plan_request_get(self) -> Any:
+        """Return the caller's most recent plan request and its status."""
+
+    def me_plan_request_start_create(self) -> Any:
+        """Start the caller's approved plan request, and return the plan it puts them on.
+
+        The account moves to the plan now, replacing any earlier one, and the
+        approved months count from now: a started plan cannot be paused or
+        started again. When they run out, the account returns to Free. Answers
+        `409` when no approved request is waiting to start.
+        """
+
     def me_resend_verification_create(self, *, body: dict[str, Any] | None = None) -> Any:
         """Send a fresh verification email to the authenticated owner.
 
@@ -648,6 +693,48 @@ class Owners:
                 emailed about busy sources.
         """
 
+    def plan_delete(self, owner_id: str) -> Any:
+        """Revoke an owner's plan, which returns the account to Free. Superusers only.
+
+        Nothing the account holds is removed; anything beyond the Free limits
+        stays, and only new meshes, devices, sources and sinks are refused. While
+        plans are enforced, readings older than Free keeps are scheduled for
+        deletion after the grace period, as any deletion is, and the deletion is
+        cancelled if the account is granted a plan that keeps them first. The
+        owner is emailed the Free limits and the date of that deletion; an
+        account already on Free is left as it is and not emailed.
+        """
+
+    def plan_get(self, owner_id: str) -> Any:
+        """Return an owner's plan, limits and usage. Superusers only."""
+
+    def plan_update(self, owner_id: str, *, body: dict[str, Any]) -> Any:
+        """Put an owner on a plan from now, with limits of their own where agreed. Superusers only.
+
+        Replaces any earlier grant, including its limits and end. The owner is emailed
+        the plan, its limits and the note, and the date of any deletion the move
+        schedules. Nothing the account already holds is removed if the new limits
+        are lower; only new meshes, devices, sources and sinks are refused. A
+        plan that keeps readings for less time schedules the older ones for
+        deletion after the grace period, while plans are enforced. A plan that
+        keeps every reading cancels any such deletion still pending. One that
+        only keeps them longer leaves its date, and deletes only what that plan
+        does not keep by then.
+
+        Args:
+            plan: Code of the plan. Required.
+            max_meshes: Meshes for this account, in place of the plan's. Null
+                keeps the plan's.
+            max_active_devices: Active devices for this account. Null keeps the
+                plan's.
+            max_sources: Sources for this account. Null keeps the plan's.
+            max_sinks: Sinks for this account. Null keeps the plan's.
+            note: Why the plan was granted, for example the agreement it comes
+                from. Shown to the owner.
+            months: Months the plan lasts, from 1 to 36, after which the account
+                returns to Free. Null, the default, keeps it until revoked.
+        """
+
     def request_password_reset_create(self, *, body: dict[str, Any]) -> Any:
         """Email a password reset link.
 
@@ -679,6 +766,80 @@ class Owners:
 
     def verify_email_get(self, *, token: str) -> Any:
         """Confirm an owner's email address using the token from the verification link."""
+
+class PlanLimitHits:
+    def list(self, *, current: str | None = None, kind: str | None = None, plan: str | None = None) -> Any:
+        """List the accounts held to a limit of their plan, most recent first. Superusers only.
+
+        An account is listed once per plan and limit, with how often and when it
+        was refused something, or had a heard device rejected, for lack of room,
+        and when it was emailed an offer of a higher plan. The list stays empty
+        while the instance does not limit accounts.
+
+        Args:
+            plan: Code of a plan. Defaults to every plan.
+            kind: `meshes`, `active_devices`, `sources` or `sinks`. Defaults to every limit.
+            current: `true`, the default, lists only limits of the plan each account is
+                on now; `false` also lists those of plans it has since left.
+        """
+
+class PlanRequests:
+    def get(self, request_id: str) -> Any:
+        """Return one plan request. Superusers only."""
+
+    def list(self, *, status: str | None = None) -> Any:
+        """List plan requests, newest first. Superusers only.
+
+        Args:
+            status: `pending`, the default, `approved`, `rejected`, or `all`.
+        """
+
+    def update(self, request_id: str, *, body: dict[str, Any]) -> Any:
+        """Approve or reject a pending plan request. Superusers only.
+
+        Approving does not change the requester's plan yet: they are emailed to
+        start it from their plan page, and its months count from then. Until
+        they do, rejecting the approved request withdraws it. The decision
+        stands even if the email fails.
+
+        Args:
+            decision: `approve` or `reject`. Required.
+            note: Message to the requester, included in the email and kept on
+                the grant. Optional.
+            months: Months to approve, from 1 to 36, in place of those asked
+                for. Defaults to the requested months.
+        """
+
+class Plans:
+    def list(self) -> Any:
+        """List the plans an account can be on, and their limits, cheapest first.
+
+        Superusers also see the plans kept for grants only. Prices are agreed
+        with the cooperative, not listed here.
+        """
+
+    def partial_update(self, plan_code: str, *, body: dict[str, Any] | None = None) -> Any:
+        """Change a plan's name, description or limits. Superusers only.
+
+        The new limits apply to every account on the plan straight away, except
+        where an account's grant sets its own. Nothing an account already holds
+        is removed when a limit goes down; only new meshes, devices, sources and
+        sinks are refused. A shorter `retention_days` schedules the readings it
+        no longer keeps for deletion after the grace period, for every account
+        on the plan.
+
+        Args:
+            name: Name shown to owners.
+            description: Short description shown to owners.
+            max_meshes: Meshes per account. Null is unlimited.
+            max_active_devices: Active devices per account. Null is unlimited.
+            max_sources: Sources per account. Null is unlimited.
+            max_sinks: Sinks per account. Null is unlimited.
+            retention_days: Days of readings kept, deleted daily past that while
+                plans are enforced. Null keeps them for as long as the terms do.
+            is_public: Whether owners see the plan and can ask for it.
+            sort_order: Position in the list, lowest first.
+        """
 
 class PostprocessingBackfills:
     def claim_create(self, backfill_id: str) -> Any:
@@ -1357,6 +1518,9 @@ class AsyncDataDeletions:
         deletion can be run. Its `delete_after` becomes now, and the instance's
         lifecycle worker deletes the readings from the time-series store and the
         archive within about a minute; follow its `status` in the deletion list.
+        A deletion of readings older than the owner's plan keeps deletes only
+        those the plan already drops today; the daily trim takes the rest as they
+        age.
         If that fails, the deletion stays pending, with the error in
         `last_error`, and is tried again a minute later.
 
@@ -1921,6 +2085,48 @@ class AsyncOwners:
     async def me_operator_request_get(self) -> Any:
         """Return the caller's most recent operator request and its status."""
 
+    async def me_plan_get(self) -> Any:
+        """Return the caller's plan, its limits, and how much of each the account uses.
+
+        An account without a plan granted by a superuser is on Free. When
+        `limits_enabled` is false the instance limits nobody, and superusers are
+        never limited. `limit_hits` lists the limits of the current plan the
+        account reached: the first time for each, its owner is emailed an offer
+        of a higher plan.
+
+        `usage` can be over `limits` after a plan ends. Nothing is removed for
+        it: what the account holds keeps working, and only new meshes, devices,
+        sources and sinks are refused until it is back under the limit.
+        """
+
+    async def me_plan_request_create(self, *, body: dict[str, Any]) -> Any:
+        """Ask for a plan for some months, which a superuser approves or rejects.
+
+        Every superuser is emailed. Billing, where the plan has a price, is
+        arranged with the cooperative directly. Once approved, the caller starts
+        the plan when they are ready, and its months count from then. Only one
+        request can be open at a time, pending or approved and not started. The
+        plan cannot be the one the caller is already on, unless that plan has an
+        end: asking for it again renews it. Limited to 3 requests a day.
+
+        Args:
+            plan: Code of a plan from the plan list. Required.
+            reason: What the plan is for. Shown to superusers. Required.
+            months: How long the plan is wanted for, from 1 to 36 months. Required.
+        """
+
+    async def me_plan_request_get(self) -> Any:
+        """Return the caller's most recent plan request and its status."""
+
+    async def me_plan_request_start_create(self) -> Any:
+        """Start the caller's approved plan request, and return the plan it puts them on.
+
+        The account moves to the plan now, replacing any earlier one, and the
+        approved months count from now: a started plan cannot be paused or
+        started again. When they run out, the account returns to Free. Answers
+        `409` when no approved request is waiting to start.
+        """
+
     async def me_resend_verification_create(self, *, body: dict[str, Any] | None = None) -> Any:
         """Send a fresh verification email to the authenticated owner.
 
@@ -1973,6 +2179,48 @@ class AsyncOwners:
                 emailed about busy sources.
         """
 
+    async def plan_delete(self, owner_id: str) -> Any:
+        """Revoke an owner's plan, which returns the account to Free. Superusers only.
+
+        Nothing the account holds is removed; anything beyond the Free limits
+        stays, and only new meshes, devices, sources and sinks are refused. While
+        plans are enforced, readings older than Free keeps are scheduled for
+        deletion after the grace period, as any deletion is, and the deletion is
+        cancelled if the account is granted a plan that keeps them first. The
+        owner is emailed the Free limits and the date of that deletion; an
+        account already on Free is left as it is and not emailed.
+        """
+
+    async def plan_get(self, owner_id: str) -> Any:
+        """Return an owner's plan, limits and usage. Superusers only."""
+
+    async def plan_update(self, owner_id: str, *, body: dict[str, Any]) -> Any:
+        """Put an owner on a plan from now, with limits of their own where agreed. Superusers only.
+
+        Replaces any earlier grant, including its limits and end. The owner is emailed
+        the plan, its limits and the note, and the date of any deletion the move
+        schedules. Nothing the account already holds is removed if the new limits
+        are lower; only new meshes, devices, sources and sinks are refused. A
+        plan that keeps readings for less time schedules the older ones for
+        deletion after the grace period, while plans are enforced. A plan that
+        keeps every reading cancels any such deletion still pending. One that
+        only keeps them longer leaves its date, and deletes only what that plan
+        does not keep by then.
+
+        Args:
+            plan: Code of the plan. Required.
+            max_meshes: Meshes for this account, in place of the plan's. Null
+                keeps the plan's.
+            max_active_devices: Active devices for this account. Null keeps the
+                plan's.
+            max_sources: Sources for this account. Null keeps the plan's.
+            max_sinks: Sinks for this account. Null keeps the plan's.
+            note: Why the plan was granted, for example the agreement it comes
+                from. Shown to the owner.
+            months: Months the plan lasts, from 1 to 36, after which the account
+                returns to Free. Null, the default, keeps it until revoked.
+        """
+
     async def request_password_reset_create(self, *, body: dict[str, Any]) -> Any:
         """Email a password reset link.
 
@@ -2004,6 +2252,80 @@ class AsyncOwners:
 
     async def verify_email_get(self, *, token: str) -> Any:
         """Confirm an owner's email address using the token from the verification link."""
+
+class AsyncPlanLimitHits:
+    async def list(self, *, current: str | None = None, kind: str | None = None, plan: str | None = None) -> Any:
+        """List the accounts held to a limit of their plan, most recent first. Superusers only.
+
+        An account is listed once per plan and limit, with how often and when it
+        was refused something, or had a heard device rejected, for lack of room,
+        and when it was emailed an offer of a higher plan. The list stays empty
+        while the instance does not limit accounts.
+
+        Args:
+            plan: Code of a plan. Defaults to every plan.
+            kind: `meshes`, `active_devices`, `sources` or `sinks`. Defaults to every limit.
+            current: `true`, the default, lists only limits of the plan each account is
+                on now; `false` also lists those of plans it has since left.
+        """
+
+class AsyncPlanRequests:
+    async def get(self, request_id: str) -> Any:
+        """Return one plan request. Superusers only."""
+
+    async def list(self, *, status: str | None = None) -> Any:
+        """List plan requests, newest first. Superusers only.
+
+        Args:
+            status: `pending`, the default, `approved`, `rejected`, or `all`.
+        """
+
+    async def update(self, request_id: str, *, body: dict[str, Any]) -> Any:
+        """Approve or reject a pending plan request. Superusers only.
+
+        Approving does not change the requester's plan yet: they are emailed to
+        start it from their plan page, and its months count from then. Until
+        they do, rejecting the approved request withdraws it. The decision
+        stands even if the email fails.
+
+        Args:
+            decision: `approve` or `reject`. Required.
+            note: Message to the requester, included in the email and kept on
+                the grant. Optional.
+            months: Months to approve, from 1 to 36, in place of those asked
+                for. Defaults to the requested months.
+        """
+
+class AsyncPlans:
+    async def list(self) -> Any:
+        """List the plans an account can be on, and their limits, cheapest first.
+
+        Superusers also see the plans kept for grants only. Prices are agreed
+        with the cooperative, not listed here.
+        """
+
+    async def partial_update(self, plan_code: str, *, body: dict[str, Any] | None = None) -> Any:
+        """Change a plan's name, description or limits. Superusers only.
+
+        The new limits apply to every account on the plan straight away, except
+        where an account's grant sets its own. Nothing an account already holds
+        is removed when a limit goes down; only new meshes, devices, sources and
+        sinks are refused. A shorter `retention_days` schedules the readings it
+        no longer keeps for deletion after the grace period, for every account
+        on the plan.
+
+        Args:
+            name: Name shown to owners.
+            description: Short description shown to owners.
+            max_meshes: Meshes per account. Null is unlimited.
+            max_active_devices: Active devices per account. Null is unlimited.
+            max_sources: Sources per account. Null is unlimited.
+            max_sinks: Sinks per account. Null is unlimited.
+            retention_days: Days of readings kept, deleted daily past that while
+                plans are enforced. Null keeps them for as long as the terms do.
+            is_public: Whether owners see the plan and can ask for it.
+            sort_order: Position in the list, lowest first.
+        """
 
 class AsyncPostprocessingBackfills:
     async def claim_create(self, backfill_id: str) -> Any:
@@ -2663,6 +2985,9 @@ class SyncNamespaces:
     metrics: Metrics
     operator_requests: OperatorRequests
     owners: Owners
+    plan_limit_hits: PlanLimitHits
+    plan_requests: PlanRequests
+    plans: Plans
     postprocessing_backfills: PostprocessingBackfills
     postprocessing_blueprints: PostprocessingBlueprints
     protocols: Protocols
@@ -2684,6 +3009,9 @@ class AsyncNamespaces:
     metrics: AsyncMetrics
     operator_requests: AsyncOperatorRequests
     owners: AsyncOwners
+    plan_limit_hits: AsyncPlanLimitHits
+    plan_requests: AsyncPlanRequests
+    plans: AsyncPlans
     postprocessing_backfills: AsyncPostprocessingBackfills
     postprocessing_blueprints: AsyncPostprocessingBlueprints
     protocols: AsyncProtocols
