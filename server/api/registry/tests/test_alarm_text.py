@@ -28,7 +28,6 @@ class AlarmTextTests(SimpleTestCase):
              "The temperature reached 42.8 °C on 28 December at 10:21 UTC. Your limit is 40 °C."),
             (_rule("range", **limits), -2.5, "Temperature below 3 °C",
              "The temperature fell to -2.5 °C on 28 December at 10:21 UTC. Your limit is 3 °C."),
-            # The limits were changed after the alarm.
             (_rule("range", **limits), 20, "Temperature outside its limits", "The temperature was 20 °C on 28 December at 10:21 UTC."),
             (_rule("range", "PM2.5 standard", "ug/m3", valid_max=25), 25.004, "PM2.5 standard above 25 µg/m³",
              "The PM2.5 standard reached 25.004 µg/m³ on 28 December at 10:21 UTC. Your limit is 25 µg/m³."),
@@ -51,7 +50,7 @@ class AlarmTextTests(SimpleTestCase):
         for rule, value, title, sentence in cases:
             with self.subTest(title):
                 self.assertEqual(alarm_title(rule, value), title)
-                self.assertEqual(alarm_sentence(rule, value, AT), sentence)
+                self.assertEqual(alarm_sentence(rule, value, AT, window_seconds=86400), sentence)
 
     def test_a_name_replaces_the_title(self):
         rule = _rule("range", valid_max=40)
@@ -70,10 +69,24 @@ class AlarmTextTests(SimpleTestCase):
             alarm_sentence(silent, 3600, AT, dated=False), "No readings arrived for 1 hour, since 28 December at 09:21 UTC."
         )
 
-    def test_a_stuck_alarm_does_not_claim_a_duration_set_later(self):
-        stuck = _rule("flat_value", duration_seconds=86400, updated_at=datetime(2026, 12, 28, 10, 30, tzinfo=timezone.utc))
+    def test_settings_changed_after_the_alarm_are_not_given_as_its_cause(self):
+        edited = {"updated_at": datetime(2026, 12, 28, 10, 30, tzinfo=timezone.utc)}
+        for rule, value, title, sentence in (
+            # 36 °C was above the limit of 30 °C there was then, not below 40 °C.
+            (_rule("range", valid_min=40, valid_max=50, **edited), 36, "Temperature outside its limits", "The temperature was 36 °C."),
+            (_rule("flat_value", duration_seconds=86400, **edited), 20, "Temperature stuck at 20 °C",
+             "The temperature stayed at exactly 20 °C."),
+        ):
+            with self.subTest(rule.detector):
+                self.assertEqual(alarm_title(rule, value, AT), title)
+                self.assertEqual(alarm_sentence(rule, value, AT, dated=False), sentence)
 
-        self.assertEqual(alarm_sentence(stuck, 20, AT, dated=False), "The temperature stayed at exactly 20 °C.")
+    def test_a_share_of_readings_without_its_window_claims_none(self):
+        # As in an alarm held by the version that did not send it.
+        self.assertEqual(
+            alarm_sentence(_rule("completeness"), 0.5, AT, dated=False),
+            "Only 50 % of the temperature readings expected arrived.",
+        )
 
     def test_durations_keep_their_two_largest_units(self):
         for seconds, words in (

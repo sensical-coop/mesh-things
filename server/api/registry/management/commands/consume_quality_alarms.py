@@ -364,6 +364,7 @@ class Command(BaseCommand):
         entry["count"] += 1
         entry["last_triggered_at"] = event.get("triggered_at")
         entry["last_value"] = event.get("value")
+        entry["last_window_seconds"] = event.get("window_seconds")
         entry["last_message"] = event.get("message")
         if silence is None and "silence" in entry:
             # The summary reports this later silence too, so the email that follows is about it.
@@ -451,8 +452,8 @@ class Command(BaseCommand):
         owner = device.mesh.owner
         detector, value, at = rule.detector, event.get("value"), event.get("triggered_at")
         critical = event.get("severity") == CRITICAL
-        title = alarm_title(rule, value)
-        lines = [alarm_sentence(rule, value, at, still=reminder)]
+        title = alarm_title(rule, value, at)
+        lines = [alarm_sentence(rule, value, at, window_seconds=event.get("window_seconds"), still=reminder)]
         if advice := ADVICE.get(detector):
             lines.append(advice)
         if reminder and (started := when(since)):
@@ -534,8 +535,10 @@ class Command(BaseCommand):
                 **alarm,
                 "rule_id": rule_id,
                 "critical": alarm.get("severity") == CRITICAL,
-                "title": alarm_title(rule, value),
-                "text": alarm_sentence(rule, value, last, dated=False),
+                "title": alarm_title(rule, value, last),
+                "text": alarm_sentence(
+                    rule, value, last, window_seconds=alarm.get("last_window_seconds"), dated=False
+                ),
                 "when": when_between(alarm.get("first_triggered_at"), last),
             })
         alarms.sort(key=lambda a: (not a["critical"], a["first_triggered_at"] or ""))
@@ -642,7 +645,7 @@ def _device_context(device: Device) -> dict:
 def _note(detector: str, critical: bool, reminder: bool, cooldown_seconds: int) -> str:
     """What to expect next by email about this device."""
     if ALARM_REMINDER_SECONDS > 0 and (critical or reminder) and detector not in (ABSENCE, COMPLETENESS):
-        return f"If it does not stop, we will remind you {'again ' if reminder else ''}in {duration(ALARM_REMINDER_SECONDS)}."
+        return f"We will remind you {'again ' if reminder else ''}if it is still happening after {duration(ALARM_REMINDER_SECONDS)}."
     if cooldown_seconds > 0 and detector != ABSENCE:
         window = duration(cooldown_seconds).removeprefix("1 ")
         return f"If this device has other warnings in the next {window}, you will get them together in one email."

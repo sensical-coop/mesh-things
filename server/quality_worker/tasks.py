@@ -270,7 +270,9 @@ def check_completeness(device_uuid: str, lookback: str | None = None) -> dict:
         else:
             continue
         try:
-            publisher.publish(build_alarm(mesh_id, device_id, channel, rule, value=value, message=message))
+            publisher.publish(
+                build_alarm(mesh_id, device_id, channel, rule, value=value, message=message, window_seconds=window)
+            )
         except Exception:
             memory.forget(keys)
             raise

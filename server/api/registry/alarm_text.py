@@ -1,13 +1,9 @@
 """How an alarm reads in an email: its title, and one sentence with the reading, the limit and the time."""
-import os
 import re
 from datetime import datetime, timedelta, timezone
 
 from mesh_things.detectors import ABSENCE, COMPLETENESS, FLAT_VALUE, RANGE
-from mesh_things.influx_query import duration_seconds
 from registry.models import AlarmRule
-
-COMPLETENESS_WINDOW_SECONDS = duration_seconds(os.environ.get("QUALITY_WORKER__COMPLETENESS_LOOKBACK", "-24h"))
 
 # Catalogue spellings in ASCII, by token, as the console shows them.
 UNIT_TOKENS = {
@@ -17,27 +13,31 @@ UNIT_TOKENS = {
 UNITLESS = {"count", "ratio", "pH", "1/100"}
 
 
-def alarm_title(rule: AlarmRule, value: float | None = None) -> str:
-    """The alarm's name, or what happened when it has none."""
+def alarm_title(rule: AlarmRule, value: float | None = None, at: str | None = None) -> str:
+    """The alarm's name, or what happened when it has none, for an alarm triggered at `at`."""
     if rule.name:
         return rule.name
     if rule.detector == ABSENCE:
         return f"No readings for {duration(value or rule.duration_seconds)}"
     channel = _channel_name(rule)
     if rule.detector == RANGE:
-        side, limit = _crossed(rule, value)
+        side, limit = _crossed(rule, value, at)
         return f"{channel} {side} {_amount(rule, limit)}" if side else f"{channel} outside its limits"
     if rule.detector == FLAT_VALUE:
         return f"{channel} stuck" if value is None else f"{channel} stuck at {_amount(rule, value)}"
     return f"Missing {_mid_sentence(channel)} readings"
 
 
-def alarm_sentence(rule: AlarmRule, value: float | None, at: str | None, *, dated: bool = True, still: bool = False) -> str:
+def alarm_sentence(
+    rule: AlarmRule, value: float | None, at: str | None, *,
+    window_seconds: int | None = None, dated: bool = True, still: bool = False,
+) -> str:
     """What happened, in one or two sentences.
 
     Args:
         value: The event's value: the reading, the seconds of silence, or the share of readings that arrived.
         at: When the alarm was triggered, as an ISO time.
+        window_seconds: The time a share of readings was measured over.
         dated: Include that time, for an email that does not show it elsewhere.
         still: The condition was reported before and has not ended.
     """
@@ -58,8 +58,8 @@ def alarm_sentence(rule: AlarmRule, value: float | None, at: str | None, *, date
             return f"Some {channel} readings are missing.{noticed}"
         # A low share of the readings, or the seconds one gap lasted.
         if value <= 1:
-            window = duration(COMPLETENESS_WINDOW_SECONDS)
-            return f"Only {value * 100:.0f} % of the {channel} readings expected in the last {window} arrived.{noticed}"
+            window = f" in the last {duration(window_seconds)}" if window_seconds else ""
+            return f"Only {value * 100:.0f} % of the {channel} readings expected{window} arrived.{noticed}"
         return f"No {channel} readings arrived for {duration(value)}.{noticed}"
 
     if value is None:
@@ -67,17 +67,13 @@ def alarm_sentence(rule: AlarmRule, value: float | None, at: str | None, *, date
     reading = _amount(rule, value)
     if rule.detector == FLAT_VALUE:
         until = f", until {moment}" if moment else ""
-        raised = _time(at)
-        # A rule changed since the alarm may have another duration now.
-        changed = raised and rule.updated_at and rule.updated_at > raised
-        lasted = "" if changed else f" for at least {duration(rule.duration_seconds)}"
+        lasted = "" if _changed_since(rule, at) else f" for at least {duration(rule.duration_seconds)}"
         return f"The {channel} stayed at exactly {reading}{lasted}{until}."
-    side, limit = _crossed(rule, value)
+    side, limit = _crossed(rule, value, at)
     if side and reading == _amount(rule, limit):
         reading = _amount(rule, value, digits=9)
     verb = "was still" if still else {"above": "reached", "below": "fell to"}.get(side, "was")
     sentence = f"The {channel} {verb} {reading}{f' on {moment}' if moment else ''}."
-    # The limits may have changed since the alarm.
     return f"{sentence} Your limit is {_amount(rule, limit)}." if side else sentence
 
 
@@ -115,8 +111,16 @@ def _time(value: datetime | str | None) -> datetime | None:
     return moment.astimezone(timezone.utc)
 
 
-def _crossed(rule: AlarmRule, value: float | None) -> tuple[str | None, float | None]:
-    """The limit a reading is past, as (`above` or `below`, the limit), or (None, None)."""
+def _changed_since(rule: AlarmRule, at: str | None) -> bool:
+    """Whether the rule was edited after the alarm, so its settings may not be the ones that raised it."""
+    raised = _time(at)
+    return bool(raised and rule.updated_at and rule.updated_at > raised)
+
+
+def _crossed(rule: AlarmRule, value: float | None, at: str | None) -> tuple[str | None, float | None]:
+    """The limit a reading was past, as (`above` or `below`, the limit), or (None, None) when it is not known."""
+    if _changed_since(rule, at):
+        return None, None
     if value is not None and rule.valid_max is not None and value > rule.valid_max:
         return "above", rule.valid_max
     if value is not None and rule.valid_min is not None and value < rule.valid_min:

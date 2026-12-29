@@ -57,9 +57,12 @@ def _rule(mesh_id, device_id, detector, channel, **fields):
         measurement, _ = Measurement.objects.get_or_create(
             device_telemetry_variant=link, measurement_type=measurement_type
         )
-    return AlarmRule.objects.create(
+    rule = AlarmRule.objects.create(
         device=device, measurement=measurement, detector=detector, **SETTINGS.get(detector, {}), **fields
     )
+    # Older than the alarms, which would otherwise read as raised before an edit.
+    AlarmRule.objects.filter(pk=rule.pk).update(updated_at="2026-09-01T00:00:00+00:00")
+    return rule
 
 
 def _alarm_of(rule, **overrides):
@@ -108,13 +111,14 @@ class QualityAlarmRoutingTests(RegistryTestCase):
             ("absence", None, 900, "No readings for 15 minutes - greenhouse",
              ["for 15 minutes, since 6 September at 11:45 UTC", "We will email you when it is back"]),
             ("range", "env.temperature", 36.0, "Temperature above 30 - greenhouse", ["Your limit is 30."]),
-            ("completeness", "env.temperature", 0.5, "Missing temperature readings - greenhouse", ["Only 50 %"]),
+            ("completeness", "env.temperature", 0.5, "Missing temperature readings - greenhouse", ["Only 50 %", "in the last 24 hours"]),
             ("flat_value", "env.temperature", 21.0, "Temperature stuck at 21 - greenhouse", ["disconnected or broken"]),
         ]
         for n, (detector, channel, value, subject, body) in enumerate(cases):
             with self.subTest(detector), self.settings(PUBLIC_FRONTEND_URL="https://app.example.org", FRONTEND_CONSOLE_PATH="/console"):
                 mail.outbox.clear()
-                AlarmCommand._handle(_alarm(mesh["id"], 1, detector=detector, channel=channel, value=value), now=NOW + n)
+                alarm = _alarm(mesh["id"], 1, detector=detector, channel=channel, value=value, window_seconds=86400)
+                AlarmCommand._handle(alarm, now=NOW + n)
                 [sent] = mail.outbox
                 self.assertEqual((sent.to, sent.subject), (["alarm-owner@example.com"], subject))
                 [(html, mimetype)] = sent.alternatives
@@ -187,7 +191,7 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         for part in (reminder.body, reminder.alternatives[0][0]):
             self.assertIn("Still active", part)
             self.assertIn("It started on 6 September at 12:00 UTC", part)
-            self.assertIn("remind you again in 24 hours", part)
+            self.assertIn("remind you again if it is still happening after 24 hours", part)
 
     def test_a_condition_that_predates_its_record_is_reminded_at_once(self):
         _, mesh = self._device()
@@ -314,6 +318,9 @@ class QualityAlarmRoutingTests(RegistryTestCase):
             _alarm(mesh["id"], 1, detector="range", value=36.0, triggered_at="2026-09-06T12:30:00+00:00"),
             now=NOW + 1800,
         )
+        AlarmCommand._handle(
+            _alarm(mesh["id"], 1, detector="completeness", value=0.5, window_seconds=43200), now=NOW + 1900
+        )
 
         AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS - 1)
         self.assertEqual(len(mail.outbox), 1)
@@ -323,8 +330,9 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         self.assertEqual(len(mail.outbox), 2)
         summary = mail.outbox[1]
         self.assertTrue(_is_summary(summary))
-        self.assertEqual(summary.subject, "2 alarms - greenhouse")
+        self.assertEqual(summary.subject, "3 alarms - greenhouse")
         for part in (summary.body, summary.alternatives[0][0]):
+            self.assertIn("expected in the last 12 hours arrived", part)
             self.assertIn("since our last email about this device", part)
             self.assertIn("Temperature stuck at 23", part)
             self.assertIn("6 September, from 12:01 to 12:03 UTC", part)
