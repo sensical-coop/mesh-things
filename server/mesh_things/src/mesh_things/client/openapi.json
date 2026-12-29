@@ -4523,7 +4523,7 @@
     "/readings/archive/meshes/{mesh_id}/credentials": {
       "post": {
         "operationId": "readings_archive_meshes_credentials_create",
-        "description": "Issue temporary S3 credentials that can read this mesh's archive and nothing else.\n\nUse them with DuckDB, pandas or any S3 client to query the archive as a\npartitioned dataset. The secret is shown in this response only. The\ncredentials cannot be revoked and stay valid until `expires_at`, even if\nthe caller loses access to the mesh in the meantime. Available to the\nmesh's owner while they are an operator, and to superusers.",
+        "description": "Issue temporary S3 credentials that can read this mesh's archive and nothing else.\n\nUse them with DuckDB, pandas or any S3 client to query the archive as a\npartitioned dataset. The secret is shown in this response only. The\ncredentials cannot be revoked and stay valid until `expires_at`, even if\nthe caller loses access to the mesh in the meantime. Requested with an API\nkey that expires, they stop working no later than the key, and a key with\nless than 15 minutes left is refused. Available to the mesh's owner while\nthey are an operator, and to superusers.",
         "parameters": [
           {
             "in": "path",
@@ -4563,7 +4563,7 @@
     "/readings/archive/meshes/{mesh_id}/partitions/{day}/{hour}": {
       "get": {
         "operationId": "readings_archive_meshes_partitions_retrieve",
-        "description": "Download one hour of a mesh's archive as a Parquet file.\n\nAnswers with a redirect to a temporary link, valid for the same time as\nissued credentials, that any HTTP client can follow. The file does not\ncarry `mesh_id` as a column. Available to the mesh's owner while they are\nan operator, and to superusers.",
+        "description": "Download one hour of a mesh's archive as a Parquet file.\n\nAnswers with a redirect to a temporary link, valid for the same time as\nissued credentials and never longer than the API key used, that any HTTP\nclient can follow. The file does not carry `mesh_id` as a column. Available\nto the mesh's owner while they are an operator, and to superusers.",
         "parameters": [
           {
             "in": "path",
@@ -5280,7 +5280,7 @@
     "/readings/meshes/{mesh_id}/exports/{export_id}": {
       "get": {
         "operationId": "readings_meshes_exports_retrieve",
-        "description": "Return one of the caller's exports: its status, progress in days and, once ready, a download link.\n\nThe link is valid until `expires_at`, 24 hours after the export finished,\nand works for anyone who has it. The status then becomes `expired`.",
+        "description": "Return one of the caller's exports: its status, progress in days and, once ready, a download link.\n\nThe link is valid until `expires_at`, 24 hours after the export finished,\nand works for anyone who has it. The status then becomes `expired`. A link\nrequested with an API key that expires sooner stops working with the key.",
         "parameters": [
           {
             "in": "path",

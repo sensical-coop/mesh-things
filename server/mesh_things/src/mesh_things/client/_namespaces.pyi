@@ -970,8 +970,10 @@ class Readings:
         Use them with DuckDB, pandas or any S3 client to query the archive as a
         partitioned dataset. The secret is shown in this response only. The
         credentials cannot be revoked and stay valid until `expires_at`, even if
-        the caller loses access to the mesh in the meantime. Available to the
-        mesh's owner while they are an operator, and to superusers.
+        the caller loses access to the mesh in the meantime. Requested with an API
+        key that expires, they stop working no later than the key, and a key with
+        less than 15 minutes left is refused. Available to the mesh's owner while
+        they are an operator, and to superusers.
         """
 
     def archive_meshes_get(self, mesh_id: str, *, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
@@ -991,9 +993,9 @@ class Readings:
         """Download one hour of a mesh's archive as a Parquet file.
 
         Answers with a redirect to a temporary link, valid for the same time as
-        issued credentials, that any HTTP client can follow. The file does not
-        carry `mesh_id` as a column. Available to the mesh's owner while they are
-        an operator, and to superusers.
+        issued credentials and never longer than the API key used, that any HTTP
+        client can follow. The file does not carry `mesh_id` as a column. Available
+        to the mesh's owner while they are an operator, and to superusers.
         """
 
     def devices_alarms_get(self, device_uuid: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
@@ -1130,7 +1132,8 @@ class Readings:
         """Return one of the caller's exports: its status, progress in days and, once ready, a download link.
 
         The link is valid until `expires_at`, 24 hours after the export finished,
-        and works for anyone who has it. The status then becomes `expired`.
+        and works for anyone who has it. The status then becomes `expired`. A link
+        requested with an API key that expires sooner stops working with the key.
         """
 
     def meshes_exports_list(self, mesh_id: str) -> Any:
@@ -2481,8 +2484,10 @@ class AsyncReadings:
         Use them with DuckDB, pandas or any S3 client to query the archive as a
         partitioned dataset. The secret is shown in this response only. The
         credentials cannot be revoked and stay valid until `expires_at`, even if
-        the caller loses access to the mesh in the meantime. Available to the
-        mesh's owner while they are an operator, and to superusers.
+        the caller loses access to the mesh in the meantime. Requested with an API
+        key that expires, they stop working no later than the key, and a key with
+        less than 15 minutes left is refused. Available to the mesh's owner while
+        they are an operator, and to superusers.
         """
 
     async def archive_meshes_get(self, mesh_id: str, *, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
@@ -2502,9 +2507,9 @@ class AsyncReadings:
         """Download one hour of a mesh's archive as a Parquet file.
 
         Answers with a redirect to a temporary link, valid for the same time as
-        issued credentials, that any HTTP client can follow. The file does not
-        carry `mesh_id` as a column. Available to the mesh's owner while they are
-        an operator, and to superusers.
+        issued credentials and never longer than the API key used, that any HTTP
+        client can follow. The file does not carry `mesh_id` as a column. Available
+        to the mesh's owner while they are an operator, and to superusers.
         """
 
     async def devices_alarms_get(self, device_uuid: str, *, before: str | datetime | date | None = None, channel: str | None = None, detector: str | None = None, limit: int | None = None, repeats: str | None = None, start: str | datetime | date | None = None, stop: str | datetime | date | None = None) -> Any:
@@ -2641,7 +2646,8 @@ class AsyncReadings:
         """Return one of the caller's exports: its status, progress in days and, once ready, a download link.
 
         The link is valid until `expires_at`, 24 hours after the export finished,
-        and works for anyone who has it. The status then becomes `expired`.
+        and works for anyone who has it. The status then becomes `expired`. A link
+        requested with an API key that expires sooner stops working with the key.
         """
 
     async def meshes_exports_list(self, mesh_id: str) -> Any:

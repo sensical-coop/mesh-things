@@ -4,6 +4,7 @@ import os
 
 import structlog
 from django.core.management.base import BaseCommand
+from django.db import transaction
 
 from registry.kafka_publisher import get_publisher
 from registry.models import ApiKey, Device, Mesh, Owner
@@ -26,8 +27,10 @@ class Command(BaseCommand):
 
         owner = Owner.objects.filter(email=seed_owner_email).first()
         if owner is None:
-            owner = Owner.objects.create_user(email=seed_owner_email, name=seed_owner_name)
-            _, api_key = ApiKey.issue(owner, "Seed key")
+            # Together, because the next start gives no key to an owner that exists.
+            with transaction.atomic():
+                owner = Owner.objects.create_user(email=seed_owner_email, name=seed_owner_name)
+                _, api_key = ApiKey.issue(owner, "Seed key")
             # Only chance to ever see this key in plaintext - it's not stored.
             self.stdout.write(f"Seeded bootstrap owner {seed_owner_email} - api_key={api_key}")
 

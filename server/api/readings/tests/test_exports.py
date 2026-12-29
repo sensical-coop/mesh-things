@@ -115,6 +115,18 @@ class ExportStatusTests(ExportTestCase):
         self.assertGreater(presigned.call_args.kwargs["expires_in"], 23 * 3600)
         self.assertTrue(presigned.call_args.kwargs["filename"].endswith("_2026-09-01_2026-09-02_csv.zip"))
 
+    def test_the_link_does_not_outlive_the_key(self):
+        job = exports.get(self.request_export()["id"])
+        exports.finish(job, size=1234)
+        self.key_expires_in(self.member, minutes=5)
+
+        with patch.object(archive, "presigned_url", return_value="https://s3.example.org/x") as presigned:
+            for url in (self.url(job["id"]), self.url(), "/readings/exports"):
+                with self.subTest(url):
+                    presigned.reset_mock()
+                    self.client.get(url, **self.auth(self.member))
+                    self.assertLessEqual(presigned.call_args.kwargs["expires_in"], 300)
+
     def test_nobody_else_reads_an_export(self):
         job = self.request_export()
         admin = self.owner("admin@example.com", is_superuser=True)

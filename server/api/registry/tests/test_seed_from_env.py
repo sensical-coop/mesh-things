@@ -1,6 +1,6 @@
 import os
 from io import StringIO
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from django.core.management import call_command
 from django.test import TestCase
@@ -49,6 +49,13 @@ class SeedFromEnvTests(TestCase):
         gateway = Device.objects.get(mesh=mesh, device_id=111222333, is_gateway=True)
         self.assertTrue(gateway.is_allowed)
         self.fake_publisher.publish_gateway_upsert.assert_called_once()
+
+    def test_an_owner_is_not_left_without_a_key(self):
+        with patch.dict(os.environ, SEED_ENV), patch.object(ApiKey, "issue", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                call_command("seed_from_env", stdout=StringIO())
+
+        self.assertFalse(Owner.objects.exists())
 
     def test_is_idempotent(self):
         old = {k: os.environ.get(k) for k in SEED_ENV}
