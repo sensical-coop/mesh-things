@@ -70,11 +70,12 @@ def alarm_sentence(
         lasted = "" if _changed_since(rule, at) else f" for at least {duration(rule.duration_seconds)}"
         return f"The {channel} stayed at exactly {reading}{lasted}{until}."
     side, limit = _crossed(rule, value, at)
-    if side and reading == _amount(rule, limit):
-        reading = _amount(rule, value, digits=9)
+    boundary = _amount(rule, limit) if side else ""
+    if side and reading == boundary:
+        reading, boundary = _amount(rule, value, digits=9), _amount(rule, limit, digits=9)
     verb = "was still" if still else {"above": "reached", "below": "fell to"}.get(side, "was")
     sentence = f"The {channel} {verb} {reading}{f' on {moment}' if moment else ''}."
-    return f"{sentence} Your limit is {_amount(rule, limit)}." if side else sentence
+    return f"{sentence} Your limit is {boundary}." if side else sentence
 
 
 def duration(seconds: float) -> str:

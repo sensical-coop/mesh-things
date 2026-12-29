@@ -44,6 +44,8 @@ class AlarmTextTests(SimpleTestCase):
             # A 32-bit reading barely past the limit does not read as the limit.
             (_rule("range", valid_max=40), 40.000003814697266, "Temperature above 40 °C",
              "The temperature reached 40.0000038 °C on 28 December at 10:21 UTC. Your limit is 40 °C."),
+            (_rule("range", valid_max=39.9999999), 40, "Temperature above 40 °C",
+             "The temperature reached 40 °C on 28 December at 10:21 UTC. Your limit is 39.9999999 °C."),
             (_rule("absence", duration_seconds=900), 3600, "No readings for 1 hour",
              "We have not received any readings for 1 hour, since 28 December at 09:21 UTC."),
         ]
