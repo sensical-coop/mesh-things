@@ -117,6 +117,8 @@ def send_templated_email(
             raise EmailPaused(paused)
         if capped is not None and not urgent:
             raise EmailPaused(capped, f"for {to_email}, who reached the hourly cap")
+    # Names can hold line breaks, which a subject cannot.
+    subject = " ".join(subject.split())
     context = {"subject": subject, **context}
     message = HtmlEmail(
         subject,

@@ -55,7 +55,8 @@ from django.db.migrations.recorder import MigrationRecorder
 
 from kafka import KafkaConsumer
 
-from mesh_things.detectors import ABSENCE, CRITICAL
+from mesh_things.detectors import ABSENCE, COMPLETENESS, CRITICAL, FLAT_VALUE
+from registry.alarm_text import alarm_sentence, alarm_title, duration, when, when_between
 from registry.consumer_loop import consume_forever
 from registry.emailing import EmailPaused, console_url, default_alarm_email_cooldown_seconds, send_templated_email
 from registry.models import AlarmRule, Device
@@ -97,6 +98,13 @@ RETRY_MIN_SECONDS = 60
 RETRY_MAX_SECONDS = 3600
 ALARM_REMINDER_SECONDS = int(float(os.environ.get("REGISTRY__ALARM_REMINDER_HOURS", "24")) * 3600)
 
+CRITICAL_CHIP = {"label": "Critical", "tone": "error"}
+STILL_CHIP = {"label": "Still active", "tone": "warning"}
+ADVICE = {
+    ABSENCE: "Check that it has power and that a gateway is in range. We will email you when it is back.",
+    FLAT_VALUE: "The sensor may be disconnected or broken.",
+}
+
 _redis = None
 
 
@@ -106,13 +114,6 @@ def redis_client() -> redis.Redis:
     if _redis is None:
         _redis = redis.Redis.from_url(settings.CACHES["default"]["LOCATION"], decode_responses=True)
     return _redis
-
-DETECTOR_SUBJECTS = {
-    "absence": "Device has stopped publishing",
-    "completeness": "Device readings have gaps",
-    "flat_value": "Sensor value is flat",
-    "range": "Sensor value is out of range",
-}
 
 
 class Command(BaseCommand):
@@ -188,7 +189,7 @@ class Command(BaseCommand):
             event = {**event, "rule_id": rule_id, "severity": copied.severity}
 
         rule = (
-            AlarmRule.objects.select_related("device__mesh__owner")
+            AlarmRule.objects.select_related("device__mesh__owner", "measurement__measurement_type")
             .filter(pk=rule_id, is_enabled=True, device__is_allowed=True)
             .filter(device__mesh_id=mesh_id, device__device_id=int(device_id))
             .first()
@@ -363,6 +364,7 @@ class Command(BaseCommand):
         entry["count"] += 1
         entry["last_triggered_at"] = event.get("triggered_at")
         entry["last_value"] = event.get("value")
+        entry["last_window_seconds"] = event.get("window_seconds")
         entry["last_message"] = event.get("message")
         if silence is None and "silence" in entry:
             # The summary reports this later silence too, so the email that follows is about it.
@@ -448,37 +450,28 @@ class Command(BaseCommand):
         """Email one alarm; with `reminder`, as a condition still holding since `since`."""
         device = rule.device
         owner = device.mesh.owner
-        detector, severity = event.get("detector"), event.get("severity")
-        subject = DETECTOR_SUBJECTS.get(detector, "Data quality alarm")
-        prefix = ("Still active: " if reminder else "") + ("Critical: " if severity == CRITICAL else "")
+        detector, value, at = rule.detector, event.get("value"), event.get("triggered_at")
+        critical = event.get("severity") == CRITICAL
+        title = alarm_title(rule, value, at)
+        lines = [alarm_sentence(rule, value, at, window_seconds=event.get("window_seconds"), still=reminder)]
+        if advice := ADVICE.get(detector):
+            lines.append(advice)
+        if reminder and (started := when(since)):
+            lines.append(f"It started on {started}.")
         send_templated_email(
             to_email=owner.email,
-            subject=f"[Mesh Things] {prefix}{rule.name or subject} - {_device_label(device)}",
+            subject=f"{'Critical: ' if critical else ''}{title}{' (still active)' if reminder else ''} - {_device_label(device)}",
             template_name="quality_alarm",
             context={
                 **_device_context(device),
-                "channel": event.get("channel"),
-                "detector": detector,
-                "detector_summary": subject,
-                "rule_name": rule.name,
-                "severity": severity,
-                "message": event.get("message"),
-                "value": event.get("value"),
-                "source": event.get("source"),
-                "triggered_at": event.get("triggered_at"),
-                "cooldown_hours": round(cooldown_seconds / 3600, 1) if cooldown_seconds else 0,
-                "details": _device_details(device)
-                + ([{"label": "Alarm", "value": rule.name}] if rule.name else [])
-                + [{"label": "Severity", "value": (severity or "").capitalize()}]
-                + ([{"label": "Channel", "value": event["channel"], "mono": True}] if event.get("channel") else [])
-                + ([{"label": "Ongoing since", "value": _when(since)}] if reminder and since else [])
-                + [{"label": "Last detected" if reminder else "Detected", "value": _when(event.get("triggered_at"))}],
-                "reminder": reminder,
-                "since": _when(since),
-                "reminder_hours": round(ALARM_REMINDER_SECONDS / 3600, 1),
+                "title": title,
+                "chips": ([CRITICAL_CHIP] if critical else []) + ([STILL_CHIP] if reminder else []),
+                "lines": lines,
+                "preheader": lines[0],
+                "note": _note(detector, critical, reminder, cooldown_seconds),
             },
             throttled=True,
-            urgent=severity == CRITICAL,
+            urgent=critical,
         )
         log.info("Sent quality alarm email", detector=detector, device_id=device.device_id)
         if not reminder:
@@ -521,11 +514,12 @@ class Command(BaseCommand):
             log.info("Owner has no verified email, dropping summary", owner_id=str(owner.id))
             return
 
-        names = {
-            str(pk): name
-            for pk, name in AlarmRule.objects.filter(pk__in=held, device=device, is_enabled=True).values_list("pk", "name")
+        rules = {
+            str(rule.pk): rule
+            for rule in AlarmRule.objects.filter(pk__in=held, device=device, is_enabled=True)
+            .select_related("measurement__measurement_type")
         }
-        held = {rule_id: raw for rule_id, raw in held.items() if rule_id in names}
+        held = {rule_id: raw for rule_id, raw in held.items() if rule_id in rules}
         if not held:
             log.info("Summary without an active rule, dropping", window=window)
             return
@@ -536,30 +530,36 @@ class Command(BaseCommand):
             alarm = json.loads(raw)
             if rule_id in emailed_critical:
                 alarm["severity"] = CRITICAL
-            name = names[rule_id]
-            severity = (alarm.get("severity") or "").capitalize()
+            rule, value, last = rules[rule_id], alarm.get("last_value"), alarm.get("last_triggered_at")
             alarms.append({
                 **alarm,
                 "rule_id": rule_id,
-                "title": f"[{severity}] {name or DETECTOR_SUBJECTS.get(alarm['detector'], 'Data quality alarm')}",
+                "critical": alarm.get("severity") == CRITICAL,
+                "title": alarm_title(rule, value, last),
+                "text": alarm_sentence(
+                    rule, value, last, window_seconds=alarm.get("last_window_seconds"), dated=False
+                ),
+                "when": when_between(alarm.get("first_triggered_at"), last),
             })
-        alarms.sort(key=lambda a: (a.get("severity") != CRITICAL, a["first_triggered_at"] or ""))
-        critical = alarms[0].get("severity") == CRITICAL
-        for alarm in alarms:
-            alarm["first_triggered_at"] = _when(alarm.get("first_triggered_at"))
-            alarm["last_triggered_at"] = _when(alarm.get("last_triggered_at"))
+        alarms.sort(key=lambda a: (not a["critical"], a["first_triggered_at"] or ""))
+        critical = alarms[0]["critical"]
+        count = f"{len(alarms)} alarm{'' if len(alarms) == 1 else 's'}"
+        unsent = redis_client().hget(RETRY_KEY_PREFIX + window, "first_unsent")
 
         send_templated_email(
             to_email=owner.email,
-            subject=f"[Mesh Things] {'Critical: ' if critical else ''}Alarm summary - {_device_label(device)}",
+            subject=f"{'Critical: ' if critical else ''}{count} - {_device_label(device)}",
             template_name="quality_alarm_summary",
             context={
                 **_device_context(device),
+                "title": f"{count} on {_device_label(device)}",
+                "chips": [CRITICAL_CHIP] if critical else [],
+                "lines": [
+                    "We could not email you about this when it happened." if unsent
+                    else "This is what happened since our last email about this device."
+                ],
+                "preheader": ", ".join(alarm["title"] for alarm in alarms),
                 "alarms": alarms,
-                "critical": critical,
-                "total": sum(a["count"] for a in alarms),
-                "details": _device_details(device),
-                "first_unsent": bool(redis_client().hget(RETRY_KEY_PREFIX + window, "first_unsent")),
             },
             message_id=Command._summary_message_id(window, held),
             throttled=True,
@@ -609,21 +609,20 @@ def send_back_online_email(device: Device, opened: dict, back_at: datetime) -> N
     Raises:
         EmailPaused: The email was not tried; the caller keeps the silence and tries again.
     """
-    since = datetime.fromisoformat(opened["silent_since"])
-    minutes = max(1, round((back_at - since).total_seconds() / 60))
-    silent_for = f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
+    silent_for = duration((back_at - datetime.fromisoformat(opened["silent_since"])).total_seconds())
+    label = _device_label(device)
+    lines = [f"It is sending readings again since {when(back_at)}, after {silent_for}."]
     send_templated_email(
         to_email=device.mesh.owner.email,
-        subject=f"[Mesh Things] Publishing again - {_device_label(device)}",
+        subject=f"Back online - {label}",
         template_name="device_back_online",
         context={
             **_device_context(device),
-            "silent_for": silent_for,
-            "details": _device_details(device) + [
-                {"label": "Silent since", "value": _when(opened["silent_since"])},
-                {"label": "Publishing again", "value": _when(back_at.isoformat())},
-                {"label": "Silent for", "value": silent_for},
-            ],
+            "title": f"{label} is back",
+            "chips": [{"label": "Resolved", "tone": "success"}],
+            "lines": lines,
+            "preheader": lines[0],
+            "note": "If the device stores its readings, the missing ones may still arrive.",
         },
         throttled=True,
     )
@@ -636,27 +635,18 @@ def _device_label(device: Device) -> str:
 
 def _device_context(device: Device) -> dict:
     return {
-        "name": device.mesh.owner.name,
         "device_label": _device_label(device),
-        "device_id": device.device_id,
         "device_link": console_url("devices", device.id),
         "mesh_label": device.mesh.label or device.mesh.channel_id,
         "mesh_link": console_url("meshes", device.mesh_id),
     }
 
 
-def _device_details(device: Device) -> list[dict]:
-    """The device and mesh rows of an alarm email's summary table, linked to the console."""
-    context = _device_context(device)
-    return [
-        {"label": "Device", "value": f"{context['device_label']} (node {context['device_id']})", "href": context["device_link"]},
-        {"label": "Mesh", "value": context["mesh_label"], "href": context["mesh_link"]},
-    ]
-
-
-def _when(value: str | None) -> str | None:
-    """An event's ISO timestamp as `2026-09-06 12:00 UTC`, or as given when it is not one."""
-    try:
-        return datetime.fromisoformat(value).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    except (TypeError, ValueError):
-        return value
+def _note(detector: str, critical: bool, reminder: bool, cooldown_seconds: int) -> str:
+    """What to expect next by email about this device."""
+    if ALARM_REMINDER_SECONDS > 0 and (critical or reminder) and detector not in (ABSENCE, COMPLETENESS):
+        return f"We will remind you {'again ' if reminder else ''}if it is still happening after {duration(ALARM_REMINDER_SECONDS)}."
+    if cooldown_seconds > 0 and detector != ABSENCE:
+        window = duration(cooldown_seconds).removeprefix("1 ")
+        return f"If this device has other warnings in the next {window}, you will get them together in one email."
+    return ""
