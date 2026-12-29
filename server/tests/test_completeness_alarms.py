@@ -192,6 +192,7 @@ def test_a_low_ratio_alarms_once_while_it_stays_low(worker):
 
     assert len(publisher.alarms) == 1
     assert publisher.alarms[0]["value"] < 0.8
+    assert publisher.alarms[0]["window_seconds"] == 24 * 3600
 
 
 def test_only_the_part_of_a_gap_that_absence_reported_is_left_out(worker):

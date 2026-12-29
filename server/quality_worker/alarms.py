@@ -23,6 +23,7 @@ def build_alarm(
     message: str,
     value: float | None = None,
     source: str = SOURCE_BATCH,
+    window_seconds: int | None = None,
 ) -> dict:
 
     return {
@@ -36,6 +37,7 @@ def build_alarm(
         "source": source,
         "value": value,
         "message": message,
+        "window_seconds": window_seconds,
         "triggered_at": datetime.now(timezone.utc).isoformat(),
     }
 

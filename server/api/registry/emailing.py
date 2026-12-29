@@ -1,4 +1,5 @@
 import os
+from datetime import datetime, timezone
 from email.mime.image import MIMEImage
 from functools import cache
 from pathlib import Path
@@ -14,6 +15,7 @@ from django.template.loader import render_to_string
 from mesh_things import protocols
 
 from . import email_health
+from .alarm_text import when
 from .models import Device, OperatorRequestStatus, Owner
 
 log = structlog.get_logger()
@@ -54,15 +56,33 @@ class HtmlEmail(EmailMultiAlternatives):
 
 
 class EmailPaused(Exception):
-    """A throttled email was not tried: the mail server is down, or its recipient reached the hourly cap."""
+    """A throttled email was not tried: the mail server is down, or its recipient reached the daily limit."""
 
     def __init__(self, until: float, reason: str = "while the mail server keeps failing"):
         super().__init__(f"Alarm emails are paused until {until:.0f} {reason}")
         self.until = until
 
 
-def alarm_email_max_per_recipient_per_hour() -> int:
-    return int(os.environ.get("REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_HOUR", 20))
+def alarm_email_limits() -> tuple[int, int]:
+    """How many alarm emails a recipient gets in 24 hours, and how many before only critical ones are sent."""
+    limit = int(os.environ.get("REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_DAY", 20))
+    return limit, limit - limit // 4
+
+
+def _limit_note(to_email: str) -> str | None:
+    """What an alarm email says when it is the last one for a while, or None."""
+    limit, before_critical = alarm_email_limits()
+    if until := email_health.recipient_full_until(to_email, limit, adding=1):
+        what = f"This is alarm email number {limit} in 24 hours, the most we send. We will not send you more until {_utc(until)}."
+    elif until := email_health.recipient_full_until(to_email, before_critical, adding=1):
+        what = f"You have received many alarm emails in 24 hours. Until {_utc(until)}, we will only email you about critical alarms."
+    else:
+        return None
+    return f"{what} You can see every alarm in the console."
+
+
+def _utc(timestamp: float) -> str:
+    return when(datetime.fromtimestamp(timestamp, timezone.utc))
 
 
 def default_alarm_email_cooldown_seconds() -> int:
@@ -97,26 +117,31 @@ def send_templated_email(
     Args:
         message_id: Message-ID header to send with. Defaults to a new one.
         throttled: Hold back while the mail server keeps failing, and count the email
-            against its recipient's hourly cap. Only for callers that keep what was not
-            sent and try again later, as the alarm emails do.
-        urgent: With `throttled`, send the email even over the hourly cap. It still counts
-            against it.
+            against its recipient's daily limit. Only for callers that keep what was not
+            sent and try again later, as the alarm emails do. The one that reaches the
+            limit says so, in place of the context's `note`.
+        urgent: With `throttled`, use the part of the limit kept for critical alarms.
 
     Raises:
         EmailPaused: With `throttled`, the email was not tried.
     """
     if throttled:
         try:
+            limit, before_critical = alarm_email_limits()
             paused = email_health.paused_until()
-            capped = None if paused else email_health.take_recipient_slot(to_email, alarm_email_max_per_recipient_per_hour())
+            full = email_health.recipient_full_until(to_email, limit if urgent else before_critical)
+            if note := _limit_note(to_email):
+                context = {**context, "note": note}
         except redis.RedisError as e:
             # Throttling guards the mail server; without Redis, sending is still worth a try.
             log.warning("Email throttling unavailable, sending anyway", template=template_name, error=str(e))
-            paused = capped = None
+            paused = full = None
         if paused is not None:
             raise EmailPaused(paused)
-        if capped is not None and not urgent:
-            raise EmailPaused(capped, f"for {to_email}, who reached the hourly cap")
+        if full is not None:
+            raise EmailPaused(full, f"for {to_email}, who reached the daily limit")
+    # Names can hold line breaks, which a subject cannot.
+    subject = " ".join(subject.split())
     context = {"subject": subject, **context}
     message = HtmlEmail(
         subject,
@@ -138,6 +163,8 @@ def send_templated_email(
         raise
     try:
         email_health.record_sent(template_name)
+        if throttled:
+            email_health.record_recipient(to_email)
     except redis.RedisError as e:
         # The email went out, and callers would send it again if this were raised.
         log.warning("Sent email not recorded", template=template_name, error=str(e))
