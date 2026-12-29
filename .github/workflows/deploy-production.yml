@@ -1,0 +1,66 @@
+name: Deploy production
+
+# Every merge into main, a release, is tested, built, scanned and published. The deploy job
+# then waits for a reviewer of the production environment to approve it.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pr-checks.yml
+
+  images:
+    name: Build and publish
+    needs: test
+    # The deploy script refuses commits that are not on main, so other branches stop here.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/publish-images
+        with:
+          images: api pipeline quality-worker
+          branch: main
+          token: ${{ github.token }}
+
+  deploy:
+    name: API to production
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: https://api.things.sensical.es
+    steps:
+      - name: Deploy
+        # The key can only run the deploy script on the server, which backs up the database, runs
+        # the images, checks the API answers, and goes back to the previous images if it does not.
+        env:
+          SSH_KEY: ${{ secrets.PRODUCTION_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.PRODUCTION_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.PRODUCTION_HOST }}
+          DEPLOY_USER: ${{ secrets.PRODUCTION_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/production
+          chmod 600 ~/.ssh/production
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/production -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" "$GITHUB_SHA"

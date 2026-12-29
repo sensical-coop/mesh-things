@@ -1,0 +1,74 @@
+name: Publish images
+description: Builds this repository's images, scans them and publishes them to GHCR under the commit.
+
+inputs:
+  images:
+    description: The images to publish, among api, pipeline and quality-worker.
+    required: true
+  branch:
+    description: The branch whose name the images also get, when the run is from it.
+    required: true
+  token:
+    description: A token that may write packages.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Build
+      shell: bash
+      env:
+        IMAGES: ${{ inputs.images }}
+      run: |
+        for image in $IMAGES; do
+          case $image in
+            api) dockerfile=server/api/Dockerfile ;;
+            pipeline) dockerfile=server/Dockerfile ;;
+            quality-worker) dockerfile=server/quality_worker/Dockerfile ;;
+            *) echo "Unknown image: $image" >&2; exit 1 ;;
+          esac
+          docker build -f "$dockerfile" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "ghcr.io/sensical-coop/mesh-things-$image:$GITHUB_SHA" server
+        done
+
+    - name: Install Trivy
+      shell: bash
+      env:
+        TRIVY_VERSION: 0.77.0
+        TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+      run: |
+        curl -fsSL -o trivy.tgz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+        echo "${TRIVY_SHA256}  trivy.tgz" | sha256sum -c -
+        tar -xzf trivy.tgz trivy
+        sudo install trivy /usr/local/bin/trivy
+
+    - name: Scan
+      # Reports only while the ignore list settles; HIGH and CRITICAL findings with a fix will then block.
+      shell: bash
+      env:
+        IMAGES: ${{ inputs.images }}
+      run: |
+        for image in $IMAGES; do
+          trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 "ghcr.io/sensical-coop/mesh-things-$image:$GITHUB_SHA"
+        done
+
+    - name: Publish
+      shell: bash
+      env:
+        IMAGES: ${{ inputs.images }}
+        BRANCH: ${{ inputs.branch }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        for image in $IMAGES; do
+          name="ghcr.io/sensical-coop/mesh-things-$image"
+          docker push "$name:$GITHUB_SHA"
+          # A manual run from another branch publishes its commit, but never under this name.
+          if [ "$GITHUB_REF" = "refs/heads/$BRANCH" ]; then
+            docker tag "$name:$GITHUB_SHA" "$name:$BRANCH"
+            docker push "$name:$BRANCH"
+          fi
+        done
+        docker logout ghcr.io
