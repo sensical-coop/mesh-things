@@ -862,57 +862,71 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         self.assertIn("No readings", mail.outbox[0].body)
 
 
-class RecipientCapAlarmTests(RegistryTestCase):
-    """An owner whose devices alarm at once gets the capped number of emails, and the rest in summaries."""
+class RecipientLimitAlarmTests(RegistryTestCase):
+    """An owner whose devices alarm at once gets the day's number of emails, and the rest in summaries."""
 
-    def test_alarms_over_the_cap_are_held_and_summarised_after_the_hour(self):
+    def setUp(self):
+        super().setUp()
         owner = self.create_owner(name="Alice", email="many-devices@example.com")
-        mesh = self.create_mesh(owner)
-        for device_id in range(1, 5):
-            self.create_node(owner, mesh, device_id=device_id, label=f"node {device_id}")
+        self.mesh = self.create_mesh(owner)
+        for device_id in range(1, 8):
+            self.create_node(owner, self.mesh, device_id=device_id, label=f"node {device_id}")
         mail.outbox.clear()
-        hour_end = NOW - NOW % 3600 + 3600
+        limit = patch.dict("os.environ", {"REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_DAY": "4"})
+        clock = patch.object(email_health, "time")
+        limit.start()
+        self.addCleanup(limit.stop)
+        self.clock = clock.start().time
+        self.addCleanup(clock.stop)
 
-        with patch.dict("os.environ", {"REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "2"}), \
-                patch.object(email_health, "time") as clock:
-            clock.time.return_value = NOW
-            for device_id in range(1, 5):
-                AlarmCommand._handle(_alarm(mesh["id"], device_id), now=NOW)
-            AlarmCommand.flush_due_windows(now=NOW + RETRY_MIN_SECONDS)
-            self.assertEqual(len(mail.outbox), 2)
+    def alarm(self, device_id, now=NOW, **rule):
+        self.clock.return_value = now
+        AlarmCommand._handle(_alarm_of(_rule(self.mesh["id"], device_id, "range", "env.temperature", **rule), value=36), now=now)
 
-            clock.time.return_value = hour_end
-            AlarmCommand.flush_due_windows(now=hour_end)
+    def flush(self, now):
+        self.clock.return_value = now
+        AlarmCommand.flush_due_windows(now=now)
 
-        self.assertEqual(len(mail.outbox), 4)
-        self.assertTrue(all(_is_summary(m) for m in mail.outbox[2:]))
-        self.assertIn("could not email you about this when it happened", mail.outbox[2].body)
-
-    def test_critical_alarms_are_not_held_back_by_the_cap(self):
-        owner = self.create_owner(name="Alice", email="critical@example.com")
-        mesh = self.create_mesh(owner)
-        for device_id in range(1, 4):
-            self.create_node(owner, mesh, device_id=device_id, label=f"node {device_id}")
-        mail.outbox.clear()
-        rules = [_rule(mesh["id"], n, "range", "env.temperature", severity="critical") for n in (1, 2)]
-
-        with patch.dict("os.environ", {"REGISTRY__ALARM_EMAIL_MAX_PER_RECIPIENT_PER_HOUR": "1"}), \
-                patch.object(email_health, "time") as clock:
-            clock.time.return_value = NOW
-            # The second one is held during an outage, so its summary goes out over the cap.
-            AlarmCommand._handle(_alarm_of(rules[0]), now=NOW)
-            with patch.object(EmailMultiAlternatives, "send", side_effect=SMTP_TIMEOUT):
-                AlarmCommand._handle(_alarm_of(rules[1]), now=NOW)
-            AlarmCommand.flush_due_windows(now=NOW + RETRY_MIN_SECONDS)
-            # A warning is held, and a critical alarm on the same device is not.
-            AlarmCommand._handle(_alarm(mesh["id"], 3), now=NOW)
-            AlarmCommand._handle(_alarm_of(_rule(mesh["id"], 3, "range", "env.humidity", severity="critical")), now=NOW)
+    def test_the_last_emails_say_what_follows_and_the_rest_waits_a_day(self):
+        # A warning for five devices, then a critical alarm for three.
+        for device_id in range(1, 6):
+            self.alarm(device_id, now=NOW + device_id)
+        for device_id in (5, 6, 7):
+            self.alarm(device_id, now=NOW + 60, severity="critical")
+        self.flush(NOW + 2 * ALARM_EMAIL_COOLDOWN_SECONDS)
 
         self.assertEqual([m.subject for m in mail.outbox], [
-            "Critical: Temperature outside its limits - node 1",
-            "Critical: 1 alarm - node 2",
-            "Critical: Humidity outside its limits - node 3",
+            "Temperature above 30 - node 1", "Temperature above 30 - node 2", "Temperature above 30 - node 3",
+            "Critical: Temperature above 30 - node 5",
         ])
+        for message, words in zip(mail.outbox[1:], (
+            "you will get them together in one email", "we will only email you about critical alarms", "number 4 in 24 hours",
+        )):
+            for part in (message.body, message.alternatives[0][0]):
+                self.assertIn(words, part)
+
+        day = NOW + email_health.WINDOW_S
+        self.flush(day + 1)
+        self.assertEqual(len(mail.outbox), 5)
+        self.flush(day + 70)
+
+        summaries = mail.outbox[4:]
+        self.assertTrue(all(_is_summary(m) for m in summaries))
+        self.assertEqual({m.subject for m in summaries}, {
+            "1 alarm - node 4", "1 alarm - node 5", "Critical: 1 alarm - node 6", "Critical: 1 alarm - node 7",
+        })
+        self.assertIn("could not email you about this when it happened", summaries[0].body)
+
+    def test_a_critical_alarm_held_with_warnings_does_not_wait_for_their_turn(self):
+        for device_id in (1, 2, 3):
+            self.alarm(device_id, now=NOW + device_id)
+        with patch.object(EmailMultiAlternatives, "send", side_effect=SMTP_TIMEOUT):
+            self.alarm(4, now=NOW + 60, severity="critical")
+        self.alarm(4, now=NOW + 70)
+
+        self.flush(NOW + 60 + RETRY_MIN_SECONDS)
+
+        self.assertEqual(mail.outbox[-1].subject, "Critical: 2 alarms - node 4")
 
 
 class EmailOutageTests(RegistryTestCase):
