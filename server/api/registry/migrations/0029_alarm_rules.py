@@ -22,7 +22,7 @@ def cascade(column: str, table: str) -> migrations.RunSQL:
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('registry', '0023_device_firmware'),
+        ('registry', '0028_plan_request_ended_at'),
     ]
 
     operations = [

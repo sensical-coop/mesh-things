@@ -1,0 +1,14 @@
+{% autoescape off %}Hi {{ name }},
+
+A new device was heard on your mesh {{ mesh }} (node {{ device_id }}), but your
+plan allows {{ limit }} active devices, and they are all in use. The device was
+registered as rejected, so its readings are not stored.
+
+To keep it, reject a device you no longer need and allow this one, or ask for a
+higher plan. Devices that are not heard for a while stop counting by themselves.
+
+Your devices: {{ devices_link }}
+Your plan: {{ plan_link }}
+
+You will not be emailed about this again for a day.
+{% endautoescape %}

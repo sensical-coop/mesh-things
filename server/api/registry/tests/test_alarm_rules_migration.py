@@ -17,7 +17,7 @@ from registry.models import (
 
 from .helpers import RegistryTestCase
 
-copy = import_module("registry.migrations.0025_copy_alarm_rules").copy
+copy = import_module("registry.migrations.0030_copy_alarm_rules").copy
 MONTH = 30 * 24 * 3600
 
 

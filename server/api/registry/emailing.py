@@ -14,7 +14,7 @@ from django.template.loader import render_to_string
 from mesh_things import protocols
 
 from . import email_health
-from .models import OperatorRequestStatus, Owner
+from .models import Device, OperatorRequestStatus, Owner
 
 log = structlog.get_logger()
 
@@ -185,6 +185,179 @@ def send_operator_request_email(operator_request) -> None:
                 "request_link": console_url("operator-requests", operator_request.id),
             },
         )
+
+
+def send_plan_request_email(plan_request) -> None:
+    """Notify every active superuser with an email address of a new plan request.
+
+    A failure for one does not stop the others: it is logged, and the last one raised once
+    all were tried.
+    """
+    requester = plan_request.owner
+    failed = None
+    for superuser in Owner.objects.filter(is_superuser=True, is_active=True).exclude(email=""):
+        try:
+            send_templated_email(
+                to_email=superuser.email,
+                subject=f"{plan_request.plan.name} plan requested - Mesh Things",
+                template_name="plan_request_received",
+                context={
+                    "name": superuser.name,
+                    "requester_name": requester.name,
+                    "requester_email": requester.email,
+                    "plan": plan_request.plan.name,
+                    "reason": plan_request.reason,
+                    "request_link": console_url("plan-requests", plan_request.id),
+                },
+            )
+        except Exception as e:
+            log.warning("plan_request_email_failed", to_owner_id=str(superuser.id), error=str(e))
+            failed = e
+    if failed is not None:
+        raise failed
+
+
+def _blocked_devices(owner) -> int:
+    """Count the owner's devices that are not allowed, which no plan change allows for them."""
+    return Device.objects.filter(mesh__owner=owner, is_allowed=False).count()
+
+
+def send_plan_request_decided_email(plan_request) -> None:
+    owner = plan_request.owner
+    send_templated_email(
+        to_email=owner.email,
+        subject=f"{plan_request.plan.name} plan request {plan_request.status} - Mesh Things",
+        template_name="plan_request_decided",
+        context={
+            "name": owner.name,
+            "plan": plan_request.plan.name,
+            "approved": plan_request.status == OperatorRequestStatus.APPROVED,
+            "months": plan_request.months,
+            "note": plan_request.decision_note,
+            "blocked_devices": _blocked_devices(owner),
+            "plan_link": console_url("plan"),
+        },
+    )
+
+
+PLAN_CHANGE_SUBJECTS = {
+    "granted": "You are now on the {plan} plan - Mesh Things",
+    "started": "Your {plan} plan has started - Mesh Things",
+    "revoked": "Your account is back on the Free plan - Mesh Things",
+    "ended": "Your {ended_plan} plan has ended - Mesh Things",
+}
+
+
+def send_plan_changed_email(
+    owner, plan, limits: dict, note: str, cause: str, deletion=None, enforced: bool = True, ends_at=None,
+    ended_plan: str | None = None,
+) -> None:
+    """Tell an owner their account is now on `plan`.
+
+    Args:
+        limits: The account's limits on the plan, None for unlimited.
+        cause: `granted` or `revoked` by a superuser, `started` by the owner from an approved
+            request, or `ended` when the months of `ended_plan` ran out, which returns it to Free.
+        deletion: The pending deletion of the readings the plan no longer keeps, if the move
+            scheduled one.
+        enforced: Whether the instance holds this account to its plan now; when not, the
+            email says the limits apply once it does. A superuser is told it is never held to them.
+        ends_at: When the plan ends and the account returns to Free; None while it has no end.
+    """
+    names = {"meshes": "Meshes", "active_devices": "Active devices", "sources": "Sources", "sinks": "Sinks"}
+    details = [{"label": label, "value": "Unlimited" if limits[kind] is None else limits[kind]} for kind, label in names.items()]
+    details.append({
+        "label": "Readings kept",
+        "value": f"{plan.retention_days} days" if plan.retention_days else "For as long as your terms are valid",
+    })
+    send_templated_email(
+        to_email=owner.email,
+        subject=PLAN_CHANGE_SUBJECTS[cause].format(plan=plan.name, ended_plan=ended_plan),
+        template_name="plan_changed",
+        context={
+            "name": owner.name,
+            "plan": plan.name,
+            "cause": cause,
+            "revoked": cause in ("revoked", "ended"),
+            "ended_plan": ended_plan,
+            "ends_on": ends_at.date().isoformat() if ends_at else None,
+            "enforced": enforced,
+            "exempt": owner.is_superuser,
+            "details": details,
+            "note": note,
+            "retention_days": plan.retention_days,
+            "deletion_date": deletion.delete_after.date().isoformat() if deletion else None,
+            "blocked_devices": _blocked_devices(owner) if cause in ("granted", "started") else 0,
+            "devices_link": console_url("devices"),
+            "plan_link": console_url("plan"),
+        },
+    )
+
+
+def send_plan_ending_email(owner, plan, ends_at, enforced: bool) -> None:
+    """Tell an owner their plan ends soon, and their account returns to Free then.
+
+    Args:
+        enforced: Whether the instance holds this account to its plan, so Free's limits and
+            retention will apply; otherwise the email only says when the plan ends.
+    """
+    send_templated_email(
+        to_email=owner.email,
+        subject=f"Your {plan.name} plan ends on {ends_at.date().isoformat()} - Mesh Things",
+        template_name="plan_ending",
+        context={
+            "name": owner.name,
+            "plan": plan.name,
+            "ends_on": ends_at.date().isoformat(),
+            "enforced": enforced,
+            "requestable": plan.is_public,
+            "plan_link": console_url("plan"),
+        },
+    )
+
+
+def send_plan_device_limit_email(owner, mesh, device_id: int, limit: int) -> None:
+    """Tell an owner a node was registered rejected because their plan has no room for it."""
+    send_templated_email(
+        to_email=owner.email,
+        subject="A device was not added: your plan's device limit - Mesh Things",
+        template_name="plan_device_limit",
+        context={
+            "name": owner.name,
+            "mesh": str(mesh),
+            "device_id": device_id,
+            "limit": limit,
+            "devices_link": console_url("devices"),
+            "plan_link": console_url("plan"),
+        },
+    )
+
+
+PLAN_LIMIT_OFFERS = {
+    "meshes": ("You reached your mesh limit", "A new mesh could not be created on your account."),
+    "active_devices": ("You reached your device limit", "A new device could not be added to your account."),
+    "sources": ("You reached your source limit", "A new source could not be created on your account."),
+    "sinks": ("You reached your sink limit", "A new sink could not be created on your account."),
+}
+
+
+def send_plan_limit_offer_email(owner, plan, kind: str, limit: int, limit_name: str) -> None:
+    """Offer an owner a higher plan, the first time they reach a limit of their plan."""
+    title, what_happened = PLAN_LIMIT_OFFERS[kind]
+    send_templated_email(
+        to_email=owner.email,
+        subject=f"{title} - Mesh Things",
+        template_name="plan_limit_offer",
+        context={
+            "name": owner.name,
+            "title": title,
+            "what_happened": what_happened,
+            "plan": plan.name,
+            "limit": limit,
+            "limit_name": limit_name,
+            "request_link": console_url("plan", "request"),
+        },
+    )
 
 
 def send_operator_request_decided_email(operator_request) -> None:

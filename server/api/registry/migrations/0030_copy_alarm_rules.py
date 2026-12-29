@@ -94,7 +94,7 @@ def copy(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("registry", "0024_alarm_rules"),
+        ("registry", "0029_alarm_rules"),
     ]
 
     operations = [
