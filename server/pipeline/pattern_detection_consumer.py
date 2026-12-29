@@ -24,9 +24,9 @@ from tools.healthcheck import KafkaConsumerHealth
 log = structlog.get_logger()
 
 # Hash of "<mesh_id>:<device_id>:<channel>" -> the channel's detector state as JSON.
-STATE_KEY = "patterns:state"
+STATE_KEY = "patterns:rules:state"
 # Sorted set of channels holding alarms, scored by when they are released (epoch ms).
-RELEASE_KEY = "patterns:release"
+RELEASE_KEY = "patterns:rules:release"
 # Errors that mean Redis is unreachable, not that a message is bad.
 STORE_UNAVAILABLE = (redis.ConnectionError, redis.TimeoutError)
 

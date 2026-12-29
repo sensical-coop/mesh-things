@@ -143,7 +143,7 @@ def build_alarm_points(event: dict) -> list[Point]:
     packet_id/rx_time/payload_kind - so they don't go through _base_point_dict
     like the builders above. Example:
 
-        {mesh_id, device_id, channel, detector, source, value, message, triggered_at}
+        {mesh_id, device_id, channel, detector, rule_id, severity, source, value, message, triggered_at}
 
     """
     device_id = event.get("device_id", event.get("node_id"))
@@ -162,11 +162,16 @@ def build_alarm_points(event: dict) -> list[Point]:
     if event.get("source"):
         # "stream" or "batch" detection.
         tags["source"] = event["source"]
+    if event.get("rule_id"):
+        # Two rules of a channel can alarm on the same reading.
+        tags["rule_id"] = event["rule_id"]
     if event.get("repeat"):
         # Continues a condition already alarmed; the daily counts tell new ones apart.
         tags["repeat"] = "true"
 
     fields = {"message": str(event.get("message", ""))}
+    if event.get("severity"):
+        fields["severity"] = event["severity"]
     value = event.get("value")
     if value is not None:
         fields["value"] = float(value)

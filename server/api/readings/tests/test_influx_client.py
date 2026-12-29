@@ -441,7 +441,7 @@ class AlarmListFluxTests(SimpleTestCase):
         self.assertIn(f'from(bucket: "{ALARMS_BUCKET}")', flux)
         self.assertIn(f'r.mesh_id == "{MESH_ID}"', flux)
         self.assertNotIn("r.node_id", flux)
-        self.assertIn('sort(columns: ["_time", "node_id", "detector", "channel", "source", "repeat"], desc: true)', flux)
+        self.assertIn('sort(columns: ["_time", "node_id", "detector", "channel", "source", "repeat", "rule_id"], desc: true)', flux)
         self.assertIn("limit(n: 100)", flux)
         self.assertIn("range(start: -24h, stop: now())", flux)
 
@@ -553,6 +553,7 @@ class AlarmListFluxTests(SimpleTestCase):
         repeat = FluxRecord(table=0, values={
             "_time": datetime(2026, 12, 24, 9, 0, tzinfo=timezone.utc), "node_id": "7", "detector": "range",
             "channel": "environment_metrics.temperature", "value": 41.5, "message": "above 40", "repeat": "true",
+            "rule_id": "r1", "severity": "critical",
         })
         self.client._query_api.query.return_value = [_FakeTable([absence, repeat])]
 
@@ -561,7 +562,9 @@ class AlarmListFluxTests(SimpleTestCase):
         self.assertEqual(
             first,
             {"time": "2026-12-24T10:00:00+00:00", "node_id": 7, "channel": None, "detector": "absence",
-             "value": None, "message": "silent for 2h", "source": "batch", "repeat": False},
+             "rule_id": None, "severity": None, "value": None, "message": "silent for 2h", "source": "batch",
+             "repeat": False},
         )
+        self.assertEqual((second["rule_id"], second["severity"]), ("r1", "critical"))
         self.assertEqual((second["channel"], second["value"], second["repeat"], second["source"]),
                          ("environment_metrics.temperature", 41.5, True, None))

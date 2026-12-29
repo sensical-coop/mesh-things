@@ -71,6 +71,13 @@ class ApiKeyTests(ApiKeyTestCase):
         self.assertEqual(self.whoami(self.owner).status_code, 200)
         self.assertIsNone(Owner.objects.get(pk=self.owner["id"]).api_key_hash)
 
+    def test_only_working_keys_count_towards_the_most_an_owner_can_have(self):
+        with patch("registry.views.API_KEYS_MAX", 2):
+            temporary = self.create_key("24h").json()
+            self.assertEqual(self.create_key().status_code, 409)
+            ApiKey.objects.filter(pk=temporary["id"]).update(expires_at=timezone.now())
+            self.assertEqual(self.create_key().status_code, 201)
+
     def test_another_owners_key_cannot_be_revoked(self):
         other = self.create_owner(email="other@example.com")
         key = self.create_key(auth=other).json()

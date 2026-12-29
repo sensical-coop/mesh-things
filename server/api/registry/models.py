@@ -3,6 +3,7 @@ from datetime import timedelta
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Case, ExpressionWrapper, F, Value, When
 from django.db.models.functions import Now
@@ -11,7 +12,7 @@ from django.dispatch import receiver
 from django.utils import timezone
 from django.utils.functional import cached_property
 
-from mesh_things import node_ids, protocols
+from mesh_things import detectors, node_ids, protocols
 from mesh_things.channels import DERIVED_KIND, channel_name
 
 from .auth import generate_api_key, hash_api_key
@@ -240,6 +241,124 @@ class OperatorRequestStatus(models.TextChoices):
     REJECTED = "rejected", "Rejected"
 
 
+class Plan(models.Model):
+    """A plan's limits per account. Null means unlimited. Prices are agreed and billed outside the platform."""
+
+    code = models.SlugField(max_length=32, primary_key=True)
+    name = models.CharField(max_length=64)
+    description = models.TextField(blank=True, default="")
+    max_meshes = models.PositiveIntegerField(null=True, blank=True)
+    max_active_devices = models.PositiveIntegerField(null=True, blank=True)
+    max_sources = models.PositiveIntegerField(null=True, blank=True)
+    max_sinks = models.PositiveIntegerField(null=True, blank=True)
+    # Readings older than this are deleted from its accounts' meshes; null keeps them for as
+    # long as the terms do.
+    retention_days = models.PositiveIntegerField(null=True, blank=True)
+    # Shown in the public plan list, and open to requests; a plan kept for grants only is not.
+    is_public = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        db_table = "plans"
+        ordering = ["sort_order", "code"]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class AccountPlan(models.Model):
+    """The plan granted to an owner, with limits of its own where agreed. Owners without one are on Free."""
+
+    owner = models.OneToOneField(Owner, on_delete=models.CASCADE, primary_key=True, related_name="account_plan")
+    plan = models.ForeignKey(Plan, on_delete=models.PROTECT, related_name="accounts")
+    # Override the plan's limit for this account alone; null keeps the plan's.
+    max_meshes = models.PositiveIntegerField(null=True, blank=True)
+    max_active_devices = models.PositiveIntegerField(null=True, blank=True)
+    max_sources = models.PositiveIntegerField(null=True, blank=True)
+    max_sinks = models.PositiveIntegerField(null=True, blank=True)
+    note = models.TextField(blank=True, default="")
+    granted_by = models.ForeignKey(
+        Owner, on_delete=models.SET_NULL, null=True, blank=True, related_name="granted_account_plans"
+    )
+    granted_at = models.DateTimeField(auto_now=True)
+    # When the account returns to Free; null keeps the plan until a superuser revokes it.
+    ends_at = models.DateTimeField(null=True, blank=True)
+    end_notice_sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "account_plans"
+
+
+PLAN_MONTHS_MAX = 36
+
+
+class PlanRequest(models.Model):
+    """An owner's request for a plan for some months, decided by a superuser and started by the owner."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(Owner, on_delete=models.CASCADE, related_name="plan_requests")
+    plan = models.ForeignKey(Plan, on_delete=models.CASCADE, related_name="requests")
+    reason = models.TextField(max_length=2000)
+    # Asked for by the owner; the superuser approving it may change it.
+    months = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(PLAN_MONTHS_MAX)])
+    status = models.CharField(
+        max_length=16, choices=OperatorRequestStatus.choices, default=OperatorRequestStatus.PENDING
+    )
+    decided_by = models.ForeignKey(
+        Owner, on_delete=models.SET_NULL, null=True, blank=True, related_name="decided_plan_requests"
+    )
+    decision_note = models.TextField(blank=True, default="")
+    decided_at = models.DateTimeField(null=True, blank=True)
+    # Set once the owner starts an approved request; its months count from then and cannot be paused.
+    started_at = models.DateTimeField(null=True, blank=True)
+    # Set once the plan it started stops: its months ran out, it was revoked, or another plan replaced it.
+    ended_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "plan_requests"
+        constraints = [
+            # One open request per owner: pending, or approved and not started yet.
+            models.UniqueConstraint(
+                fields=["owner"],
+                condition=models.Q(status="pending") | models.Q(status="approved", started_at__isnull=True),
+                name="uq_plan_request_open_per_owner",
+            )
+        ]
+
+    @property
+    def awaiting_start(self) -> bool:
+        return self.status == OperatorRequestStatus.APPROVED and self.started_at is None
+
+
+class PlanLimitKind(models.TextChoices):
+    MESHES = "meshes", "Meshes"
+    ACTIVE_DEVICES = "active_devices", "Active devices"
+    SOURCES = "sources", "Sources"
+    SINKS = "sinks", "Sinks"
+
+
+class PlanLimitHit(models.Model):
+    """An owner held to a limit of their plan: refused a create, or a device heard with no room for it."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(Owner, on_delete=models.CASCADE, related_name="plan_limit_hits")
+    plan = models.ForeignKey(Plan, on_delete=models.CASCADE, related_name="limit_hits")
+    kind = models.CharField(max_length=16, choices=PlanLimitKind.choices)
+    first_at = models.DateTimeField()
+    last_at = models.DateTimeField()
+    count = models.PositiveIntegerField(default=1)
+    # The one email offering a higher plan, sent on the first hit of this limit on this plan.
+    offer_sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "plan_limit_hits"
+        ordering = ["-last_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "plan", "kind"], name="uq_plan_limit_hit_per_owner_plan_kind")
+        ]
+
+
 class OperatorRequest(models.Model):
     """An owner's request for the operator role, decided by a superuser."""
 
@@ -357,6 +476,7 @@ class DataDeletionReason(models.TextChoices):
     MESH_DELETED = "mesh_deleted", "Mesh deleted"
     SOURCE_DETACHED = "source_detached", "Mesh moved off its source"
     TERMS_LAPSED = "terms_lapsed", "Source terms lapsed"
+    PLAN_RETENTION = "plan_retention", "Moved to a plan that keeps less"
 
 
 class DataDeletionStatus(models.TextChoices):
@@ -552,8 +672,7 @@ class Device(models.Model):
     admin_keys_b64 = models.JSONField(default=list, blank=True, validators=[_max_three_admin_keys])
     reading_interval_seconds = models.PositiveIntegerField(null=True, blank=True)
     publish_interval_seconds = models.PositiveIntegerField(null=True, blank=True)
-    # The absence detector is device-wide rather than per channel, so it is
-    # switched on here rather than in a Measurement's enabled_detectors.
+    # Unused since alarm rules. Kept one release so the previous version can run; drop it in the next.
     absence_detection_enabled = models.BooleanField(default=False)
     # Opt-in to the Parquet archive, effective only while the mesh owner is an operator.
     archive_enabled = models.BooleanField(default=False)
@@ -856,7 +975,7 @@ class TelemetryVariantMeasurement(models.Model):
     measurement_type = models.ForeignKey(
         MeasurementType, on_delete=models.CASCADE, related_name="telemetry_variant_links"
     )
-    # Detectors every device reporting this channel runs unless it overrides them.
+    # Unused since alarm rules. Kept one release so the previous version can run; drop it in the next.
     default_enabled_detectors = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -901,10 +1020,8 @@ class Measurement(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     device_telemetry_variant = models.ForeignKey(DeviceTelemetryVariant, on_delete=models.CASCADE, related_name="measurements")
     measurement_type = models.ForeignKey(MeasurementType, on_delete=models.CASCADE, related_name="measurements")
-    # null inherits the catalog default; [] silences this channel on this device.
+    # Unused since alarm rules. Kept one release so the previous version can run; drop them in the next.
     enabled_detectors = models.JSONField(null=True, blank=True, default=None)
-    # Range is checked per-device. Both null means
-    # the range detector is a not checked for this channel; set/cleared together.
     valid_min = models.FloatField(null=True, blank=True)
     valid_max = models.FloatField(null=True, blank=True)
     # The postprocessing computing this channel; null for anything the device reports.
@@ -925,6 +1042,69 @@ class Measurement(models.Model):
 
     def __str__(self) -> str:
         return f"{self.measurement_type} on {self.device_telemetry_variant.device}"
+
+
+class AlarmRule(models.Model):
+    """One check on a channel of a device, or on the whole device for `absence`"""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    device = models.ForeignKey(Device, on_delete=models.CASCADE, related_name="alarm_rules")
+    measurement = models.ForeignKey(
+        Measurement, on_delete=models.CASCADE, null=True, blank=True, related_name="alarm_rules"
+    )
+    detector = models.CharField(max_length=32, choices=detectors.DETECTOR_CHOICES)
+    name = models.CharField(max_length=80, blank=True, default="")
+    severity = models.CharField(max_length=16, choices=detectors.SEVERITY_CHOICES, default=detectors.WARNING)
+    is_enabled = models.BooleanField(default=True)
+    # range only, at least one of the two
+    valid_min = models.FloatField(null=True, blank=True)
+    valid_max = models.FloatField(null=True, blank=True)
+    # flat_value and absence only
+    duration_seconds = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "alarm_rules"
+        ordering = ["created_at", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(detector=detectors.ABSENCE, measurement__isnull=True)
+                | (~models.Q(detector=detectors.ABSENCE) & models.Q(measurement__isnull=False)),
+                name="ck_alarm_rules_scope",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(detector=detectors.RANGE)
+                    & (models.Q(valid_min__isnull=False) | models.Q(valid_max__isnull=False))
+                )
+                | (~models.Q(detector=detectors.RANGE) & models.Q(valid_min__isnull=True, valid_max__isnull=True)),
+                name="ck_alarm_rules_limits",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    detector__in=[detectors.FLAT_VALUE, detectors.ABSENCE], duration_seconds__isnull=False
+                )
+                | (
+                    ~models.Q(detector__in=[detectors.FLAT_VALUE, detectors.ABSENCE])
+                    & models.Q(duration_seconds__isnull=True)
+                ),
+                name="ck_alarm_rules_duration",
+            ),
+            # It has no settings, so a second one would only repeat the alarm.
+            models.UniqueConstraint(
+                fields=["measurement"],
+                condition=models.Q(detector=detectors.COMPLETENESS),
+                name="uq_alarm_rules_completeness",
+            ),
+        ]
+
+    @property
+    def channel(self) -> str | None:
+        return str(self.measurement.measurement_type) if self.measurement_id else None
+
+    def __str__(self) -> str:
+        return self.name or f"{self.detector} on {self.channel or self.device}"
 
 
 @receiver(post_delete, sender=Measurement)

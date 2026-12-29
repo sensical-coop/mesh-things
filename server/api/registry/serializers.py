@@ -1,3 +1,5 @@
+import math
+import unicodedata
 from datetime import datetime, timedelta
 from fnmatch import fnmatch
 from urllib.parse import urlsplit
@@ -11,11 +13,10 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
-from mesh_things import protocols
+from mesh_things import detectors, protocols
 from mesh_things import streams as sink_streams
 from mesh_things.channels import channel_name, origin_of
 from mesh_things.codec import is_well_known_psk
-from mesh_things.detectors import DETECTOR_CHOICES, MEASUREMENT_DETECTORS, enabled_detectors_for
 from mesh_things.env import env_str
 
 from common import sinks as sink_names
@@ -28,6 +29,7 @@ from .emailing import ALARM_EMAIL_COOLDOWN_MAX_SECONDS
 from . import postprocessing
 from .terms import DEFAULT_LOCALE, LOCALES, VERSIONS, is_current, terms_enforced
 from .models import (
+    AlarmRule,
     ApiKey,
     BlueprintVersion,
     RfLinkSource,
@@ -38,6 +40,11 @@ from .models import (
     MeasurementType,
     Mesh,
     OperatorRequest,
+    PLAN_MONTHS_MAX,
+    Plan,
+    PlanLimitHit,
+    PlanLimitKind,
+    PlanRequest,
     Owner,
     OwnerRole,
     PostprocessingBackfill,
@@ -278,6 +285,189 @@ class OperatorRequestDecisionSerializer(serializers.Serializer):
     note = serializers.CharField(required=False, allow_blank=True, default="", max_length=2000)
 
 
+_LIMIT_HELP = "Null is unlimited."
+# The largest value PostgreSQL's integer columns hold.
+_LIMIT_MAX = 2_147_483_647
+
+
+class PlanSerializer(serializers.ModelSerializer):
+    max_meshes = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, help_text=_LIMIT_HELP)
+    max_active_devices = serializers.IntegerField(
+        allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False,
+        help_text="Allowed devices heard or registered within the active period. Null is unlimited.",
+    )
+    max_sources = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, help_text=_LIMIT_HELP)
+    max_sinks = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, help_text=_LIMIT_HELP)
+    retention_days = serializers.IntegerField(
+        allow_null=True, min_value=1, max_value=36500, required=False,
+        help_text=(
+            "Readings older than this many days are deleted, daily, from the meshes of accounts on the "
+            "plan, in the time-series store and the archive. Null keeps them for as long as the terms do."
+        ),
+    )
+
+    class Meta:
+        model = Plan
+        fields = [
+            "code", "name", "description", "max_meshes", "max_active_devices", "max_sources", "max_sinks",
+            "retention_days",
+            "is_public", "sort_order",
+        ]
+        read_only_fields = ["code"]
+
+
+class PlanLimitsSerializer(serializers.Serializer):
+    meshes = serializers.IntegerField(allow_null=True)
+    active_devices = serializers.IntegerField(allow_null=True)
+    sources = serializers.IntegerField(allow_null=True)
+    sinks = serializers.IntegerField(allow_null=True)
+
+
+class PlanUsageSerializer(serializers.Serializer):
+    meshes = serializers.IntegerField()
+    active_devices = serializers.IntegerField()
+    sources = serializers.IntegerField()
+    sinks = serializers.IntegerField()
+
+
+class PlanLimitHitSerializer(serializers.ModelSerializer):
+    """A limit of the plan the account was held to."""
+
+    kind = serializers.ChoiceField(choices=PlanLimitKind.choices, help_text="The limit reached.")
+    count = serializers.IntegerField(help_text="How many times something was refused, or a device rejected, for it.")
+    offer_sent_at = serializers.DateTimeField(
+        allow_null=True, help_text="When the owner was emailed an offer of a higher plan for it. Sent once."
+    )
+
+    class Meta:
+        model = PlanLimitHit
+        fields = ["kind", "first_at", "last_at", "count", "offer_sent_at"]
+
+
+class PlanLimitHitListSerializer(PlanLimitHitSerializer):
+    """A limit an account was held to, with the account and its plan at the time."""
+
+    plan = serializers.SlugRelatedField(slug_field="code", read_only=True)
+    owner_id = serializers.UUIDField()
+    owner_name = serializers.CharField(source="owner.name")
+    owner_email = serializers.EmailField(source="owner.email")
+
+    class Meta(PlanLimitHitSerializer.Meta):
+        fields = ["owner_id", "owner_name", "owner_email", "plan", *PlanLimitHitSerializer.Meta.fields]
+
+
+class EndedPlanSerializer(serializers.Serializer):
+    """A plan the owner started, which has since ended."""
+
+    code = serializers.CharField(source="plan.code")
+    name = serializers.CharField(source="plan.name")
+    started_at = serializers.DateTimeField()
+    ended_at = serializers.DateTimeField()
+
+
+class PlanReadingsDeletionSerializer(serializers.Serializer):
+    """A pending deletion of the readings the account's plan no longer keeps."""
+
+    delete_after = serializers.DateTimeField(help_text="When they are deleted, unless a plan that keeps them starts first.")
+    data_until = serializers.DateTimeField(help_text="Readings older than this are deleted.")
+
+
+class OwnerPlanSerializer(serializers.Serializer):
+    """An account's plan, its effective limits and what it uses."""
+
+    plan = PlanSerializer()
+    limits = PlanLimitsSerializer(help_text="The plan's limits with any granted for this account alone. Null is unlimited.")
+    usage = PlanUsageSerializer()
+    limits_enabled = serializers.BooleanField(
+        help_text="Whether this instance holds accounts to their plan. When false, nothing is limited."
+    )
+    unlimited = serializers.BooleanField(help_text="True for superusers, who are never limited.")
+    granted = serializers.BooleanField(help_text="Whether a superuser granted the plan. Without a grant it is Free.")
+    granted_at = serializers.DateTimeField(allow_null=True, help_text="When the plan was granted or started.")
+    ends_at = serializers.DateTimeField(
+        allow_null=True, help_text="When the account returns to Free. Null while the plan has no end."
+    )
+    ended_plan = EndedPlanSerializer(
+        allow_null=True, help_text="On Free, the last plan the owner started, now ended. Null otherwise."
+    )
+    readings_deletion = PlanReadingsDeletionSerializer(
+        allow_null=True, help_text="Set while a move to a plan that keeps less has readings waiting to be deleted."
+    )
+    note = serializers.CharField(allow_blank=True, help_text="The superuser's note on the grant.")
+    limit_hits = PlanLimitHitSerializer(
+        many=True, help_text="The limits of the current plan the account was held to, most recent first."
+    )
+
+
+class PlanGrantSerializer(serializers.Serializer):
+    plan = serializers.SlugRelatedField(slug_field="code", queryset=Plan.objects.all())
+    max_meshes = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, default=None)
+    max_active_devices = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, default=None)
+    max_sources = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, default=None)
+    max_sinks = serializers.IntegerField(allow_null=True, min_value=0, max_value=_LIMIT_MAX, required=False, default=None)
+    note = serializers.CharField(required=False, allow_blank=True, default="", max_length=2000)
+    months = serializers.IntegerField(
+        min_value=1, max_value=PLAN_MONTHS_MAX, required=False, allow_null=True, default=None,
+        help_text="Months the plan lasts from now, after which the account returns to Free. Null has no end.",
+    )
+
+
+class PlanRequestDecisionSerializer(OperatorRequestDecisionSerializer):
+    months = serializers.IntegerField(
+        min_value=1, max_value=PLAN_MONTHS_MAX, required=False, allow_null=True, default=None,
+        help_text="Months to approve, in place of those asked for. Null keeps them.",
+    )
+
+
+class PlanRequestCreateSerializer(serializers.ModelSerializer):
+    plan = serializers.SlugRelatedField(
+        slug_field="code", queryset=Plan.objects.filter(is_public=True), help_text="Code of the plan asked for."
+    )
+
+    class Meta:
+        model = PlanRequest
+        fields = ["plan", "reason", "months"]
+        extra_kwargs = {
+            "reason": {"help_text": "What the higher plan is for. Shown to superusers."},
+            "months": {"help_text": f"How long the plan is wanted for, from 1 to {PLAN_MONTHS_MAX} months."},
+        }
+
+
+class PlanRequestSerializer(serializers.ModelSerializer):
+    """A plan request as its requester sees it."""
+
+    plan = serializers.SlugRelatedField(slug_field="code", read_only=True)
+    plan_name = serializers.CharField(source="plan.name", read_only=True)
+    awaiting_start = serializers.BooleanField(
+        read_only=True, help_text="Approved and not started yet: its owner starts it, and its months count from then."
+    )
+    ended_at = serializers.DateTimeField(
+        read_only=True, allow_null=True,
+        help_text="When the plan it started stopped: its months ran out, it was revoked, or another plan replaced it.",
+    )
+
+    class Meta:
+        model = PlanRequest
+        fields = [
+            "id", "plan", "plan_name", "reason", "months", "status", "decision_note", "decided_at",
+            "awaiting_start", "started_at", "ended_at", "created_at",
+        ]
+        read_only_fields = fields
+
+
+class PlanRequestAdminSerializer(PlanRequestSerializer):
+    """A plan request as a superuser sees it."""
+
+    owner_id = serializers.UUIDField(read_only=True)
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
+    owner_email = serializers.EmailField(source="owner.email", read_only=True)
+    decided_by_id = serializers.UUIDField(read_only=True, allow_null=True)
+
+    class Meta(PlanRequestSerializer.Meta):
+        fields = PlanRequestSerializer.Meta.fields + ["owner_id", "owner_name", "owner_email", "decided_by_id"]
+        read_only_fields = fields
+
+
 class OwnerWithApiKeySerializer(OwnerReadSerializer):
     """In POST /owners"""
 
@@ -336,27 +526,6 @@ class OwnerChangePasswordSerializer(serializers.Serializer):
 
     current_password = serializers.CharField(write_only=True)
     new_password = serializers.CharField(write_only=True)
-
-
-def _validate_detectors(value):
-    unknown = sorted(set(value or ()) - set(MEASUREMENT_DETECTORS))
-    if unknown:
-        raise serializers.ValidationError(
-            f"Unknown detector(s) {unknown}. Valid: {sorted(MEASUREMENT_DETECTORS)}"
-        )
-    return value
-
-
-_DETECTORS_HELP = "Detectors to run on this channel. See GET /detectors."
-
-
-def _detector_field(**kwargs):
-    return serializers.ListField(
-        child=serializers.ChoiceField(choices=DETECTOR_CHOICES),
-        validators=[_validate_detectors],
-        help_text=_DETECTORS_HELP,
-        **kwargs,
-    )
 
 
 class DetectorSerializer(serializers.Serializer):
@@ -986,15 +1155,6 @@ def _validate_location_pair(serializer, attrs):
     return attrs
 
 
-def _validate_range_pair(serializer, attrs):
-    """valid_min/valid_max are always set/cleared together"""
-    has_min = "valid_min" in serializer.initial_data
-    has_max = "valid_max" in serializer.initial_data
-    if has_min != has_max:
-        raise serializers.ValidationError("valid_min and valid_max must be provided together")
-    return attrs
-
-
 class DeviceCreateSerializer(serializers.Serializer):
     """POST /devices input"""
 
@@ -1075,7 +1235,6 @@ class DeviceReadSerializer(serializers.ModelSerializer):
             "nodeinfo_overridden",
             "reading_interval_seconds",
             "publish_interval_seconds",
-            "absence_detection_enabled",
             "archive_enabled",
             "archive_enabled_at",
             "archive_enabled_by",
@@ -1194,7 +1353,6 @@ class DeviceUpdateSerializer(serializers.ModelSerializer):
             "role",
             "reading_interval_seconds",
             "publish_interval_seconds",
-            "absence_detection_enabled",
             "archive_enabled",
         ]
         extra_kwargs = {
@@ -1203,7 +1361,6 @@ class DeviceUpdateSerializer(serializers.ModelSerializer):
             "is_gateway": {"required": False, "help_text": "Whether the device publishes the mesh's traffic to MQTT."},
             "reading_interval_seconds": {"required": False},
             "publish_interval_seconds": {"required": False},
-            "absence_detection_enabled": {"required": False},
             "archive_enabled": {"required": False, "help_text": _ARCHIVE_HELP},
         }
 
@@ -1289,20 +1446,8 @@ class TelemetryVariantMeasurementReadSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = TelemetryVariantMeasurement
-        fields = ["id", "measurement_type", "default_enabled_detectors", "created_at", "updated_at"]
+        fields = ["id", "measurement_type", "created_at", "updated_at"]
         read_only_fields = fields
-
-
-class TelemetryVariantMeasurementUpdateSerializer(serializers.ModelSerializer):
-    """PUT /telemetry-variants/{id}/measurements/{link_id}. Only
-    default_enabled_detectors is editable."""
-
-    default_enabled_detectors = _detector_field(required=False)
-
-    class Meta:
-        model = TelemetryVariantMeasurement
-        fields = ["default_enabled_detectors"]
-        extra_kwargs = {field: {"required": False} for field in fields}
 
 
 class DeviceTelemetryVariantSerializer(serializers.ModelSerializer):
@@ -1323,9 +1468,6 @@ class DeviceMeasurementSerializer(serializers.ModelSerializer):
     # payload_kind/channel/origin live on the nested catalog entry, not here too.
     measurement_type = MeasurementTypeReadSerializer(read_only=True)
     telemetry_variant_id = serializers.UUIDField(source="device_telemetry_variant.telemetry_variant_id", read_only=True)
-    # enabled_detectors is what this device sets, and may be null; this is what
-    # results once the catalog default is applied.
-    effective_detectors = serializers.SerializerMethodField()
     produced_by = serializers.UUIDField(
         source="produced_by_id",
         read_only=True,
@@ -1340,65 +1482,152 @@ class DeviceMeasurementSerializer(serializers.ModelSerializer):
             "telemetry_variant_id",
             "measurement_type",
             "produced_by",
-            "enabled_detectors",
-            "effective_detectors",
-            "valid_min",
-            "valid_max",
             "first_seen",
             "last_seen",
         ]
         read_only_fields = fields
 
-    def get_effective_detectors(self, obj) -> list[str]:
-        return sorted(enabled_detectors_for(obj.enabled_detectors, catalog_default_for(obj, self.context)))
+
+# The settings each detector takes; the others stay null.
+RULE_SETTINGS = {
+    detectors.RANGE: ("valid_min", "valid_max"),
+    detectors.FLAT_VALUE: ("duration_seconds",),
+    detectors.ABSENCE: ("duration_seconds",),
+    detectors.COMPLETENESS: (),
+}
+MIN_RULE_DURATION_SECONDS = 60
+MAX_RULE_DURATION_SECONDS = 30 * 24 * 3600
+# The stream checks every rule of a channel on each of its readings.
+MAX_RULES_PER_CHANNEL = 10
 
 
-class MeshDetectorSerializer(DeviceMeasurementSerializer):
-    """GET /meshes/{id}/detectors - a channel with a detector on, and the device it is on"""
+class AlarmRuleSerializer(serializers.ModelSerializer):
+    """GET /devices/{uuid}/alarm-rules and GET /meshes/{id}/alarm-rules"""
 
-    device_uuid = serializers.UUIDField(source="device_telemetry_variant.device_id", read_only=True)
+    device_uuid = serializers.UUIDField(source="device_id", read_only=True)
+    channel = serializers.CharField(
+        read_only=True, allow_null=True, help_text="The channel it watches, null for the whole device."
+    )
+    measurement_type = MeasurementTypeReadSerializer(
+        source="measurement.measurement_type", read_only=True, allow_null=True
+    )
 
-    class Meta(DeviceMeasurementSerializer.Meta):
-        fields = ["device_uuid", *DeviceMeasurementSerializer.Meta.fields]
+    class Meta:
+        model = AlarmRule
+        fields = [
+            "id",
+            "device_uuid",
+            "channel",
+            "measurement_type",
+            "detector",
+            "name",
+            "severity",
+            "is_enabled",
+            "valid_min",
+            "valid_max",
+            "duration_seconds",
+            "created_at",
+            "updated_at",
+        ]
         read_only_fields = fields
 
 
-def catalog_defaults_for(measurements) -> dict[tuple, list[str]]:
-    links = TelemetryVariantMeasurement.objects.filter(
-        telemetry_variant_id__in={m.device_telemetry_variant.telemetry_variant_id for m in measurements},
-        measurement_type_id__in={m.measurement_type_id for m in measurements},
-    ).values_list("telemetry_variant_id", "measurement_type_id", "default_enabled_detectors")
-    return {(variant, mt): default for variant, mt, default in links}
+def _finite(value: float) -> None:
+    if not math.isfinite(value):
+        raise serializers.ValidationError("A finite number is required.")
 
 
-def catalog_default_for(measurement, context=None) -> list[str] | None:
-    key = (measurement.device_telemetry_variant.telemetry_variant_id, measurement.measurement_type_id)
-    defaults = (context or {}).get("catalog_defaults")
-    if defaults is not None:
-        return defaults.get(key)
-    return catalog_defaults_for([measurement]).get(key)
+def _single_line(value: str) -> None:
+    if any(unicodedata.category(character) in ("Cc", "Zl", "Zp") for character in value):
+        raise serializers.ValidationError("Line breaks and control characters are not allowed.")
 
 
-class DeviceMeasurementUpdateSerializer(serializers.ModelSerializer):
-    """PUT /devices/{uuid}/measurements/{id}
+class AlarmRuleUpdateSerializer(serializers.ModelSerializer):
+    """PUT /devices/{uuid}/alarm-rules/{id}"""
 
-    Sets which detectors this channel runs, and the range they check against.
-
-    enabled_detectors: null inherits the catalog default; [] silences the
-    channel on this device. valid_min/valid_max have no catalog default,
-    and must be set or cleared together.
-    """
-
-    enabled_detectors = _detector_field(required=False, allow_null=True)
-    valid_min = serializers.FloatField(required=False, allow_null=True)
-    valid_max = serializers.FloatField(required=False, allow_null=True)
+    name = serializers.CharField(required=False, allow_blank=True, max_length=80, validators=[_single_line])
+    valid_min = serializers.FloatField(
+        required=False, allow_null=True, validators=[_finite], help_text="`range` alarms below this value."
+    )
+    valid_max = serializers.FloatField(
+        required=False, allow_null=True, validators=[_finite], help_text="`range` alarms above this value."
+    )
+    duration_seconds = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=MIN_RULE_DURATION_SECONDS,
+        max_value=MAX_RULE_DURATION_SECONDS,
+        help_text="How long the same value (`flat_value`) or the silence (`absence`) lasts before it alarms.",
+    )
 
     class Meta:
-        model = Measurement
-        fields = ["enabled_detectors", "valid_min", "valid_max"]
+        model = AlarmRule
+        fields = ["name", "severity", "is_enabled", "valid_min", "valid_max", "duration_seconds"]
 
     def validate(self, attrs):
-        return _validate_range_pair(self, attrs)
+        # Limits copied from older settings may be in the wrong order; pausing or renaming still works.
+        if self.instance is None or attrs.keys() & {"valid_min", "valid_max", "duration_seconds"}:
+            self._validate_settings(attrs)
+        return attrs
+
+    def _validate_settings(self, attrs):
+        detector = attrs["detector"] if self.instance is None else self.instance.detector
+
+        def value(setting):
+            return attrs.get(setting, getattr(self.instance, setting, None))
+
+        used = RULE_SETTINGS[detector]
+        errors = {
+            setting: f"`{detector}` does not use this setting."
+            for setting in ("valid_min", "valid_max", "duration_seconds")
+            if setting not in used and value(setting) is not None
+        }
+        if "duration_seconds" in used and value("duration_seconds") is None:
+            errors["duration_seconds"] = f"`{detector}` needs a duration."
+        if errors:
+            raise serializers.ValidationError(errors)
+        if detector == detectors.RANGE:
+            low, high = value("valid_min"), value("valid_max")
+            if low is None and high is None:
+                raise serializers.ValidationError("Set valid_min, valid_max or both.")
+            if low is not None and high is not None and low >= high:
+                raise serializers.ValidationError({"valid_max": "Must be above valid_min."})
+
+
+class AlarmRuleCreateSerializer(AlarmRuleUpdateSerializer):
+    """POST /devices/{uuid}/alarm-rules. `device` in the context is the device it is created on."""
+
+    channel = serializers.CharField(
+        required=False,
+        allow_null=True,
+        write_only=True,
+        help_text="Channel of the device, such as `environment_metrics.temperature`. Leave out for `absence`.",
+    )
+
+    class Meta(AlarmRuleUpdateSerializer.Meta):
+        fields = ["channel", "detector", *AlarmRuleUpdateSerializer.Meta.fields]
+
+    def validate(self, attrs):
+        device, detector = self.context["device"], attrs["detector"]
+        channel = attrs.pop("channel", None)
+        measurement = None
+        if detector == detectors.ABSENCE:
+            if channel is not None:
+                raise serializers.ValidationError({"channel": "`absence` watches the whole device, not a channel."})
+        else:
+            measurements = Measurement.objects.filter(device_telemetry_variant__device=device)
+            measurement = next(
+                (m for m in measurements.select_related("measurement_type") if str(m.measurement_type) == channel), None
+            )
+            if measurement is None:
+                raise serializers.ValidationError({"channel": "The device has not reported this channel."})
+        attrs = super().validate(attrs)
+        rules = AlarmRule.objects.filter(device=device, measurement=measurement)
+        if rules.count() >= MAX_RULES_PER_CHANNEL:
+            raise serializers.ValidationError(f"At most {MAX_RULES_PER_CHANNEL} alarms here. Delete one first.")
+        if detector == detectors.COMPLETENESS and rules.filter(detector=detector).exists():
+            raise serializers.ValidationError("This channel already has a `completeness` alarm.")
+        return {**attrs, "device": device, "measurement": measurement}
 
 
 class BlueprintInputSerializer(serializers.Serializer):

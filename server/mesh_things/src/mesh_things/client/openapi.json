@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.9.14"
+    "version": "0.12.0"
   },
   "paths": {
     "/algorithms": {
@@ -91,7 +91,7 @@
     "/data-deletions/{deletion_id}/run": {
       "post": {
         "operationId": "data_deletions_run",
-        "description": "Delete the readings of a scheduled deletion within a minute, without waiting for `delete_after`. Superusers only.\n\nUse it when a mesh's data has to go before its grace period ends, for\nexample at its owner's request, after deleting the mesh. Only a pending\ndeletion can be run. Its `delete_after` becomes now, and the instance's\nlifecycle worker deletes the readings from the time-series store and the\narchive within about a minute; follow its `status` in the deletion list.\nIf that fails, the deletion stays pending, with the error in\n`last_error`, and is tried again a minute later.\n\nReadings still on their way to storage when the deletion runs can arrive\nafter it. Every done deletion is repeated once a day for a week, so these\nare removed within a day.\n\nThe archive is deleted by hour, so for a mesh moved off its source, the\nreadings of the hour the move happened in go too, including any stored\nafter it.",
+        "description": "Delete the readings of a scheduled deletion within a minute, without waiting for `delete_after`. Superusers only.\n\nUse it when a mesh's data has to go before its grace period ends, for\nexample at its owner's request, after deleting the mesh. Only a pending\ndeletion can be run. Its `delete_after` becomes now, and the instance's\nlifecycle worker deletes the readings from the time-series store and the\narchive within about a minute; follow its `status` in the deletion list.\nA deletion of readings older than the owner's plan keeps deletes only\nthose the plan already drops today; the daily trim takes the rest as they\nage.\nIf that fails, the deletion stays pending, with the error in\n`last_error`, and is tried again a minute later.\n\nReadings still on their way to storage when the deletion runs can arrive\nafter it. Every done deletion is repeated once a day for a week, so these\nare removed within a day.\n\nThe archive is deleted by hour, so for a mesh moved off its source, the\nreadings of the hour the move happened in go too, including any stored\nafter it.",
         "parameters": [
           {
             "in": "path",
@@ -131,7 +131,7 @@
     "/detectors": {
       "get": {
         "operationId": "detectors_list",
-        "description": "List the alarm detectors and what each one needs to trigger.\n\n- `scope`: where a detector is switched on: `measurement` ones go in a\nchannel's `enabled_detectors`, `device` ones in the device's own\n`absence_detection_enabled`.\n- `requires` is the config that must also be set before the\ndetector can trigger in the first place.",
+        "description": "List the alarm detectors and what each one needs to trigger.\n\n- `scope`: whether an alarm of this kind watches one `measurement` channel or\nthe whole `device`.\n- `requires` is the device config that must also be set before the\ndetector can trigger in the first place.",
         "tags": [
           "detectors"
         ],
@@ -526,10 +526,219 @@
         }
       }
     },
+    "/devices/{device_uuid}/alarm-rules": {
+      "get": {
+        "operationId": "devices_alarm_rules_list",
+        "description": "List the alarm rules of a device, on its channels and on the device as a whole.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_uuid",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "devices"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AlarmRule"
+                  }
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "post": {
+        "operationId": "devices_alarm_rules_create",
+        "description": "Create an alarm on one of the device's channels, or on the whole device.\n\nA channel takes up to 10, so one can warn at 30 and another be critical\nat 40. Nothing is saved if the stream tier cannot be notified.\n\nArgs:\n    channel: Channel to watch. Required, except for `absence`, which watches the whole device.\n    detector: What to check. See GET /detectors. Required.\n    name: Name shown in the console and in emails.\n    severity: `critical` alarms are emailed at once, `warning` ones may wait for a summary.\n        Defaults to `warning`.\n    is_enabled: False creates it paused.\n    valid_min: Alarm below this value. `range` needs this, `valid_max` or both.\n    valid_max: Alarm above this value.\n    duration_seconds: How long the same value (`flat_value`) or the silence (`absence`) lasts\n        before it alarms, from 60 seconds to 30 days. Required for both.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_uuid",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "devices"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmRuleCreate"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmRuleCreate"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmRuleCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmRule"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/devices/{device_uuid}/alarm-rules/{rule_id}": {
+      "put": {
+        "operationId": "devices_alarm_rules_update",
+        "description": "Change an alarm, or pause it with `is_enabled`.\n\nFields left out keep their value, and null clears a limit. Its channel\nand detector are fixed. Nothing is saved if the stream tier cannot be\nnotified.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_uuid",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "devices"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmRuleUpdate"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmRuleUpdate"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmRuleUpdate"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmRule"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "delete": {
+        "operationId": "devices_alarm_rules_destroy",
+        "description": "Delete an alarm. Alarms it already raised stay in the history.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_uuid",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "devices"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          }
+        }
+      }
+    },
     "/devices/{device_uuid}/measurements": {
       "get": {
         "operationId": "devices_measurements_list",
-        "description": "List the measurement channels this device produces, measured and computed alike.\n\nEntries appear on their own as telemetry arrives. `enabled_detectors` is set by\nthis device and may be null; `effective_detectors` is the result once\nthe shared catalog default is applied.",
+        "description": "List the measurement channels this device produces, measured and computed alike.\n\nEntries appear on their own as telemetry arrives.",
         "parameters": [
           {
             "in": "path",
@@ -616,72 +825,6 @@
             "description": ""
           }
         }
-      },
-      "put": {
-        "operationId": "devices_measurements_update",
-        "description": "Choose which detectors alarm on this channel, and the range they\ncheck against, for this device.\n\nAlarms are off until enabled. Sending `null` for enabled_detectors\ninherits whatever the shared catalog sets for the channel; sending an\nempty list silences it here regardless of that default. valid_min/\nvalid_max have no catalog default: the range detector remains off\nuntil both are set here.\n\nArgs:\n    enabled_detectors: Detectors to run, or `null` to inherit.\n    valid_min: Lower bound for the range detector. Must be provided together with valid_max.\n    valid_max: Upper bound for the range detector. Must be provided together with valid_min.",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "device_uuid",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "required": true
-          },
-          {
-            "in": "path",
-            "name": "measurement_id",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "required": true
-          }
-        ],
-        "tags": [
-          "devices"
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DeviceMeasurementUpdate"
-              }
-            },
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "$ref": "#/components/schemas/DeviceMeasurementUpdate"
-              }
-            },
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/DeviceMeasurementUpdate"
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "cookieAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceMeasurement"
-                }
-              }
-            },
-            "description": ""
-          }
-        }
       }
     },
     "/devices/{device_uuid}/postprocessings": {
@@ -728,7 +871,7 @@
       },
       "post": {
         "operationId": "devices_postprocessings_create",
-        "description": "Attach a blueprint to a device.\n\nSlots not given in `input_bindings` are bound to the device's channel\nnamed by their `default_channel` when it has one. The derived channels\nthe blueprint produces are registered on the device straight away, so\ndetectors and ranges can be configured on them before any data\narrives. A postprocessing starts disabled unless `is_enabled` is set,\nand can only be enabled once every slot is bound and every step that\nneeds one has a calibration. Changes are rolled back if the stream\ntier cannot be notified.\n\nArgs:\n    blueprint_id: Blueprint to attach, the caller's own or a public one. Required.\n    blueprint_version: Version number. Defaults to the latest.\n    input_bindings: {slot: measurement id of this device}.\n    output_prefix: Prepended to every derived field name, so a blueprint can run twice on one device.\n    tolerance_seconds: Maximum distance between samples joined into one row. Defaults to half the device's\n        reading interval.\n    is_enabled: Start running straight away. Defaults to false.",
+        "description": "Attach a blueprint to a device.\n\nSlots not given in `input_bindings` are bound to the device's channel\nnamed by their `default_channel` when it has one. The derived channels\nthe blueprint produces are registered on the device straight away, so\nalarms can be created on them before any data arrives. A postprocessing\nstarts disabled unless `is_enabled` is set, and can only be enabled\nonce every slot is bound and every step that needs one has a\ncalibration. Changes are rolled back if the stream tier cannot be\nnotified.\n\nArgs:\n    blueprint_id: Blueprint to attach, the caller's own or a public one. Required.\n    blueprint_version: Version number. Defaults to the latest.\n    input_bindings: {slot: measurement id of this device}.\n    output_prefix: Prepended to every derived field name, so a blueprint can run twice on one device.\n    tolerance_seconds: Maximum distance between samples joined into one row. Defaults to half the device's\n        reading interval.\n    is_enabled: Start running straight away. Defaults to false.",
         "parameters": [
           {
             "in": "path",
@@ -1755,10 +1898,10 @@
         }
       }
     },
-    "/meshes/{mesh_id}/detectors": {
+    "/meshes/{mesh_id}/alarm-rules": {
       "get": {
-        "operationId": "meshes_detectors_list",
-        "description": "List the channels of a mesh that have a detector on, on any of its devices.\n\nThese are the channels that can raise an alarm, whether the device chose\nits detectors or they come from the shared catalog default. Absence\ndetection is set on the whole device, so it is on the mesh's devices\ninstead. Rejected registrations are shown only to the mesh's owner.",
+        "operationId": "meshes_alarm_rules_list",
+        "description": "List the alarm rules of every device on a mesh.\n\nRules on rejected registrations are shown only to the mesh's owner.",
         "parameters": [
           {
             "in": "path",
@@ -1788,7 +1931,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/MeshDetector"
+                    "$ref": "#/components/schemas/AlarmRule"
                   }
                 }
               }
@@ -2500,6 +2643,135 @@
         }
       }
     },
+    "/owners/{owner_id}/plan": {
+      "get": {
+        "operationId": "owners_plan_retrieve",
+        "description": "Return an owner's plan, limits and usage. Superusers only.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "owners"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerPlan"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "put": {
+        "operationId": "owners_plan_update",
+        "description": "Put an owner on a plan from now, with limits of their own where agreed. Superusers only.\n\nReplaces any earlier grant, including its limits and end. The owner is emailed\nthe plan, its limits and the note, and the date of any deletion the move\nschedules. Nothing the account already holds is removed if the new limits\nare lower; only new meshes, devices, sources and sinks are refused. A\nplan that keeps readings for less time schedules the older ones for\ndeletion after the grace period, while plans are enforced. A plan that\nkeeps every reading cancels any such deletion still pending. One that\nonly keeps them longer leaves its date, and deletes only what that plan\ndoes not keep by then.\n\nArgs:\n    plan: Code of the plan. Required.\n    max_meshes: Meshes for this account, in place of the plan's. Null\n        keeps the plan's.\n    max_active_devices: Active devices for this account. Null keeps the\n        plan's.\n    max_sources: Sources for this account. Null keeps the plan's.\n    max_sinks: Sinks for this account. Null keeps the plan's.\n    note: Why the plan was granted, for example the agreement it comes\n        from. Shown to the owner.\n    months: Months the plan lasts, from 1 to 36, after which the account\n        returns to Free. Null, the default, keeps it until revoked.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "owners"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanGrant"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanGrant"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanGrant"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerPlan"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "delete": {
+        "operationId": "owners_plan_destroy",
+        "description": "Revoke an owner's plan, which returns the account to Free. Superusers only.\n\nNothing the account holds is removed; anything beyond the Free limits\nstays, and only new meshes, devices, sources and sinks are refused. While\nplans are enforced, readings older than Free keeps are scheduled for\ndeletion after the grace period, as any deletion is, and the deletion is\ncancelled if the account is granted a plan that keeps them first. The\nowner is emailed the Free limits and the date of that deletion; an\naccount already on Free is left as it is and not emailed.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "owners"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No response body"
+          }
+        }
+      }
+    },
     "/owners/csrf-cookie": {
       "get": {
         "operationId": "owners_csrf_cookie_retrieve",
@@ -2726,7 +2998,7 @@
       },
       "post": {
         "operationId": "owners_me_api_keys_create",
-        "description": "Create an API key and return it.\n\nThe key is shown in this response only and cannot be retrieved again.\nRefused to an API key that expires.\n\nArgs:\n    name: Name to tell the key apart by. Required, up to 100 characters.\n    expires_in: How long the key works: `24h`, `7d`, `30d`, or `never`.\n        Required. A key that never expires gives access to the account\n        until it is revoked, so prefer one that does.",
+        "description": "Create an API key and return it.\n\nThe key is shown in this response only and cannot be retrieved again.\nRefused to an API key that expires, and with a 409 to an account that\nalready has 20 keys. Expired keys do not count.\n\nArgs:\n    name: Name to tell the key apart by. Required, up to 100 characters.\n    expires_in: How long the key works: `24h`, `7d`, `30d`, or `never`.\n        Required. A key that never expires gives access to the account\n        until it is revoked, so prefer one that does.",
         "tags": [
           "owners"
         ],
@@ -3001,6 +3273,140 @@
         }
       }
     },
+    "/owners/me/plan": {
+      "get": {
+        "operationId": "owners_me_plan_retrieve",
+        "description": "Return the caller's plan, its limits, and how much of each the account uses.\n\nAn account without a plan granted by a superuser is on Free. When\n`limits_enabled` is false the instance limits nobody, and superusers are\nnever limited. `limit_hits` lists the limits of the current plan the\naccount reached: the first time for each, its owner is emailed an offer\nof a higher plan.\n\n`usage` can be over `limits` after a plan ends. Nothing is removed for\nit: what the account holds keeps working, and only new meshes, devices,\nsources and sinks are refused until it is back under the limit.",
+        "tags": [
+          "owners"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerPlan"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/owners/me/plan-request": {
+      "get": {
+        "operationId": "owners_me_plan_request_retrieve",
+        "description": "Return the caller's most recent plan request and its status.",
+        "tags": [
+          "owners"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanRequest"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "post": {
+        "operationId": "owners_me_plan_request_create",
+        "description": "Ask for a plan for some months, which a superuser approves or rejects.\n\nEvery superuser is emailed. Billing, where the plan has a price, is\narranged with the cooperative directly. Once approved, the caller starts\nthe plan when they are ready, and its months count from then. Only one\nrequest can be open at a time, pending or approved and not started. The\nplan cannot be the one the caller is already on, unless that plan has an\nend: asking for it again renews it. Limited to 3 requests a day.\n\nArgs:\n    plan: Code of a plan from the plan list. Required.\n    reason: What the plan is for. Shown to superusers. Required.\n    months: How long the plan is wanted for, from 1 to 36 months. Required.",
+        "tags": [
+          "owners"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequestCreate"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequestCreate"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequestCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanRequest"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/owners/me/plan-request/start": {
+      "post": {
+        "operationId": "owners_me_plan_request_start_create",
+        "description": "Start the caller's approved plan request, and return the plan it puts them on.\n\nThe account moves to the plan now, replacing any earlier one, and the\napproved months count from now: a started plan cannot be paused or\nstarted again. When they run out, the account returns to Free. Answers\n`409` when no approved request is waiting to start.",
+        "tags": [
+          "owners"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerPlan"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
     "/owners/me/resend-verification": {
       "post": {
         "operationId": "owners_me_resend_verification_create",
@@ -3212,6 +3618,295 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Detail"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/plan-limit-hits": {
+      "get": {
+        "operationId": "plan_limit_hits_list",
+        "description": "List the accounts held to a limit of their plan, most recent first. Superusers only.\n\nAn account is listed once per plan and limit, with how often and when it\nwas refused something, or had a heard device rejected, for lack of room,\nand when it was emailed an offer of a higher plan. The list stays empty\nwhile the instance does not limit accounts.\n\nArgs:\n    plan: Code of a plan. Defaults to every plan.\n    kind: `meshes`, `active_devices`, `sources` or `sinks`. Defaults to every limit.\n    current: `true`, the default, lists only limits of the plan each account is\n        on now; `false` also lists those of plans it has since left.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "current",
+            "schema": {
+              "type": "string"
+            },
+            "description": "`true` (the default) or `false`."
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "type": "string"
+            },
+            "description": "`meshes`, `active_devices`, `sources` or `sinks`. Defaults to every limit."
+          },
+          {
+            "in": "query",
+            "name": "plan",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Code of a plan. Defaults to every plan."
+          }
+        ],
+        "tags": [
+          "plan-limit-hits"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PlanLimitHitList"
+                  }
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/plan-requests": {
+      "get": {
+        "operationId": "plan_requests_list",
+        "description": "List plan requests, newest first. Superusers only.\n\nArgs:\n    status: `pending`, the default, `approved`, `rejected`, or `all`.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            },
+            "description": "`pending` (the default), `approved`, `rejected`, or `all`."
+          }
+        ],
+        "tags": [
+          "plan-requests"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PlanRequestAdmin"
+                  }
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/plan-requests/{request_id}": {
+      "get": {
+        "operationId": "plan_requests_retrieve",
+        "description": "Return one plan request. Superusers only.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "plan-requests"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanRequestAdmin"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "put": {
+        "operationId": "plan_requests_update",
+        "description": "Approve or reject a pending plan request. Superusers only.\n\nApproving does not change the requester's plan yet: they are emailed to\nstart it from their plan page, and its months count from then. Until\nthey do, rejecting the approved request withdraws it. The decision\nstands even if the email fails.\n\nArgs:\n    decision: `approve` or `reject`. Required.\n    note: Message to the requester, included in the email and kept on\n        the grant. Optional.\n    months: Months to approve, from 1 to 36, in place of those asked\n        for. Defaults to the requested months.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "plan-requests"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequestDecision"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequestDecision"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequestDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanRequestAdmin"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/plans": {
+      "get": {
+        "operationId": "plans_list",
+        "description": "List the plans an account can be on, and their limits, cheapest first.\n\nSuperusers also see the plans kept for grants only. Prices are agreed\nwith the cooperative, not listed here.",
+        "tags": [
+          "plans"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {}
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Plan"
+                  }
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      }
+    },
+    "/plans/{plan_code}": {
+      "patch": {
+        "operationId": "plans_partial_update",
+        "description": "Change a plan's name, description or limits. Superusers only.\n\nThe new limits apply to every account on the plan straight away, except\nwhere an account's grant sets its own. Nothing an account already holds\nis removed when a limit goes down; only new meshes, devices, sources and\nsinks are refused. A shorter `retention_days` schedules the readings it\nno longer keeps for deletion after the grace period, for every account\non the plan.\n\nArgs:\n    name: Name shown to owners.\n    description: Short description shown to owners.\n    max_meshes: Meshes per account. Null is unlimited.\n    max_active_devices: Active devices per account. Null is unlimited.\n    max_sources: Sources per account. Null is unlimited.\n    max_sinks: Sinks per account. Null is unlimited.\n    retention_days: Days of readings kept, deleted daily past that while\n        plans are enforced. Null keeps them for as long as the terms do.\n    is_public: Whether owners see the plan and can ask for it.\n    sort_order: Position in the list, lowest first.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_code",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "plans"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedPlan"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedPlan"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedPlan"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
                 }
               }
             },
@@ -6000,72 +6695,6 @@
             "description": ""
           }
         }
-      },
-      "put": {
-        "operationId": "telemetry_variants_measurements_update",
-        "description": "Set which detectors run by default for a channel. Superusers only.",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "link_id",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "required": true
-          },
-          {
-            "in": "path",
-            "name": "telemetry_variant_id",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "required": true
-          }
-        ],
-        "tags": [
-          "telemetry-variants"
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TelemetryVariantMeasurementUpdate"
-              }
-            },
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "$ref": "#/components/schemas/TelemetryVariantMeasurementUpdate"
-              }
-            },
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/TelemetryVariantMeasurementUpdate"
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "cookieAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TelemetryVariantMeasurementRead"
-                }
-              }
-            },
-            "description": ""
-          }
-        }
       }
     },
     "/terms": {
@@ -6158,6 +6787,17 @@
           "detector": {
             "type": "string"
           },
+          "rule_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "The alarm rule that raised it. Null for alarms from before rules existed."
+          },
+          "severity": {
+            "type": "string",
+            "nullable": true,
+            "description": "`critical` or `warning`. Null for alarms from before rules existed."
+          },
           "value": {
             "type": "number",
             "format": "double",
@@ -6184,6 +6824,8 @@
           "message",
           "node_id",
           "repeat",
+          "rule_id",
+          "severity",
           "source",
           "time",
           "value"
@@ -6225,6 +6867,193 @@
           "start",
           "stop"
         ]
+      },
+      "AlarmRule": {
+        "type": "object",
+        "description": "GET /devices/{uuid}/alarm-rules and GET /meshes/{id}/alarm-rules",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "device_uuid": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "channel": {
+            "type": "string",
+            "readOnly": true,
+            "nullable": true,
+            "description": "The channel it watches, null for the whole device."
+          },
+          "measurement_type": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MeasurementTypeRead"
+              }
+            ],
+            "readOnly": true,
+            "nullable": true
+          },
+          "detector": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DetectorEnum"
+              }
+            ],
+            "readOnly": true
+          },
+          "name": {
+            "type": "string",
+            "readOnly": true
+          },
+          "severity": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AlarmSeverityEnum"
+              }
+            ],
+            "readOnly": true
+          },
+          "is_enabled": {
+            "type": "boolean",
+            "readOnly": true
+          },
+          "valid_min": {
+            "type": "number",
+            "format": "double",
+            "readOnly": true,
+            "nullable": true
+          },
+          "valid_max": {
+            "type": "number",
+            "format": "double",
+            "readOnly": true,
+            "nullable": true
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "readOnly": true,
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
+          }
+        },
+        "required": [
+          "channel",
+          "created_at",
+          "detector",
+          "device_uuid",
+          "duration_seconds",
+          "id",
+          "is_enabled",
+          "measurement_type",
+          "name",
+          "severity",
+          "updated_at",
+          "valid_max",
+          "valid_min"
+        ]
+      },
+      "AlarmRuleCreate": {
+        "type": "object",
+        "description": "POST /devices/{uuid}/alarm-rules. `device` in the context is the device it is created on.",
+        "properties": {
+          "channel": {
+            "type": "string",
+            "writeOnly": true,
+            "nullable": true,
+            "description": "Channel of the device, such as `environment_metrics.temperature`. Leave out for `absence`."
+          },
+          "detector": {
+            "$ref": "#/components/schemas/DetectorEnum"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AlarmSeverityEnum"
+          },
+          "is_enabled": {
+            "type": "boolean"
+          },
+          "valid_min": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "`range` alarms below this value."
+          },
+          "valid_max": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "`range` alarms above this value."
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "maximum": 2592000,
+            "minimum": 60,
+            "nullable": true,
+            "description": "How long the same value (`flat_value`) or the silence (`absence`) lasts before it alarms."
+          }
+        },
+        "required": [
+          "detector"
+        ]
+      },
+      "AlarmRuleUpdate": {
+        "type": "object",
+        "description": "PUT /devices/{uuid}/alarm-rules/{id}",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AlarmSeverityEnum"
+          },
+          "is_enabled": {
+            "type": "boolean"
+          },
+          "valid_min": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "`range` alarms below this value."
+          },
+          "valid_max": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "`range` alarms above this value."
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "maximum": 2592000,
+            "minimum": 60,
+            "nullable": true,
+            "description": "How long the same value (`flat_value`) or the silence (`absence`) lasts before it alarms."
+          }
+        }
+      },
+      "AlarmSeverityEnum": {
+        "enum": [
+          "critical",
+          "warning"
+        ],
+        "type": "string",
+        "description": "* `critical` - critical\n* `warning` - warning"
       },
       "Algorithm": {
         "type": "object",
@@ -6898,12 +7727,13 @@
       },
       "DetectorEnum": {
         "enum": [
+          "absence",
           "completeness",
           "flat_value",
           "range"
         ],
         "type": "string",
-        "description": "* `completeness` - completeness\n* `flat_value` - flat_value\n* `range` - range"
+        "description": "* `absence` - absence\n* `completeness` - completeness\n* `flat_value` - flat_value\n* `range` - range"
       },
       "DeviceCreate": {
         "type": "object",
@@ -6993,29 +7823,6 @@
             "nullable": true,
             "description": "The device postprocessing computing this channel, null for a channel the device reports."
           },
-          "enabled_detectors": {
-            "readOnly": true,
-            "nullable": true
-          },
-          "effective_detectors": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "readOnly": true
-          },
-          "valid_min": {
-            "type": "number",
-            "format": "double",
-            "readOnly": true,
-            "nullable": true
-          },
-          "valid_max": {
-            "type": "number",
-            "format": "double",
-            "readOnly": true,
-            "nullable": true
-          },
           "first_seen": {
             "type": "string",
             "format": "date-time",
@@ -7029,41 +7836,13 @@
           }
         },
         "required": [
-          "effective_detectors",
-          "enabled_detectors",
           "first_seen",
           "id",
           "last_seen",
           "measurement_type",
           "produced_by",
-          "telemetry_variant_id",
-          "valid_max",
-          "valid_min"
+          "telemetry_variant_id"
         ]
-      },
-      "DeviceMeasurementUpdate": {
-        "type": "object",
-        "description": "PUT /devices/{uuid}/measurements/{id}\n\nSets which detectors this channel runs, and the range they check against.\n\nenabled_detectors: null inherits the catalog default; [] silences the\nchannel on this device. valid_min/valid_max have no catalog default,\nand must be set or cleared together.",
-        "properties": {
-          "enabled_detectors": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DetectorEnum"
-            },
-            "nullable": true,
-            "description": "Detectors to run on this channel. See GET /detectors."
-          },
-          "valid_min": {
-            "type": "number",
-            "format": "double",
-            "nullable": true
-          },
-          "valid_max": {
-            "type": "number",
-            "format": "double",
-            "nullable": true
-          }
-        }
       },
       "DevicePostprocessing": {
         "type": "object",
@@ -7332,10 +8111,6 @@
             "readOnly": true,
             "nullable": true
           },
-          "absence_detection_enabled": {
-            "type": "boolean",
-            "readOnly": true
-          },
           "archive_enabled": {
             "type": "boolean",
             "readOnly": true
@@ -7446,7 +8221,6 @@
           }
         },
         "required": [
-          "absence_detection_enabled",
           "created_at",
           "discovered_at",
           "firmware_protocol",
@@ -7581,9 +8355,6 @@
             "minimum": 0,
             "nullable": true
           },
-          "absence_detection_enabled": {
-            "type": "boolean"
-          },
           "archive_enabled": {
             "type": "boolean",
             "description": "Store this device's readings in the Parquet archive from now on. Only on a mesh owned by an operator, and only on instances that run the archive. Turning it off keeps what was stored."
@@ -7636,6 +8407,32 @@
           "last_sent_template",
           "ok",
           "sent_24h"
+        ]
+      },
+      "EndedPlan": {
+        "type": "object",
+        "description": "A plan the owner started, which has since ended.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "code",
+          "ended_at",
+          "name",
+          "started_at"
         ]
       },
       "ExpiresInEnum": {
@@ -7819,6 +8616,16 @@
           "tls",
           "username"
         ]
+      },
+      "KindEnum": {
+        "enum": [
+          "meshes",
+          "active_devices",
+          "sources",
+          "sinks"
+        ],
+        "type": "string",
+        "description": "* `meshes` - Meshes\n* `active_devices` - Active devices\n* `sources` - Sources\n* `sinks` - Sinks"
       },
       "LatestReading": {
         "type": "object",
@@ -8442,89 +9249,6 @@
           "terms_accepted_version",
           "terms_expires_at",
           "updated_at"
-        ]
-      },
-      "MeshDetector": {
-        "type": "object",
-        "description": "GET /meshes/{id}/detectors - a channel with a detector on, and the device it is on",
-        "properties": {
-          "device_uuid": {
-            "type": "string",
-            "format": "uuid",
-            "readOnly": true
-          },
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "readOnly": true
-          },
-          "telemetry_variant_id": {
-            "type": "string",
-            "format": "uuid",
-            "readOnly": true
-          },
-          "measurement_type": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/MeasurementTypeRead"
-              }
-            ],
-            "readOnly": true
-          },
-          "produced_by": {
-            "type": "string",
-            "format": "uuid",
-            "readOnly": true,
-            "nullable": true,
-            "description": "The device postprocessing computing this channel, null for a channel the device reports."
-          },
-          "enabled_detectors": {
-            "readOnly": true,
-            "nullable": true
-          },
-          "effective_detectors": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "readOnly": true
-          },
-          "valid_min": {
-            "type": "number",
-            "format": "double",
-            "readOnly": true,
-            "nullable": true
-          },
-          "valid_max": {
-            "type": "number",
-            "format": "double",
-            "readOnly": true,
-            "nullable": true
-          },
-          "first_seen": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true
-          },
-          "last_seen": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true,
-            "nullable": true
-          }
-        },
-        "required": [
-          "device_uuid",
-          "effective_detectors",
-          "enabled_detectors",
-          "first_seen",
-          "id",
-          "last_seen",
-          "measurement_type",
-          "produced_by",
-          "telemetry_variant_id",
-          "valid_max",
-          "valid_min"
         ]
       },
       "MeshGatewayPair": {
@@ -9510,6 +10234,93 @@
           "password"
         ]
       },
+      "OwnerPlan": {
+        "type": "object",
+        "description": "An account's plan, its effective limits and what it uses.",
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/Plan"
+          },
+          "limits": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PlanLimits"
+              }
+            ],
+            "description": "The plan's limits with any granted for this account alone. Null is unlimited."
+          },
+          "usage": {
+            "$ref": "#/components/schemas/PlanUsage"
+          },
+          "limits_enabled": {
+            "type": "boolean",
+            "description": "Whether this instance holds accounts to their plan. When false, nothing is limited."
+          },
+          "unlimited": {
+            "type": "boolean",
+            "description": "True for superusers, who are never limited."
+          },
+          "granted": {
+            "type": "boolean",
+            "description": "Whether a superuser granted the plan. Without a grant it is Free."
+          },
+          "granted_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When the plan was granted or started."
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When the account returns to Free. Null while the plan has no end."
+          },
+          "ended_plan": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EndedPlan"
+              }
+            ],
+            "nullable": true,
+            "description": "On Free, the last plan the owner started, now ended. Null otherwise."
+          },
+          "readings_deletion": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PlanReadingsDeletion"
+              }
+            ],
+            "nullable": true,
+            "description": "Set while a move to a plan that keeps less has readings waiting to be deleted."
+          },
+          "note": {
+            "type": "string",
+            "description": "The superuser's note on the grant."
+          },
+          "limit_hits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanLimitHit"
+            },
+            "description": "The limits of the current plan the account was held to, most recent first."
+          }
+        },
+        "required": [
+          "ended_plan",
+          "ends_at",
+          "granted",
+          "granted_at",
+          "limit_hits",
+          "limits",
+          "limits_enabled",
+          "note",
+          "plan",
+          "readings_deletion",
+          "unlimited",
+          "usage"
+        ]
+      },
       "OwnerPublic": {
         "type": "object",
         "description": "Public directory",
@@ -9868,6 +10679,580 @@
           }
         ]
       },
+      "PatchedPlan": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "readOnly": true,
+            "pattern": "^[-a-zA-Z0-9_]+$"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "description": {
+            "type": "string"
+          },
+          "max_meshes": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true,
+            "description": "Null is unlimited."
+          },
+          "max_active_devices": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true,
+            "description": "Allowed devices heard or registered within the active period. Null is unlimited."
+          },
+          "max_sources": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true,
+            "description": "Null is unlimited."
+          },
+          "max_sinks": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true,
+            "description": "Null is unlimited."
+          },
+          "retention_days": {
+            "type": "integer",
+            "maximum": 36500,
+            "minimum": 1,
+            "nullable": true,
+            "description": "Readings older than this many days are deleted, daily, from the meshes of accounts on the plan, in the time-series store and the archive. Null keeps them for as long as the terms do."
+          },
+          "is_public": {
+            "type": "boolean"
+          },
+          "sort_order": {
+            "type": "integer",
+            "maximum": 32767,
+            "minimum": 0
+          }
+        }
+      },
+      "Plan": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "readOnly": true,
+            "pattern": "^[-a-zA-Z0-9_]+$"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "description": {
+            "type": "string"
+          },
+          "max_meshes": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true,
+            "description": "Null is unlimited."
+          },
+          "max_active_devices": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true,
+            "description": "Allowed devices heard or registered within the active period. Null is unlimited."
+          },
+          "max_sources": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true,
+            "description": "Null is unlimited."
+          },
+          "max_sinks": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true,
+            "description": "Null is unlimited."
+          },
+          "retention_days": {
+            "type": "integer",
+            "maximum": 36500,
+            "minimum": 1,
+            "nullable": true,
+            "description": "Readings older than this many days are deleted, daily, from the meshes of accounts on the plan, in the time-series store and the archive. Null keeps them for as long as the terms do."
+          },
+          "is_public": {
+            "type": "boolean"
+          },
+          "sort_order": {
+            "type": "integer",
+            "maximum": 32767,
+            "minimum": 0
+          }
+        },
+        "required": [
+          "code",
+          "name"
+        ]
+      },
+      "PlanGrant": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "string"
+          },
+          "max_meshes": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true
+          },
+          "max_active_devices": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true
+          },
+          "max_sources": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true
+          },
+          "max_sinks": {
+            "type": "integer",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true
+          },
+          "note": {
+            "type": "string",
+            "default": "",
+            "maxLength": 2000
+          },
+          "months": {
+            "type": "integer",
+            "maximum": 36,
+            "minimum": 1,
+            "nullable": true,
+            "description": "Months the plan lasts from now, after which the account returns to Free. Null has no end."
+          }
+        },
+        "required": [
+          "plan"
+        ]
+      },
+      "PlanLimitHit": {
+        "type": "object",
+        "description": "A limit of the plan the account was held to.",
+        "properties": {
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KindEnum"
+              }
+            ],
+            "description": "The limit reached.\n\n* `meshes` - Meshes\n* `active_devices` - Active devices\n* `sources` - Sources\n* `sinks` - Sinks"
+          },
+          "first_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many times something was refused, or a device rejected, for it."
+          },
+          "offer_sent_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When the owner was emailed an offer of a higher plan for it. Sent once."
+          }
+        },
+        "required": [
+          "count",
+          "first_at",
+          "kind",
+          "last_at",
+          "offer_sent_at"
+        ]
+      },
+      "PlanLimitHitList": {
+        "type": "object",
+        "description": "A limit an account was held to, with the account and its plan at the time.",
+        "properties": {
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "owner_name": {
+            "type": "string"
+          },
+          "owner_email": {
+            "type": "string",
+            "format": "email"
+          },
+          "plan": {
+            "type": "string",
+            "readOnly": true
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/KindEnum"
+              }
+            ],
+            "description": "The limit reached.\n\n* `meshes` - Meshes\n* `active_devices` - Active devices\n* `sources` - Sources\n* `sinks` - Sinks"
+          },
+          "first_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "count": {
+            "type": "integer",
+            "description": "How many times something was refused, or a device rejected, for it."
+          },
+          "offer_sent_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When the owner was emailed an offer of a higher plan for it. Sent once."
+          }
+        },
+        "required": [
+          "count",
+          "first_at",
+          "kind",
+          "last_at",
+          "offer_sent_at",
+          "owner_email",
+          "owner_id",
+          "owner_name",
+          "plan"
+        ]
+      },
+      "PlanLimits": {
+        "type": "object",
+        "properties": {
+          "meshes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "active_devices": {
+            "type": "integer",
+            "nullable": true
+          },
+          "sources": {
+            "type": "integer",
+            "nullable": true
+          },
+          "sinks": {
+            "type": "integer",
+            "nullable": true
+          }
+        },
+        "required": [
+          "active_devices",
+          "meshes",
+          "sinks",
+          "sources"
+        ]
+      },
+      "PlanReadingsDeletion": {
+        "type": "object",
+        "description": "A pending deletion of the readings the account's plan no longer keeps.",
+        "properties": {
+          "delete_after": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When they are deleted, unless a plan that keeps them starts first."
+          },
+          "data_until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Readings older than this are deleted."
+          }
+        },
+        "required": [
+          "data_until",
+          "delete_after"
+        ]
+      },
+      "PlanRequest": {
+        "type": "object",
+        "description": "A plan request as its requester sees it.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "plan": {
+            "type": "string",
+            "readOnly": true
+          },
+          "plan_name": {
+            "type": "string",
+            "readOnly": true
+          },
+          "reason": {
+            "type": "string",
+            "readOnly": true
+          },
+          "months": {
+            "type": "integer",
+            "readOnly": true
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OperatorRequestStatusEnum"
+              }
+            ],
+            "readOnly": true
+          },
+          "decision_note": {
+            "type": "string",
+            "readOnly": true
+          },
+          "decided_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true
+          },
+          "awaiting_start": {
+            "type": "boolean",
+            "readOnly": true,
+            "description": "Approved and not started yet: its owner starts it, and its months count from then."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true,
+            "description": "When the plan it started stopped: its months ran out, it was revoked, or another plan replaced it."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
+          }
+        },
+        "required": [
+          "awaiting_start",
+          "created_at",
+          "decided_at",
+          "decision_note",
+          "ended_at",
+          "id",
+          "months",
+          "plan",
+          "plan_name",
+          "reason",
+          "started_at",
+          "status"
+        ]
+      },
+      "PlanRequestAdmin": {
+        "type": "object",
+        "description": "A plan request as a superuser sees it.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "plan": {
+            "type": "string",
+            "readOnly": true
+          },
+          "plan_name": {
+            "type": "string",
+            "readOnly": true
+          },
+          "reason": {
+            "type": "string",
+            "readOnly": true
+          },
+          "months": {
+            "type": "integer",
+            "readOnly": true
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OperatorRequestStatusEnum"
+              }
+            ],
+            "readOnly": true
+          },
+          "decision_note": {
+            "type": "string",
+            "readOnly": true
+          },
+          "decided_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true
+          },
+          "awaiting_start": {
+            "type": "boolean",
+            "readOnly": true,
+            "description": "Approved and not started yet: its owner starts it, and its months count from then."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "nullable": true,
+            "description": "When the plan it started stopped: its months ran out, it was revoked, or another plan replaced it."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true
+          },
+          "owner_name": {
+            "type": "string",
+            "readOnly": true
+          },
+          "owner_email": {
+            "type": "string",
+            "format": "email",
+            "readOnly": true
+          },
+          "decided_by_id": {
+            "type": "string",
+            "format": "uuid",
+            "readOnly": true,
+            "nullable": true
+          }
+        },
+        "required": [
+          "awaiting_start",
+          "created_at",
+          "decided_at",
+          "decided_by_id",
+          "decision_note",
+          "ended_at",
+          "id",
+          "months",
+          "owner_email",
+          "owner_id",
+          "owner_name",
+          "plan",
+          "plan_name",
+          "reason",
+          "started_at",
+          "status"
+        ]
+      },
+      "PlanRequestCreate": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "string",
+            "description": "Code of the plan asked for."
+          },
+          "reason": {
+            "type": "string",
+            "description": "What the higher plan is for. Shown to superusers.",
+            "maxLength": 2000
+          },
+          "months": {
+            "type": "integer",
+            "maximum": 36,
+            "minimum": 1,
+            "description": "How long the plan is wanted for, from 1 to 36 months."
+          }
+        },
+        "required": [
+          "months",
+          "plan",
+          "reason"
+        ]
+      },
+      "PlanRequestDecision": {
+        "type": "object",
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/DecisionEnum"
+          },
+          "note": {
+            "type": "string",
+            "default": "",
+            "maxLength": 2000
+          },
+          "months": {
+            "type": "integer",
+            "maximum": 36,
+            "minimum": 1,
+            "nullable": true,
+            "description": "Months to approve, in place of those asked for. Null keeps them."
+          }
+        },
+        "required": [
+          "decision"
+        ]
+      },
+      "PlanUsage": {
+        "type": "object",
+        "properties": {
+          "meshes": {
+            "type": "integer"
+          },
+          "active_devices": {
+            "type": "integer"
+          },
+          "sources": {
+            "type": "integer"
+          },
+          "sinks": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active_devices",
+          "meshes",
+          "sinks",
+          "sources"
+        ]
+      },
       "Point": {
         "type": "object",
         "properties": {
@@ -10202,10 +11587,11 @@
         "enum": [
           "mesh_deleted",
           "source_detached",
-          "terms_lapsed"
+          "terms_lapsed",
+          "plan_retention"
         ],
         "type": "string",
-        "description": "* `mesh_deleted` - Mesh deleted\n* `source_detached` - Mesh moved off its source\n* `terms_lapsed` - Source terms lapsed"
+        "description": "* `mesh_deleted` - Mesh deleted\n* `source_detached` - Mesh moved off its source\n* `terms_lapsed` - Source terms lapsed\n* `plan_retention` - Moved to a plan that keeps less"
       },
       "ResendVerification": {
         "type": "object",
@@ -11034,9 +12420,6 @@
             ],
             "readOnly": true
           },
-          "default_enabled_detectors": {
-            "readOnly": true
-          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -11050,24 +12433,10 @@
         },
         "required": [
           "created_at",
-          "default_enabled_detectors",
           "id",
           "measurement_type",
           "updated_at"
         ]
-      },
-      "TelemetryVariantMeasurementUpdate": {
-        "type": "object",
-        "description": "PUT /telemetry-variants/{id}/measurements/{link_id}. Only\ndefault_enabled_detectors is editable.",
-        "properties": {
-          "default_enabled_detectors": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DetectorEnum"
-            },
-            "description": "Detectors to run on this channel. See GET /detectors."
-          }
-        }
       },
       "TelemetryVariantRead": {
         "type": "object",

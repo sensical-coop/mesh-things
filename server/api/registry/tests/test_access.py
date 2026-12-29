@@ -36,7 +36,7 @@ PUBLIC = {
     ("GET", "readings/meshes/<uuid:mesh_id>/nodes/<int:node_id>/traffic"),
     ("GET", "readings/meshes/<uuid:mesh_id>/stats"), ("GET", "readings/meshes/<uuid:mesh_id>/alarms"),
     ("GET", "readings/meshes/<uuid:mesh_id>/alarms/daily"),
-    ("GET", "readings/meshes/<uuid:mesh_id>/uptime"),
+    ("GET", "readings/meshes/<uuid:mesh_id>/uptime"), ("GET", "plans"),
 }
 
 OPERATOR, SUPERUSER = "operator", "superuser"
@@ -67,7 +67,11 @@ STAFF = {
             ("DELETE", "measurements/<uuid:measurement_id>"),
             ("PUT", "telemetry-variants/<uuid:telemetry_variant_id>"),
             ("DELETE", "telemetry-variants/<uuid:telemetry_variant_id>"),
-            ("PUT", "telemetry-variants/<uuid:telemetry_variant_id>/measurements/<uuid:link_id>"),
+            ("PATCH", "plans/<slug:plan_code>"),
+            ("GET", "owners/<uuid:owner_id>/plan"), ("PUT", "owners/<uuid:owner_id>/plan"),
+            ("DELETE", "owners/<uuid:owner_id>/plan"),
+            ("GET", "plan-requests"), ("GET", "plan-requests/<uuid:request_id>"),
+            ("PUT", "plan-requests/<uuid:request_id>"), ("GET", "plan-limit-hits"),
         ]
     },
 }

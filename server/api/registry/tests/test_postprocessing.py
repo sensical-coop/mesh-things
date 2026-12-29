@@ -1,11 +1,16 @@
 import uuid
 from datetime import timedelta
 from io import StringIO
+from unittest.mock import patch
 
 from django.core.management import call_command
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from registry.kafka_publisher import lock_node
 from registry.models import (
+    AlarmRule,
     BlueprintVersion,
     Device,
     DevicePostprocessing,
@@ -475,6 +480,20 @@ class VersionMoveTests(PostprocessingTestCase):
         self.assertEqual(DevicePostprocessing.objects.get().blueprint_version.number, 1)
 
 
+class ConcurrentChangeTests(PostprocessingTestCase):
+    def test_an_edit_keeps_what_another_one_saved_just_before_it(self):
+        attached = self.attach(self.create_blueprint())
+
+        def lock_after_another_edit(*node):
+            DevicePostprocessing.objects.update(tolerance_seconds=45)
+            return lock_node(*node)
+
+        with patch("registry.views.lock_node", side_effect=lock_after_another_edit):
+            changed = self.update(attached, output_prefix="a_")
+
+        self.assertEqual((changed["output_prefix"], changed["tolerance_seconds"]), ("a_", 45))
+
+
 class ChainingTests(PostprocessingTestCase):
     """One postprocessing may read another's output, never its own, directly or not."""
 
@@ -523,9 +542,9 @@ class DetachTests(PostprocessingTestCase):
     def test_detach_removes_the_derived_channels_and_republishes(self):
         attached = self.attach(self.create_blueprint())
         output = Measurement.objects.get(produced_by_id=attached["id"], measurement_type__field_name="no2_ppb")
-        self.client.put(
-            f"/devices/{self.node['uuid']}/measurements/{output.id}",
-            {"valid_min": 0, "valid_max": 500},
+        self.client.post(
+            f"/devices/{self.node['uuid']}/alarm-rules",
+            {"channel": "derived.no2_ppb", "detector": "range", "valid_max": 500},
             format="json",
             **self.auth_headers(self.owner),
         )
@@ -538,8 +557,31 @@ class DetachTests(PostprocessingTestCase):
         self.assertEqual(resp.status_code, 204)
         self.assertFalse(Measurement.objects.filter(pk=output.pk).exists())
         self.assertEqual(self.last_published_plans(), [])
-        _, cleared = self.fake_publisher.publish_measurement_alarms.call_args[0]
-        self.assertIsNone(cleared.valid_min)
+        self.assertFalse(AlarmRule.objects.exists())
+        self.fake_publisher.publish_alarm_rules.assert_called_once()
+        self.assertEqual(self.fake_publisher.publish_alarm_rules.call_args.args[2:], ("derived.no2_ppb", []))
+
+    def test_the_node_is_locked_until_the_rules_of_removed_channels_are_published(self):
+        attached = self.attach(self.create_blueprint())
+        url = f"/devices/{self.node['uuid']}"
+        depths = []
+        self.fake_publisher.publish_alarm_rules.side_effect = lambda *_: depths.append(len(connection.savepoint_ids))
+
+        # A new prefix renames the derived channels, so the previous ones are removed.
+        for method, body, channel in (
+            ("put", {"output_prefix": "a_"}, "derived.no2_ppb"), ("delete", None, "derived.a_no2_ppb")
+        ):
+            rule = {"channel": channel, "detector": "range", "valid_max": 500}
+            self.client.post(f"{url}/alarm-rules", rule, format="json", **self.auth_headers(self.owner))
+            depths.clear()
+            with self.subTest(method=method), CaptureQueriesContext(connection) as queries:
+                resp = getattr(self.client, method)(
+                    f"{url}/postprocessings/{attached['id']}", body, format="json", **self.auth_headers(self.owner)
+                )
+                self.assertLess(resp.status_code, 300)
+                self.assertEqual(len([q for q in queries if "FOR NO KEY UPDATE" in q["sql"]]), 1)
+                [depth] = depths
+                self.assertGreater(depth, len(connection.savepoint_ids))
 
     def test_deleting_the_device_withdraws_its_plans_and_derived_types(self):
         self.attach(self.create_blueprint())

@@ -79,10 +79,13 @@ python3 list_alarms.py --mesh-id <mesh id> --start=-7d --no-repeats
 
 Individual alarms are kept for 30 days. Totals per detector for longer periods come from `get_device_health.py`.
 
-`mesh_alarms.py` prints which channels of a mesh have a detector on, and how many alarms were raised on each of the last 371 days:
+`mesh_alarms.py` prints the alarm rules of a mesh, and how many alarms were raised on each of the last 371 days. `registry_alarm_rules.py` creates, pauses and deletes the rules of one of your devices:
 
 ```bash
 python3 mesh_alarms.py --mesh-id <mesh id>
+python3 registry_alarm_rules.py --device-uuid <device uuid> \
+  --channel environment_metrics.temperature --max 40 --name "Too hot" --critical
+python3 registry_alarm_rules.py --device-uuid <device uuid> --pause <rule id>
 ```
 
 ### Mesh traffic and topology
@@ -98,7 +101,7 @@ python3 registry_mesh_topology.py --mesh-id <mesh id> --node-id '!334af480'
 
 ## Managing your API keys
 
-An account can hold several keys, so each script or service can have its own. A key works for 24 hours, 7 days, 30 days, or until you revoke it. We suggest one that expires whenever you can, because anyone who gets hold of a key that never expires can use your account until you revoke it.
+An account can hold up to 20 working keys, so each script or service can have its own. A key works for 24 hours, 7 days, 30 days, or until you revoke it. We suggest one that expires whenever you can, because anyone who gets hold of a key that never expires can use your account until you revoke it.
 
 ```bash
 # Your keys and when each one expires
@@ -212,24 +215,19 @@ mosquitto_sub -h mqtt.example.org -p 8883 --capath /etc/ssl/certs \
 
 ## The measurement catalog
 
-The catalog describes the data devices can report: the kinds of telemetry and the measurements in each, with their units. It is shared by every owner, and the instance fills it in from the Meshtastic definitions when it starts. Superusers can complete it, for example with a telemetry type's usual reporting interval. Owners can set the plausible range of a measurement on each of their devices.
+The catalog describes the data devices can report: the kinds of telemetry and the measurements in each, with their units. It is shared by every owner, and the instance fills it in from the Meshtastic definitions when it starts. Superusers can complete it, for example with a telemetry type's usual reporting interval.
 
 ```bash
-# The measurements of a telemetry type, and their defaults
+# The measurements of a telemetry type, and its usual reporting interval
 python3 registry_curate_telemetry_catalog.py --api-key $SUPERUSER_API_KEY \
   --payload-kind telemetry:environment_metrics --list
 
 # The usual reporting interval of this kind of telemetry, in seconds (superusers)
 python3 registry_curate_telemetry_catalog.py --api-key $SUPERUSER_API_KEY \
   --payload-kind telemetry:environment_metrics --default-reading-interval-seconds 900
-
-# The plausible range of one measurement on one of your devices
-python3 registry_curate_telemetry_catalog.py \
-  --payload-kind telemetry:environment_metrics --device-uuid <device uuid> \
-  --field-name temperature --range-min -40 --range-max 85
 ```
 
-These values are not only descriptive: the data quality checks use them as soon as you save them.
+The interval is not only descriptive: the data quality checks use it as soon as you save it.
 
 ## Postprocessing
 
@@ -293,6 +291,34 @@ Each row keeps its decoded content in a `payload_json` column, since that conten
 
 > **Note**
 > The temporary credentials last one hour by default and cannot be withdrawn early. On storage providers that cannot issue them, `archive_download.py` still works.
+
+## Plans
+
+An instance can hold each account to a plan: how many meshes, active devices, sources and sinks it may have. Accounts start on Free, and you ask for a higher plan for a number of months, the way you ask for the operator role. Once a superuser approves it, you start it when you are ready: the months count from then, a started plan cannot be paused, and the account returns to Free when they run out. Any price is agreed with the cooperative directly.
+
+```bash
+# The plans and their limits
+python3 registry_plans.py --list
+
+# Your plan, and how much of each limit you use
+python3 registry_plans.py
+
+# Ask for a higher plan for six months; superusers are emailed
+python3 registry_plans.py --request medium --months 6 --reason "Three sites for our community network"
+
+# Once it is approved, start it
+python3 registry_plans.py --start
+```
+
+Superusers decide the requests, and may approve fewer or more months than asked for. They also grant or revoke plans directly, with limits of an account's own where agreed; a direct grant starts at once, and lasts `--months` or, without it, until revoked:
+
+```bash
+python3 registry_plans.py --api-key $SUPERUSER_API_KEY --requests
+python3 registry_plans.py --api-key $SUPERUSER_API_KEY --approve <request id> --note "Invoice sent"
+python3 registry_plans.py --api-key $SUPERUSER_API_KEY --owner-id <owner id> --grant custom --max-devices 1700 \
+  --note "Community partner agreement, reviewed yearly"
+python3 registry_plans.py --api-key $SUPERUSER_API_KEY --owner-id <owner id> --revoke
+```
 
 ## Superusers
 

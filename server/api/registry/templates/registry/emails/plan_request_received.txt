@@ -1,0 +1,13 @@
+{% autoescape off %}Hi {{ name }},
+
+{{ requester_name }} ({{ requester_email }}) has asked for the {{ plan }} plan on
+Mesh Things.
+
+Their reason:
+
+{{ reason }}
+
+Review the request and approve or reject it at:
+
+{{ request_link }}
+{% endautoescape %}

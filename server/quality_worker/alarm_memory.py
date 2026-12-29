@@ -15,6 +15,11 @@ class AlarmMemory:
         """True the first time `key` is seen within `ttl_seconds`."""
         return bool(self._client.set(f"quality:alarmed:{key}", 1, nx=True, ex=max(1, int(ttl_seconds))))
 
+    def forget(self, keys: list[str]) -> None:
+        """Let the next scan raise an alarm that could not be published."""
+        if keys:
+            self._client.delete(*(f"quality:alarmed:{key}" for key in keys))
+
 
 _memory: AlarmMemory | None = None
 

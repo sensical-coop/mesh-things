@@ -223,7 +223,7 @@ from(bucket: "{ALARMS_BUCKET}")
   |> filter(fn: (r) => {" and ".join(conditions)})
   |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
   |> group()
-  |> sort(columns: ["_time", "node_id", "detector", "channel", "source", "repeat"], desc: true)
+  |> sort(columns: ["_time", "node_id", "detector", "channel", "source", "repeat", "rule_id"], desc: true)
   |> limit(n: {int(limit) + skipped})
 '''
         rows, times = [], []
@@ -243,6 +243,8 @@ from(bucket: "{ALARMS_BUCKET}")
                     "node_id": int(node) if node not in (None, "") else None,
                     "channel": values.get("channel") or None,
                     "detector": values.get("detector"),
+                    "rule_id": values.get("rule_id") or None,
+                    "severity": values.get("severity") or None,
                     "value": float(value) if value is not None else None,
                     "message": values.get("message") or "",
                     "source": values.get("source") or None,

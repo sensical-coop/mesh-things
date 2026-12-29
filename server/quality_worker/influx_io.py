@@ -6,12 +6,18 @@ import structlog
 from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
 
-from mesh_things.channels import ALARMS, QUALITY
+from mesh_things.channels import ALARMS, NODEINFO, PORTNUM_PREFIX, POSITION, QUALITY
 from mesh_things.influx_query import split_channel, validate_ident, validate_mesh_id, validate_range_bound
 
 from common.alarm_counts import ALARM_COUNTS
 
 log = structlog.get_logger()
+
+# Absence detection follows telemetry only, so nothing else shows that a device is back.
+IS_TELEMETRY = " and ".join(
+    [f'r._measurement != "{name}"' for name in (QUALITY, ALARMS, POSITION, NODEINFO)]
+    + [f"r._measurement !~ /^{PORTNUM_PREFIX}/"]
+)
 
 class InfluxIO:
     def __init__(self, url: str, token: str, org: str, bucket: str):
@@ -93,13 +99,22 @@ from(bucket: "{self.bucket}")
                 point = point.field(name, float(value))
         self._write_api.write(bucket=self.bucket, record=point)
 
-    def read_alarms(self, bucket: str, start: datetime, stop: datetime, detector: str | None = None) -> list[dict]:
-        """Alarms stored in `bucket` between two instants, oldest first."""
-        detector_filter = f' and r.detector == "{validate_ident(detector, "detector")}"' if detector else ""
+    def read_alarms(
+        self,
+        bucket: str,
+        start: datetime,
+        stop: datetime,
+        detector: str | None = None,
+        device: tuple[str, int] | None = None,
+    ) -> list[dict]:
+        """Alarms stored in `bucket` between two instants, oldest first, of one (mesh_id, node_id) if given."""
+        filters = f' and r.detector == "{validate_ident(detector, "detector")}"' if detector else ""
+        if device:
+            filters += f' and r.mesh_id == "{validate_mesh_id(device[0])}" and r.node_id == "{int(device[1])}"'
         flux = f'''
 from(bucket: "{bucket}")
   |> range(start: {_rfc3339(start)}, stop: {_rfc3339(stop)})
-  |> filter(fn: (r) => r._measurement == "{ALARMS}" and r._field == "message"{detector_filter})
+  |> filter(fn: (r) => r._measurement == "{ALARMS}" and r._field == "message"{filters})
   |> group()
   |> sort(columns: ["_time"])
 '''
@@ -117,13 +132,13 @@ from(bucket: "{bucket}")
         ]
 
     def first_reading_after(self, mesh_id: str, node_id: str, start: datetime, stop: datetime) -> datetime | None:
-        """Return the next time a device reported anything between two instants, if it did."""
+        """Return the next time a device sent telemetry between two instants, if it did."""
         mesh_id = validate_mesh_id(mesh_id)
         flux = f'''
 from(bucket: "{self.bucket}")
   |> range(start: {_rfc3339(start)}, stop: {_rfc3339(stop)})
   |> filter(fn: (r) => r.mesh_id == "{mesh_id}" and r.node_id == "{int(node_id)}"
-       and r._measurement != "{QUALITY}" and r._measurement != "{ALARMS}")
+       and {IS_TELEMETRY})
   |> keep(columns: ["_time"])
   |> group()
   |> sort(columns: ["_time"])
@@ -133,6 +148,21 @@ from(bucket: "{self.bucket}")
             for record in table.records:
                 return record.get_time()
         return None
+
+    def reading_times(self, mesh_id: str, node_id: str, start: datetime, stop: datetime) -> list[datetime]:
+        """Every time a device sent telemetry between two instants, oldest first."""
+        mesh_id = validate_mesh_id(mesh_id)
+        flux = f'''
+from(bucket: "{self.bucket}")
+  |> range(start: {_rfc3339(start)}, stop: {_rfc3339(stop)})
+  |> filter(fn: (r) => r.mesh_id == "{mesh_id}" and r.node_id == "{int(node_id)}"
+       and {IS_TELEMETRY})
+  |> keep(columns: ["_time"])
+  |> group()
+  |> unique(column: "_time")
+  |> sort(columns: ["_time"])
+'''
+        return [record.get_time() for table in self._query_api.query(flux) for record in table.records]
 
     def write_alarm_counts(self, bucket: str, day_start: datetime, rows: list[dict]) -> None:
         """One point per row, at midnight of its day. Rewriting a day replaces it."""

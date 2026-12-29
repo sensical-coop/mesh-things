@@ -4,17 +4,16 @@ from unittest.mock import MagicMock
 
 from registry.kafka_publisher import (
     KeyEventPublisher,
+    alarm_rules_kafka_key,
     device_intervals_kafka_key,
     gateway_kafka_key,
-    measurement_alarms_kafka_key,
     node_rejection_kafka_key,
     postprocessing_kafka_key,
     sink_config_kafka_key,
 )
 from registry.models import (
+    AlarmRule,
     Device,
-    DeviceTelemetryVariant,
-    Measurement,
     MeasurementType,
     Mesh,
     TelemetryVariant,
@@ -186,39 +185,13 @@ class QualityConfigEventTests(KafkaContractTestCase):
         """They share one compacted topic."""
         channel_key = "environment_metrics.temperature"
         device_key = device_intervals_kafka_key(self.device)
-        measurement_key = measurement_alarms_kafka_key(self.device, channel_key)
+        measurement_key = alarm_rules_kafka_key(self.mesh.id, self.device.device_id, channel_key)
 
         self.assertNotIn(":", channel_key)
         self.assertNotIn(".", device_key)
         self.assertEqual(measurement_key.count(":"), 2)
         self.assertIn(".", measurement_key)
         self.assertEqual(len({channel_key, device_key, measurement_key}), 3)
-
-    def test_the_catalog_alarm_default_rides_on_the_variant_config(self):
-        variant = TelemetryVariant.objects.create(payload_kind="telemetry:environment_metrics")
-        measurement_type = MeasurementType.objects.create(
-            payload_kind="telemetry:environment_metrics", field_name="barometric_pressure"
-        )
-        link = TelemetryVariantMeasurement.objects.create(
-            telemetry_variant=variant, measurement_type=measurement_type,
-            default_enabled_detectors=["range"],
-        )
-
-        self.publisher.publish_variant_measurement_config(link)
-        _, _, event = self.published()
-
-        self.assertEqual(event["default_enabled_detectors"], ["range"])
-
-    def test_the_absence_switch_rides_on_the_device_intervals(self):
-        """absence has no channel, so it cannot use the per-measurement key."""
-        self.device.absence_detection_enabled = True
-        self.device.publish_interval_seconds = 900
-        self.device.save()
-
-        self.publisher.publish_device_intervals(self.device)
-        _, _, event = self.published()
-
-        self.assertTrue(event["absence_detection_enabled"])
 
     def test_clearing_both_intervals_tombstones_the_entry(self):
         self.device.reading_interval_seconds = None
@@ -231,80 +204,33 @@ class QualityConfigEventTests(KafkaContractTestCase):
         self.assertEqual(event["op"], "delete")
 
 
-class MeasurementAlarmEventTests(KafkaContractTestCase):
-    """The per-device override pattern detection looks up alongside the channel config."""
+class AlarmRulesEventTests(KafkaContractTestCase):
+    """The rules pattern detection runs on one device's channel, replaced as a whole."""
 
-    def _measurement(self, enabled_detectors, valid_min=None, valid_max=None):
-        variant = TelemetryVariant.objects.create(payload_kind="telemetry:environment_metrics")
-        measurement_type = MeasurementType.objects.create(
-            payload_kind="telemetry:environment_metrics", field_name="wind_speed"
-        )
-        dtv = DeviceTelemetryVariant.objects.create(device=self.device, telemetry_variant=variant)
-        return Measurement.objects.create(
-            device_telemetry_variant=dtv, measurement_type=measurement_type,
-            enabled_detectors=enabled_detectors, valid_min=valid_min, valid_max=valid_max,
-        )
+    CHANNEL = "environment_metrics.wind_speed"
 
-    def test_the_key_is_mesh_device_and_channel(self):
-        measurement = self._measurement(["range"])
+    def test_rules_are_keyed_by_mesh_device_and_channel_without_their_names(self):
+        rule = AlarmRule(device=self.device, detector="range", severity="critical", valid_max=40.0, name="Storm at home")
 
-        self.publisher.publish_measurement_alarms(self.device, measurement)
+        self.publisher.publish_alarm_rules(self.mesh.id, self.device.device_id, self.CHANNEL, [rule])
         topic, key, event = self.published()
 
         self.assertEqual(topic, QUALITY_CONFIG_TOPIC)
-        self.assertEqual(key, f"{self.mesh.id}:{self.device.device_id}:environment_metrics.wind_speed")
-        self.assertEqual(key, measurement_alarms_kafka_key(self.device, "environment_metrics.wind_speed"))
-        self.assertEqual(event["kind"], "measurement_alarms")
-        self.assertEqual(event["enabled_detectors"], ["range"])
-        self.assertEqual(event["op"], "upsert")
+        self.assertEqual(key, f"{self.mesh.id}:{self.device.device_id}:{self.CHANNEL}")
+        self.assertEqual(key, alarm_rules_kafka_key(self.mesh.id, self.device.device_id, self.CHANNEL))
+        self.assertEqual((event["kind"], event["op"]), ("alarm_rules", "upsert"))
+        self.assertEqual(
+            event["rules"],
+            [{"id": str(rule.id), "detector": "range", "severity": "critical",
+              "valid_min": None, "valid_max": 40.0, "duration_seconds": None}],
+        )
+        self.assertNotIn("Storm", json.dumps(event))
 
-    def test_an_empty_list_is_published_rather_than_tombstoned(self):
-        """[] silences the channel, which the job has to be told about"""
-        measurement = self._measurement([])
+    def test_no_rules_tombstones_the_entry(self):
+        self.publisher.publish_alarm_rules(self.mesh.id, self.device.device_id, self.CHANNEL, [])
 
-        self.publisher.publish_measurement_alarms(self.device, measurement)
         _, _, event = self.published()
-
-        self.assertEqual(event["op"], "upsert")
-        self.assertEqual(event["enabled_detectors"], [])
-
-    def test_valid_min_and_valid_max_are_published(self):
-        """Range has no catalog default - this event is the only place they come from."""
-        measurement = self._measurement(["range"], valid_min=-40, valid_max=85)
-
-        self.publisher.publish_measurement_alarms(self.device, measurement)
-        _, _, event = self.published()
-
-        self.assertEqual(event["valid_min"], -40)
-        self.assertEqual(event["valid_max"], 85)
-        self.assertEqual(event["op"], "upsert")
-
-    def test_a_range_set_without_enabled_detectors_still_upserts(self):
-        """Regression: a device inheriting the catalog default
-        while also having its own range configured must not lose it."""
-        measurement = self._measurement(None, valid_min=-40, valid_max=85)
-
-        self.publisher.publish_measurement_alarms(self.device, measurement)
-        _, _, event = self.published()
-
-        self.assertEqual(event["op"], "upsert")
-        self.assertEqual(event["valid_min"], -40)
-
-    def test_clearing_everything_tombstones_the_entry(self):
-        measurement = self._measurement(None, valid_min=None, valid_max=None)
-
-        self.publisher.publish_measurement_alarms(self.device, measurement)
-        _, _, event = self.published()
-
-        self.assertEqual(event["op"], "delete")
-
-    def test_clearing_the_override_tombstones_it_back_to_the_default(self):
-        measurement = self._measurement(None)
-
-        self.publisher.publish_measurement_alarms(self.device, measurement)
-        _, _, event = self.published()
-
-        self.assertEqual(event["op"], "delete")
+        self.assertEqual((event["op"], event["rules"]), ("delete", []))
 
 
 class PostprocessingPlansEventTests(KafkaContractTestCase):

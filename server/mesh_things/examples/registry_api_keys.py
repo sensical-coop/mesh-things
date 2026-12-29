@@ -2,7 +2,7 @@
 """List your API keys, create one, or revoke one.
 
 A key that expires cannot create or revoke keys, so run this with one that does not.
-Needs mesh-things 0.9.14 or newer.
+Needs mesh-things 0.12.0 or newer.
 """
 import argparse
 import os

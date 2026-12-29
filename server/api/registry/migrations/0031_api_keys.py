@@ -20,7 +20,7 @@ def copy_keys(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("registry", "0023_device_firmware"),
+        ("registry", "0030_copy_alarm_rules"),
     ]
 
     operations = [
