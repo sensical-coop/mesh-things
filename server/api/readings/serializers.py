@@ -67,6 +67,12 @@ class AlarmSerializer(serializers.Serializer):
         allow_null=True, help_text="The channel that alarmed. Null for an alarm on the whole device, such as absence."
     )
     detector = serializers.CharField()
+    rule_id = serializers.UUIDField(
+        allow_null=True, help_text="The alarm rule that raised it. Null for alarms from before rules existed."
+    )
+    severity = serializers.CharField(
+        allow_null=True, help_text="`critical` or `warning`. Null for alarms from before rules existed."
+    )
     value = serializers.FloatField(allow_null=True, help_text="The reading that raised it, when there is one.")
     message = serializers.CharField()
     source = serializers.CharField(allow_null=True, help_text="`stream` or `batch` detection.")

@@ -19,15 +19,24 @@ def _obs(value, time, channel=TEMPERATURE):
     return {"mesh_id": MESH, "device_id": DEVICE, "channel": channel, "value": value, "time": time}
 
 
-def _range_config(valid_min=0.0, valid_max=40.0, interval=None):
-    config = {f"{MESH}:{DEVICE}:{TEMPERATURE}": {"enabled_detectors": ["range"], "valid_min": valid_min, "valid_max": valid_max}}
+def _rule(rule_id="r1", detector="range", valid_min=None, valid_max=None, duration_seconds=None, severity="warning"):
+    return {"id": rule_id, "detector": detector, "severity": severity,
+            "valid_min": valid_min, "valid_max": valid_max, "duration_seconds": duration_seconds}
+
+
+def _config(*rules, interval=None):
+    config = {f"{MESH}:{DEVICE}:{TEMPERATURE}": {"rules": list(rules)}}
     if interval:
         config[f"{MESH}:{DEVICE}"] = {"reading_interval_seconds": interval}
     return config
 
 
-def _flat_config():
-    return {TEMPERATURE: {"default_enabled_detectors": ["flat_value"]}}
+def _range_config(valid_min=0.0, valid_max=40.0, interval=None):
+    return _config(_rule(valid_min=valid_min, valid_max=valid_max), interval=interval)
+
+
+def _flat_config(seconds=12 * HOUR):
+    return _config(_rule(detector="flat_value", duration_seconds=seconds))
 
 
 def _run(detector, values, start=1_790_000_000.0, step=600.0, now_step_ms=60_000):
@@ -44,7 +53,8 @@ class TestRange:
 
         [alarm] = state["pending"]
         assert (alarm["detector"], alarm["value"], alarm["source"]) == ("range", 52.0, "stream")
-        assert "3 readings in a row outside the configured range [0.0, 40.0]" in alarm["message"]
+        assert (alarm["rule_id"], alarm["severity"]) == ("r1", "warning")
+        assert alarm["message"] == "3 readings in a row outside 0 to 40, latest 52"
         assert state["release_at"] is not None
 
     def test_a_slow_device_needs_two_readings(self):
@@ -56,13 +66,45 @@ class TestRange:
         state = _run(PatternDetector(_range_config()), [50.0, 51.0, 20.0, 52.0, 53.0])
 
         assert state["pending"] == []
-        assert state["range_streak"] == 2
+        assert state["rules"]["r1"]["streak"] == 2
 
-    def test_range_off_for_the_channel_raises_nothing(self):
-        config = _range_config()
-        config[f"{MESH}:{DEVICE}:{TEMPERATURE}"]["enabled_detectors"] = []
+    @pytest.mark.parametrize("limits,value,words", [
+        ({"valid_max": 30.0}, 31.2, "above 30, latest 31.2"),
+        ({"valid_min": 5.0}, 4.5, "below 5, latest 4.5"),
+    ])
+    def test_one_limit_is_enough(self, limits, value, words):
+        [alarm] = _run(PatternDetector(_config(_rule(**limits))), [value] * 3)["pending"]
+        assert words in alarm["message"]
+        assert _run(PatternDetector(_config(_rule(**limits))), [20.0] * 3)["pending"] == []
 
-        assert _run(PatternDetector(config), [50.0] * 5)["pending"] == []
+    def test_two_rules_on_one_channel_alarm_on_their_own_in_the_order_given(self):
+        rules = [_rule("high", valid_max=40.0, severity="critical"), _rule("warm", valid_max=30.0)]
+
+        both = _run(PatternDetector(_config(*rules)), [45.0] * 3)
+        only_warm = _run(PatternDetector(_config(*rules)), [35.0] * 3)
+
+        assert [(a["rule_id"], a["severity"]) for a in both["pending"]] == [("high", "critical"), ("warm", "warning")]
+        assert [a["rule_id"] for a in only_warm["pending"]] == ["warm"]
+
+    def test_a_changed_limit_starts_again_without_waiting_for_the_repeat_interval(self):
+        detector = PatternDetector(_config(_rule(valid_max=30.0)))
+        state = _run(detector, [50.0] * 3)
+        detector.config = _config(_rule(valid_max=40.0))
+
+        for i in range(3, 6):
+            detector.observe(_obs(50.0, 1_790_000_000.0 + i * 600.0), state, NOW_MS + i * 60_000)
+
+        assert [("above 40" in alarm["message"], "repeat" in alarm) for alarm in state["pending"]] == [(False, False), (True, False)]
+
+    def test_a_paused_rule_raises_nothing_and_is_forgotten(self):
+        detector = PatternDetector(_config(_rule(valid_max=30.0)))
+        state = _run(detector, [50.0] * 2)
+        detector.config = {}  # the registry publishes a delete once no rule is enabled
+
+        for i in range(2, 6):
+            detector.observe(_obs(50.0, 1_790_000_000.0 + i * 600.0), state, NOW_MS + i * 60_000)
+
+        assert (state["pending"], state["rules"]) == ([], {})
 
 
 class TestFlatValue:
@@ -74,8 +116,11 @@ class TestFlatValue:
         assert alarm["detector"] == "flat_value"
         assert alarm["message"].startswith("Value flat at 21.0 for 12.0h")
 
-    def test_a_short_flat_stretch_raises_nothing(self):
-        assert _run(PatternDetector(_flat_config()), [21.0] * 10)["pending"] == []
+    def test_the_rule_sets_how_long(self):
+        ten = [21.0] * 10  # 90 minutes
+        assert _run(PatternDetector(_flat_config()), ten)["pending"] == []
+        [alarm] = _run(PatternDetector(_flat_config(HOUR)), ten)["pending"]
+        assert alarm["message"].startswith("Value flat at 21.0 for 1.0h")
 
     def test_an_older_reading_does_not_raise_the_alarm_of_the_stretch(self):
         # The stretch builds up with the detector off, so nothing was raised yet when it is turned on.
@@ -249,7 +294,7 @@ class TestConsumer:
         restarted.process_batch(_records([50.0, 51.0]), now_ms=NOW_MS + 60_000)
 
         state = json.loads(store.hash[f"{MESH}:{DEVICE}:{TEMPERATURE}"])
-        assert (state["range_streak"], state["pending"]) == (2, [])
+        assert (state["rules"]["r1"]["streak"], state["pending"]) == (2, [])
 
     def test_alarms_already_due_are_sent_before_a_burst_can_mark_them_a_replay(self):
         store = FakeStore()

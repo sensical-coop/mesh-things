@@ -1,5 +1,6 @@
 import json
 import os
+from collections import defaultdict
 from datetime import datetime, timezone
 
 import structlog
@@ -9,8 +10,9 @@ from mesh_things import node_ids
 
 # Definition of the "<measurement>.<field>"
 from mesh_things.channels import channel_name
+from mesh_things.detectors import SEVERITIES, STREAM_DETECTORS
 
-from .models import Device, Mesh
+from .models import AlarmRule, Device, Mesh
 
 log = structlog.get_logger()
 
@@ -29,8 +31,8 @@ def device_intervals_kafka_key(device: Device) -> str:
     return f"{device.mesh_id}:{device.device_id}"
 
 
-def measurement_alarms_kafka_key(device: Device, channel: str) -> str:
-    return f"{device.mesh_id}:{device.device_id}:{channel}"
+def alarm_rules_kafka_key(mesh_id, device_id: int, channel: str) -> str:
+    return f"{mesh_id}:{device_id}:{channel}"
 
 
 def postprocessing_kafka_key(device: Device) -> str:
@@ -153,7 +155,7 @@ class KeyEventPublisher:
         log.info("Published node unreject", key=key)
 
     def publish_variant_measurement_config(self, link) -> None:
-        """Publish default detectors and expected reading interval for a variant"""
+        """Publish the expected reading interval of a variant's channel."""
         key = channel_name(link.measurement_type.payload_kind, link.measurement_type.field_name)
         event = {
             "kind": "variant_config",
@@ -161,7 +163,6 @@ class KeyEventPublisher:
             "payload_kind": link.measurement_type.payload_kind,
             "field_name": link.measurement_type.field_name,
             "default_reading_interval_seconds": link.telemetry_variant.default_reading_interval_seconds,
-            "default_enabled_detectors": list(link.default_enabled_detectors or []),
             "op": "upsert",
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -169,34 +170,32 @@ class KeyEventPublisher:
         future.get(timeout=10)
         log.info("Published variant measurement config", key=key)
 
-    def publish_measurement_alarms(self, device: Device, measurement) -> None:
-        """A null enabled_detectors override hands the channel back to the
-        catalog default rather than silencing it. valid_min/valid_max have no
-        catalog default - they only ever come from here."""
-        channel = channel_name(
-            measurement.measurement_type.payload_kind, measurement.measurement_type.field_name
-        )
-        key = measurement_alarms_kafka_key(device, channel)
-        cleared = (
-            measurement.enabled_detectors is None
-            and measurement.valid_min is None
-            and measurement.valid_max is None
-        )
+    def publish_alarm_rules(self, mesh_id, device_id: int, channel: str, rules: list[AlarmRule]) -> None:
+        """Publish the rules the stream checks on a channel, replacing the previous ones."""
+        key = alarm_rules_kafka_key(mesh_id, device_id, channel)
         event = {
-            "kind": "measurement_alarms",
+            "kind": "alarm_rules",
             "key": key,
-            "mesh_id": str(device.mesh_id),
-            "device_id": device.device_id,
+            "mesh_id": str(mesh_id),
+            "device_id": device_id,
             "channel": channel,
-            "enabled_detectors": measurement.enabled_detectors,
-            "valid_min": measurement.valid_min,
-            "valid_max": measurement.valid_max,
-            "op": "delete" if cleared else "upsert",
+            "rules": [
+                {
+                    "id": str(rule.id),
+                    "detector": rule.detector,
+                    "severity": rule.severity,
+                    "valid_min": rule.valid_min,
+                    "valid_max": rule.valid_max,
+                    "duration_seconds": rule.duration_seconds,
+                }
+                for rule in rules
+            ],
+            "op": "upsert" if rules else "delete",
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         future = self._producer.send(self._quality_config_topic, key=key, value=event)
         future.get(timeout=10)
-        log.info("Published measurement alarms", key=key)
+        log.info("Published alarm rules", key=key, rules=len(rules))
 
     def publish_device_intervals(self, device: Device) -> None:
         """Publish device's own reading/publish intervals."""
@@ -209,7 +208,6 @@ class KeyEventPublisher:
             "device_id": device.device_id,
             "reading_interval_seconds": device.reading_interval_seconds,
             "publish_interval_seconds": device.publish_interval_seconds,
-            "absence_detection_enabled": device.absence_detection_enabled,
             "op": "delete" if cleared else "upsert",
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -305,6 +303,43 @@ def get_publisher() -> KeyEventPublisher:
             sink_config_topic=os.environ.get("REGISTRY__SINK_CONFIG_KAFKA_TOPIC", "mesh.sink_config.v1"),
         )
     return _publisher
+
+
+def active_stream_rules(**device_filter) -> dict[tuple, list[AlarmRule]]:
+    """The rules the stream checks, by (mesh_id, device_id, channel), critical ones first.
+
+    Only those of allowed registrations: a rejected one can share its mesh and node number,
+    and so its Kafka key, with the allowed one.
+    """
+    rules = AlarmRule.objects.filter(
+        device__is_allowed=True,
+        is_enabled=True,
+        detector__in=STREAM_DETECTORS,
+        **{f"device__{field}": value for field, value in device_filter.items()},
+    ).select_related("device", "measurement__measurement_type")
+    by_channel = defaultdict(list)
+    for rule in sorted(rules, key=lambda rule: SEVERITIES.index(rule.severity)):
+        by_channel[rule.device.mesh_id, rule.device.device_id, rule.channel].append(rule)
+    return dict(by_channel)
+
+
+def lock_node(mesh_id, device_id: int) -> list[Device]:
+    """Lock every registration of a node until the transaction ends.
+
+    They share their Kafka keys, so whoever changes or publishes their rules holds this lock
+    from the read to the publication, or an older state could reach the stream last.
+    """
+    nodes = Device.objects.filter(mesh_id=mesh_id, device_id=device_id)
+    return list(nodes.select_for_update(no_key=True).order_by("pk"))
+
+
+def publish_channel_rules(publisher: KeyEventPublisher, mesh_id, device_id: int, channels: list[str]) -> None:
+    """Publish the current rules of some channels of a node. A channel without any is published as a delete."""
+    if not channels:
+        return
+    active = active_stream_rules(mesh_id=mesh_id, device_id=device_id)
+    for channel in channels:
+        publisher.publish_alarm_rules(mesh_id, device_id, channel, active.get((mesh_id, device_id, channel), []))
 
 
 def publish_gateway_state(publisher: KeyEventPublisher, device: Device, mesh: Mesh) -> None:

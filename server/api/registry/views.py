@@ -53,15 +53,16 @@ from .emqx_client import get_emqx_client
 from .exceptions import BadGateway, Conflict
 from .filters import DeviceFilterSet, OptInLimitOffsetPagination, TelemetryVariantFilterSet
 from .gateways import save_gateway
-from .kafka_publisher import get_publisher, publish_gateway_state
+from .kafka_publisher import get_publisher, lock_node, publish_channel_rules, publish_gateway_state
 from mesh_things import node_ids, protocols
-from mesh_things.detectors import DETECTOR_SPECS
+from mesh_things.detectors import DETECTOR_SPECS, STREAM_DETECTORS
 from mesh_things.env import env_str
 
 from common.algorithms import REGISTRY, discover
 from common.topology import distance_km, traceroute_paths
 
 from .models import (
+    AlarmRule,
     BackfillStatus,
     BlueprintVersion,
     DataDeletion,
@@ -99,6 +100,9 @@ from .models import (
 )
 from .permissions import IsOperator, IsSuperuser, IsVerifiedOwner, ReadOnlyOrVerifiedOwner
 from .serializers import (
+    AlarmRuleCreateSerializer,
+    AlarmRuleSerializer,
+    AlarmRuleUpdateSerializer,
     AlgorithmSerializer,
     BackfillClaimSerializer,
     BackfillResultSerializer,
@@ -115,7 +119,6 @@ from .serializers import (
     MeasurementTypeReadSerializer,
     MeasurementTypeUpdateSerializer,
     MeshCreateSerializer,
-    MeshDetectorSerializer,
     MeshSerializer,
     MeshUpdateSerializer,
     EmailStatusSerializer,
@@ -164,13 +167,10 @@ from .serializers import (
     TermsSerializer,
     TracerouteSerializer,
     DeviceMeasurementSerializer,
-    DeviceMeasurementUpdateSerializer,
     DetectorSerializer,
     DeviceTelemetryVariantSerializer,
     ProtocolSerializer,
-    catalog_defaults_for,
     TelemetryVariantMeasurementReadSerializer,
-    TelemetryVariantMeasurementUpdateSerializer,
     TelemetryVariantReadSerializer,
     TelemetryVariantUpdateSerializer,
 )
@@ -1984,24 +1984,24 @@ class DeviceDetailView(APIView):
         Nothing in the request is applied if the pipeline cannot be told about a
         change to `archive_enabled`, `is_allowed` or `is_gateway`.
         """
-        device = _get_device_or_404(device_uuid)
-        _require_mesh_ownership(device.mesh, request.user)
-        previous_gateway, previous_allowed = device.is_gateway, device.is_allowed
-        previous_archive = device.archive_enabled
         location_keys_present = "latitude" in request.data and "longitude" in request.data
         nodeinfo_fields = ("name", "short_name", "hardware_type", "role")
         nodeinfo_keys_present = any(k in request.data for k in nodeinfo_fields)
         nodeinfo_keys_all_present = all(k in request.data for k in nodeinfo_fields)
 
-        serializer = DeviceUpdateSerializer(
-            device, data=request.data, partial=True, context={"archive_available": sinks.archive_available()}
-        )
-        serializer.is_valid(raise_exception=True)
-        if serializer.validated_data.get("is_allowed") and not previous_allowed:
-            plans.check(device.mesh.owner, "active_devices", actor=request.user)
-        sinks_published = False
+        sinks_published = rules_published = False
         try:
             with transaction.atomic():
+                # Locked before it is validated, or saving it would undo a change made meanwhile.
+                device = _lock_editable_device(request, device_uuid)
+                previous_gateway, previous_allowed = device.is_gateway, device.is_allowed
+                previous_archive = device.archive_enabled
+                serializer = DeviceUpdateSerializer(
+                    device, data=request.data, partial=True, context={"archive_available": sinks.archive_available()}
+                )
+                serializer.is_valid(raise_exception=True)
+                if serializer.validated_data.get("is_allowed") and not previous_allowed:
+                    plans.check(device.mesh.owner, "active_devices", actor=request.user)
                 updated = serializer.save()
 
                 override_fields = []
@@ -2028,6 +2028,14 @@ class DeviceDetailView(APIView):
                     sinks_published = True
 
                 allowed_changed = updated.is_allowed != previous_allowed
+                if allowed_changed and updated.is_allowed:
+                    # Before the decoder accepts the device, so that it never runs without its alarms.
+                    rules_published = True
+                    try:
+                        _publish_node_alarm_rules(updated, _stream_rule_channels(updated))
+                    except Exception as e:
+                        raise BadGateway(f"Failed to publish the device's alarms, nothing changed: {e}")
+
                 if allowed_changed or updated.is_gateway != previous_gateway:
                     try:
                         _publish_decoder_role(get_publisher(), updated, previous_gateway, previous_allowed)
@@ -2039,9 +2047,17 @@ class DeviceDetailView(APIView):
                         )
                     except Exception as e:
                         raise BadGateway(f"Failed to tell the decoder about the device, nothing changed: {e}")
+
+                if allowed_changed and not updated.is_allowed:
+                    # The stream runs the rules of the allowed registration only.
+                    _publish_alarm_rules_or_log(updated, _stream_rule_channels(updated))
         except IntegrityError:
             raise Conflict(f"Device with device_id {device.device_id} already has an allowed registration")
         except BadGateway:
+            if rules_published:
+                with transaction.atomic():
+                    restored = _lock_registration(device)
+                    _publish_alarm_rules_or_log(restored, _stream_rule_channels(restored))
             if sinks_published:
                 # The pipeline already holds the new archive setting; send it the restored one.
                 try:
@@ -2053,11 +2069,7 @@ class DeviceDetailView(APIView):
         if archive_changed:
             sinks.record_archive_instruction(updated, request.user)
 
-        if any(
-            k in request.data
-            for k in ("reading_interval_seconds", "publish_interval_seconds", "absence_detection_enabled")
-        ):
-            # Carries the absence switch as well as the intervals.
+        if any(k in request.data for k in ("reading_interval_seconds", "publish_interval_seconds")):
             try:
                 get_publisher().publish_device_intervals(updated)
             except Exception as e:
@@ -2099,7 +2111,11 @@ class DeviceDetailView(APIView):
         except Exception as e:
             raise BadGateway(f"Failed to publish device deletion, device NOT removed: {e}")
         had_postprocessing = device.postprocessings.exists()
-        device.delete()
+        with transaction.atomic():
+            _lock_registration(device)
+            alarm_channels = _stream_rule_channels(device)
+            device.delete()
+            _publish_alarm_rules_or_log(device, alarm_channels)
         if had_postprocessing:
             postprocessing.unpublish_devices([device])
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -2124,9 +2140,7 @@ class DeviceTelemetryVariantsView(APIView):
 class DeviceMeasurementsView(APIView):
     """List the measurement channels this device produces, measured and computed alike.
 
-    Entries appear on their own as telemetry arrives. `enabled_detectors` is set by
-    this device and may be null; `effective_detectors` is the result once
-    the shared catalog default is applied.
+    Entries appear on their own as telemetry arrives.
     """
 
     permission_classes = [IsVerifiedOwner]
@@ -2135,56 +2149,160 @@ class DeviceMeasurementsView(APIView):
     def get(self, request, device_uuid):
         device = _get_device_or_404(device_uuid)
         _require_mesh_visible(device.mesh, request.user)
-        measurements = list(
+        measurements = (
             Measurement.objects.filter(device_telemetry_variant__device=device)
             .select_related("measurement_type", "device_telemetry_variant")
             .order_by("measurement_type__payload_kind", "measurement_type__field_name")
         )
-        return Response(
-            DeviceMeasurementSerializer(
-                measurements, many=True, context={"catalog_defaults": catalog_defaults_for(measurements)}
-            ).data
-        )
+        return Response(DeviceMeasurementSerializer(measurements, many=True).data)
 
 
-class MeshDetectorsView(APIView):
-    """List the channels of a mesh that have a detector on, on any of its devices.
+def _alarm_rules():
+    return AlarmRule.objects.select_related("measurement__measurement_type")
 
-    These are the channels that can raise an alarm, whether the device chose
-    its detectors or they come from the shared catalog default. Absence
-    detection is set on the whole device, so it is on the mesh's devices
-    instead. Rejected registrations are shown only to the mesh's owner.
+
+class MeshAlarmRulesView(APIView):
+    """List the alarm rules of every device on a mesh.
+
+    Rules on rejected registrations are shown only to the mesh's owner.
     """
 
     permission_classes = [IsVerifiedOwner]
 
-    @extend_schema(responses=MeshDetectorSerializer(many=True))
+    @extend_schema(responses=AlarmRuleSerializer(many=True))
     def get(self, request, mesh_id):
         mesh = _get_mesh_or_404(mesh_id)
         _require_mesh_visible(mesh, request.user)
-        inherits = TelemetryVariantMeasurement.objects.filter(
-            telemetry_variant_id=OuterRef("device_telemetry_variant__telemetry_variant_id"),
-            measurement_type_id=OuterRef("measurement_type_id"),
-        ).exclude(default_enabled_detectors=[])
-        measurements = Measurement.objects.filter(
-            (Q(enabled_detectors__isnull=False) & ~Q(enabled_detectors=[]))
-            | (Q(enabled_detectors__isnull=True) & Exists(inherits)),
-            device_telemetry_variant__device__mesh=mesh,
-        )
+        rules = _alarm_rules().filter(device__mesh=mesh)
         if not can_edit_mesh(request.user, mesh):
-            measurements = measurements.filter(device_telemetry_variant__device__is_allowed=True)
-        measurements = list(
-            measurements.select_related("measurement_type", "device_telemetry_variant").order_by(
-                "device_telemetry_variant__device__device_id",
-                "measurement_type__payload_kind",
-                "measurement_type__field_name",
-            )
-        )
-        return Response(
-            MeshDetectorSerializer(
-                measurements, many=True, context={"catalog_defaults": catalog_defaults_for(measurements)}
-            ).data
-        )
+            rules = rules.filter(device__is_allowed=True)
+        return Response(AlarmRuleSerializer(rules, many=True).data)
+
+
+class DeviceAlarmRulesView(APIView):
+    permission_classes = [IsVerifiedOwner]
+
+    @extend_schema(responses=AlarmRuleSerializer(many=True))
+    def get(self, request, device_uuid):
+        """List the alarm rules of a device, on its channels and on the device as a whole."""
+        device = _get_device_or_404(device_uuid)
+        _require_mesh_visible(device.mesh, request.user)
+        if not device.is_allowed and not request.user.can_edit_mesh(device.mesh):
+            raise NotFound("Device not found")
+        return Response(AlarmRuleSerializer(_alarm_rules().filter(device=device), many=True).data)
+
+    @extend_schema(request=AlarmRuleCreateSerializer, responses={201: AlarmRuleSerializer})
+    def post(self, request, device_uuid):
+        """Create an alarm on one of the device's channels, or on the whole device.
+
+        A channel takes up to 10, so one can warn at 30 and another be critical
+        at 40. Nothing is saved if the stream tier cannot be notified.
+
+        Args:
+            channel: Channel to watch. Required, except for `absence`, which watches the whole device.
+            detector: What to check. See GET /detectors. Required.
+            name: Name shown in the console and in emails.
+            severity: `critical` alarms are emailed at once, `warning` ones may wait for a summary.
+                Defaults to `warning`.
+            is_enabled: False creates it paused.
+            valid_min: Alarm below this value. `range` needs this, `valid_max` or both.
+            valid_max: Alarm above this value.
+            duration_seconds: How long the same value (`flat_value`) or the silence (`absence`) lasts
+                before it alarms, from 60 seconds to 30 days. Required for both.
+        """
+        with transaction.atomic():
+            device = _lock_editable_device(request, device_uuid)
+            serializer = AlarmRuleCreateSerializer(data=request.data, context={"device": device})
+            serializer.is_valid(raise_exception=True)
+            rule = serializer.save()
+            _publish_alarm_rule(device, rule)
+        return Response(AlarmRuleSerializer(rule).data, status=status.HTTP_201_CREATED)
+
+
+class DeviceAlarmRuleDetailView(APIView):
+    permission_classes = [IsVerifiedOwner]
+
+    @extend_schema(request=AlarmRuleUpdateSerializer, responses=AlarmRuleSerializer)
+    def put(self, request, device_uuid, rule_id):
+        """Change an alarm, or pause it with `is_enabled`.
+
+        Fields left out keep their value, and null clears a limit. Its channel
+        and detector are fixed. Nothing is saved if the stream tier cannot be
+        notified.
+        """
+        with transaction.atomic():
+            device = _lock_editable_device(request, device_uuid)
+            rule = _get_alarm_rule_or_404(device, rule_id)
+            serializer = AlarmRuleUpdateSerializer(rule, data=request.data, partial=True)
+            serializer.is_valid(raise_exception=True)
+            rule = serializer.save()
+            _publish_alarm_rule(device, rule)
+        return Response(AlarmRuleSerializer(rule).data)
+
+    @extend_schema(responses={204: NO_CONTENT})
+    def delete(self, request, device_uuid, rule_id):
+        """Delete an alarm. Alarms it already raised stay in the history."""
+        with transaction.atomic():
+            device = _lock_editable_device(request, device_uuid)
+            rule = _get_alarm_rule_or_404(device, rule_id)
+            rule.delete()
+            _publish_alarm_rule(device, rule)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _lock_editable_device(request, device_uuid) -> Device:
+    """Lock a device whose alarms the caller may change."""
+    device = _get_device_or_404(device_uuid)
+    _require_mesh_ownership(device.mesh, request.user)
+    return _lock_registration(device)
+
+
+def _lock_registration(device: Device) -> Device:
+    """Lock the device's node, so that changes to its rules are published in order, and return the device as saved."""
+    for locked in lock_node(device.mesh_id, device.device_id):
+        if locked.pk == device.pk:
+            return locked
+    raise NotFound("Device not found")
+
+
+def _get_alarm_rule_or_404(device: Device, rule_id) -> AlarmRule:
+    try:
+        return _alarm_rules().get(pk=rule_id, device=device)
+    except AlarmRule.DoesNotExist:
+        raise NotFound("Alarm rule not found on this device")
+
+
+def _publish_alarm_rule(device: Device, rule: AlarmRule) -> None:
+    """Called inside the transaction, so a failed publish rolls the change back.
+
+    Otherwise the API would list an alarm that the stream never checks.
+    """
+    if rule.detector not in STREAM_DETECTORS:
+        return
+    try:
+        _publish_node_alarm_rules(device, [rule.channel])
+    except Exception as e:
+        raise BadGateway(f"Failed to publish the alarm, nothing changed: {e}")
+
+
+def _stream_rule_channels(device: Device) -> list[str]:
+    """Channels with stream rules on any registration of this node number, which share their Kafka key."""
+    rules = _alarm_rules().filter(
+        device__mesh_id=device.mesh_id, device__device_id=device.device_id, detector__in=STREAM_DETECTORS
+    )
+    return sorted({rule.channel for rule in rules})
+
+
+def _publish_node_alarm_rules(device: Device, channels: list[str]) -> None:
+    publish_channel_rules(get_publisher(), device.mesh_id, device.device_id, channels)
+
+
+def _publish_alarm_rules_or_log(device: Device, channels: list[str]) -> None:
+    """Best-effort: a failed publish must not fail the API write."""
+    try:
+        _publish_node_alarm_rules(device, channels)
+    except Exception as e:
+        log.warning("alarm_rules_publish_failed", node_id=device.device_id, error=str(e))
 
 
 def _get_device_measurement_or_404(device, measurement_id) -> Measurement:
@@ -2206,39 +2324,6 @@ class DeviceMeasurementDetailView(APIView):
         _require_mesh_visible(device.mesh, request.user)
         measurement = _get_device_measurement_or_404(device, measurement_id)
         return Response(DeviceMeasurementSerializer(measurement).data)
-
-    @extend_schema(request=DeviceMeasurementUpdateSerializer, responses=DeviceMeasurementSerializer)
-    def put(self, request, device_uuid, measurement_id):
-        """Choose which detectors alarm on this channel, and the range they
-        check against, for this device.
-
-        Alarms are off until enabled. Sending `null` for enabled_detectors
-        inherits whatever the shared catalog sets for the channel; sending an
-        empty list silences it here regardless of that default. valid_min/
-        valid_max have no catalog default: the range detector remains off
-        until both are set here.
-
-        Args:
-            enabled_detectors: Detectors to run, or `null` to inherit.
-            valid_min: Lower bound for the range detector. Must be provided together with valid_max.
-            valid_max: Upper bound for the range detector. Must be provided together with valid_min.
-        """
-        device = _get_device_or_404(device_uuid)
-        _require_mesh_ownership(device.mesh, request.user)
-        measurement = _get_device_measurement_or_404(device, measurement_id)
-        serializer = DeviceMeasurementUpdateSerializer(measurement, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        updated = serializer.save()
-        _publish_measurement_alarms(device, updated)
-        return Response(DeviceMeasurementSerializer(updated).data)
-
-
-def _publish_measurement_alarms(device, measurement) -> None:
-    """Best-effort: a failed publish must not fail the API write."""
-    try:
-        get_publisher().publish_measurement_alarms(device, measurement)
-    except Exception as e:
-        log.warning("measurement_alarms_publish_failed", measurement_id=str(measurement.id), error=str(e))
 
 
 def _require_operator(request, what: str = "sources") -> None:
@@ -2433,29 +2518,13 @@ class TelemetryVariantMeasurementDetailView(APIView):
         link = _get_telemetry_variant_measurement_or_404(telemetry_variant_id, link_id)
         return Response(TelemetryVariantMeasurementReadSerializer(link).data)
 
-    @extend_schema(
-        request=TelemetryVariantMeasurementUpdateSerializer,
-        responses=TelemetryVariantMeasurementReadSerializer,
-    )
-    def put(self, request, telemetry_variant_id, link_id):
-        """Set which detectors run by default for a channel. Superusers only.
-        """
-        _require_superuser(request)
-        link = _get_telemetry_variant_measurement_or_404(telemetry_variant_id, link_id)
-        serializer = TelemetryVariantMeasurementUpdateSerializer(link, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        updated = serializer.save()
-        _publish_quality_config([updated])
-        return Response(TelemetryVariantMeasurementReadSerializer(updated).data)
-
 
 class DetectorListView(APIView):
     """List the alarm detectors and what each one needs to trigger.
 
-    - `scope`: where a detector is switched on: `measurement` ones go in a
-    channel's `enabled_detectors`, `device` ones in the device's own
-    `absence_detection_enabled`.
-    - `requires` is the config that must also be set before the
+    - `scope`: whether an alarm of this kind watches one `measurement` channel or
+    the whole `device`.
+    - `requires` is the device config that must also be set before the
     detector can trigger in the first place.
     """
 
@@ -2491,15 +2560,6 @@ def _publish_postprocessing(device: Device) -> None:
         postprocessing.publish_device(device)
     except Exception as e:
         raise BadGateway(f"Failed to publish postprocessing plans, rolled back: {e}")
-
-
-def _clear_alarm_config(device: Device, measurements) -> None:
-    """Withdraw detector config for derived channels that no longer exist."""
-    for measurement in measurements:
-        if measurement.enabled_detectors is None and measurement.valid_min is None and measurement.valid_max is None:
-            continue
-        measurement.enabled_detectors = measurement.valid_min = measurement.valid_max = None
-        _publish_measurement_alarms(device, measurement)
 
 
 def _get_visible_blueprint_or_404(request, blueprint_id) -> PostprocessingBlueprint:
@@ -2702,11 +2762,11 @@ class DevicePostprocessingListView(APIView):
         Slots not given in `input_bindings` are bound to the device's channel
         named by their `default_channel` when it has one. The derived channels
         the blueprint produces are registered on the device straight away, so
-        detectors and ranges can be configured on them before any data
-        arrives. A postprocessing starts disabled unless `is_enabled` is set,
-        and can only be enabled once every slot is bound and every step that
-        needs one has a calibration. Changes are rolled back if the stream
-        tier cannot be notified.
+        alarms can be created on them before any data arrives. A postprocessing
+        starts disabled unless `is_enabled` is set, and can only be enabled
+        once every slot is bound and every step that needs one has a
+        calibration. Changes are rolled back if the stream tier cannot be
+        notified.
 
         Args:
             blueprint_id: Blueprint to attach, the caller's own or a public one. Required.
@@ -2779,16 +2839,21 @@ class DevicePostprocessingDetailView(APIView):
         """
         device = _get_device_or_404(device_uuid)
         _require_mesh_ownership(device.mesh, request.user)
-        dp = _get_device_postprocessing_or_404(device, postprocessing_id)
         serializer = DevicePostprocessingWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        if "blueprint_id" in data and data["blueprint_id"] != dp.blueprint_version.blueprint_id:
-            raise ValidationError({"blueprint_id": "Detach this postprocessing and attach the other blueprint instead"})
 
-        removed = []
         try:
             with transaction.atomic():
+                _lock_registration(device)
+                # Read under the lock, or saving it would undo a change made meanwhile.
+                dp = _get_device_postprocessing_or_404(device, postprocessing_id)
+                if "blueprint_id" in data and data["blueprint_id"] != dp.blueprint_version.blueprint_id:
+                    raise ValidationError(
+                        {"blueprint_id": "Detach this postprocessing and attach the other blueprint instead"}
+                    )
+                alarm_channels = _stream_rule_channels(device)
+                removed = []
                 rewired = "input_bindings" in data or "output_prefix" in data
                 if "blueprint_version" in data and data["blueprint_version"] != dp.blueprint_version.number:
                     try:
@@ -2807,9 +2872,10 @@ class DevicePostprocessingDetailView(APIView):
                     removed = postprocessing.sync_outputs(dp)
                 _apply_enabled(dp, data.get("is_enabled"))
                 _publish_postprocessing(device)
+                if removed:
+                    _publish_alarm_rules_or_log(device, alarm_channels)
         except postprocessing.PostprocessingError as e:
             raise _postprocessing_failed(e)
-        _clear_alarm_config(device, removed)
         return Response(_postprocessing_data(dp))
 
     @extend_schema(responses={204: NO_CONTENT})
@@ -2822,16 +2888,18 @@ class DevicePostprocessingDetailView(APIView):
         """
         device = _get_device_or_404(device_uuid)
         _require_mesh_ownership(device.mesh, request.user)
-        dp = _get_device_postprocessing_or_404(device, postprocessing_id)
-        outputs = list(dp.outputs.all())
         try:
             with transaction.atomic():
+                _lock_registration(device)
+                dp = _get_device_postprocessing_or_404(device, postprocessing_id)
+                outputs = list(dp.outputs.all())
+                alarm_channels = _stream_rule_channels(device)
                 postprocessing.delete_outputs(outputs)
                 dp.delete()
                 _publish_postprocessing(device)
+                _publish_alarm_rules_or_log(device, alarm_channels)
         except postprocessing.PostprocessingError as e:
             raise _postprocessing_failed(e)
-        _clear_alarm_config(device, outputs)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

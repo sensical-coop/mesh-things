@@ -39,7 +39,7 @@ urlpatterns = [
     path("meshes/terms", views.MeshTermsView.as_view()),
     path("meshes/<uuid:mesh_id>", views.MeshDetailView.as_view()),
     path("meshes/<uuid:mesh_id>/devices", views.MeshDevicesView.as_view()),
-    path("meshes/<uuid:mesh_id>/detectors", views.MeshDetectorsView.as_view()),
+    path("meshes/<uuid:mesh_id>/alarm-rules", views.MeshAlarmRulesView.as_view()),
     path("meshes/<uuid:mesh_id>/links", views.MeshLinksView.as_view()),
     path("meshes/<uuid:mesh_id>/traceroutes", views.MeshTraceroutesView.as_view()),
     path("meshes/<uuid:mesh_id>/terms-acceptance", views.MeshTermsAcceptanceView.as_view()),
@@ -63,6 +63,8 @@ urlpatterns = [
         "devices/<uuid:device_uuid>/measurements/<uuid:measurement_id>",
         views.DeviceMeasurementDetailView.as_view(),
     ),
+    path("devices/<uuid:device_uuid>/alarm-rules", views.DeviceAlarmRulesView.as_view()),
+    path("devices/<uuid:device_uuid>/alarm-rules/<uuid:rule_id>", views.DeviceAlarmRuleDetailView.as_view()),
     path("devices/<uuid:device_uuid>/postprocessings", views.DevicePostprocessingListView.as_view()),
     path(
         "devices/<uuid:device_uuid>/postprocessings/<uuid:postprocessing_id>",

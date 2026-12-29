@@ -67,7 +67,6 @@ STAFF = {
             ("DELETE", "measurements/<uuid:measurement_id>"),
             ("PUT", "telemetry-variants/<uuid:telemetry_variant_id>"),
             ("DELETE", "telemetry-variants/<uuid:telemetry_variant_id>"),
-            ("PUT", "telemetry-variants/<uuid:telemetry_variant_id>/measurements/<uuid:link_id>"),
             ("PATCH", "plans/<slug:plan_code>"),
             ("GET", "owners/<uuid:owner_id>/plan"), ("PUT", "owners/<uuid:owner_id>/plan"),
             ("DELETE", "owners/<uuid:owner_id>/plan"),

@@ -10,6 +10,7 @@ from quality_worker.executor import (
     completeness_applies,
     derived_reading_interval,
     gaps_over,
+    reported_silences,
     silent_seconds,
 )
 
@@ -73,14 +74,25 @@ class TestGapsOver:
         assert len(gaps_over(series, limit_seconds=3600)) == 2
 
 
-class TestSilentSeconds:
-    def test_counts_only_silences_over_the_limit(self):
-        series = _series([1.0] * 3, interval_seconds=300) + _series([1.0] * 3, interval_seconds=300, offset_seconds=4000)
-        assert silent_seconds(series, START, limit_seconds=900) == 3400
+class TestReportedSilences:
+    @staticmethod
+    def at(*seconds):
+        return [START + timedelta(seconds=s) for s in seconds]
 
-    def test_includes_a_silence_before_the_first_reading(self):
-        series = _series([1.0] * 3, interval_seconds=300, offset_seconds=3600)
-        assert silent_seconds(series, START, limit_seconds=900) == 3600
+    # The window opens at 0 s.
+    @pytest.mark.parametrize(
+        "raised, expected",
+        [([], []), ([1500], [(600, 4000)]), ([1500, 2500], [(600, 4000)]), ([0, 5000], [(0, 300), (4000, 5600)]),
+         ([4000], [(600, 4000)])],
+    )
+    def test_only_a_silence_with_an_absence_alarm_is_returned(self, raised, expected):
+        silences = reported_silences(self.at(300, 600, 4000, 5600), START, self.at(*raised))
+        assert silences == [tuple(self.at(*bounds)) for bounds in expected]
+
+    @pytest.mark.parametrize("limit, expected", [(900, 1500), (1200, 1000)])
+    def test_silences_over_the_limit_count_where_they_overlap(self, limit, expected):
+        silences = [tuple(self.at(0, 2000)), tuple(self.at(3000, 4000)), tuple(self.at(9000, 12000))]
+        assert silent_seconds(*self.at(1000, 3500), silences, limit) == expected
 
 
 @pytest.mark.parametrize(

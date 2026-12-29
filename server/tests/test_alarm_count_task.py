@@ -18,7 +18,7 @@ class FakeInflux:
     def __init__(self, alarms, readings):
         self.alarms, self.readings, self.written = alarms, readings, {}
 
-    def read_alarms(self, bucket, start, stop, detector=None):
+    def read_alarms(self, bucket, start, stop, detector=None, device=None):
         return [a for a in self.alarms if start <= a["time"] < stop and detector in (None, a["detector"])]
 
     def first_reading_after(self, mesh_id, node_id, start, stop):

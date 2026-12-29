@@ -51,14 +51,46 @@ class Detectors:
     def list(self) -> Any:
         """List the alarm detectors and what each one needs to trigger.
 
-        - `scope`: where a detector is switched on: `measurement` ones go in a
-        channel's `enabled_detectors`, `device` ones in the device's own
-        `absence_detection_enabled`.
-        - `requires` is the config that must also be set before the
+        - `scope`: whether an alarm of this kind watches one `measurement` channel or
+        the whole `device`.
+        - `requires` is the device config that must also be set before the
         detector can trigger in the first place.
         """
 
 class Devices:
+    def alarm_rules_create(self, device_uuid: str, *, body: dict[str, Any]) -> Any:
+        """Create an alarm on one of the device's channels, or on the whole device.
+
+        A channel takes up to 10, so one can warn at 30 and another be critical
+        at 40. Nothing is saved if the stream tier cannot be notified.
+
+        Args:
+            channel: Channel to watch. Required, except for `absence`, which watches the whole device.
+            detector: What to check. See GET /detectors. Required.
+            name: Name shown in the console and in emails.
+            severity: `critical` alarms are emailed at once, `warning` ones may wait for a summary.
+                Defaults to `warning`.
+            is_enabled: False creates it paused.
+            valid_min: Alarm below this value. `range` needs this, `valid_max` or both.
+            valid_max: Alarm above this value.
+            duration_seconds: How long the same value (`flat_value`) or the silence (`absence`) lasts
+                before it alarms, from 60 seconds to 30 days. Required for both.
+        """
+
+    def alarm_rules_delete(self, device_uuid: str, rule_id: str) -> Any:
+        """Delete an alarm. Alarms it already raised stay in the history."""
+
+    def alarm_rules_list(self, device_uuid: str) -> Any:
+        """List the alarm rules of a device, on its channels and on the device as a whole."""
+
+    def alarm_rules_update(self, device_uuid: str, rule_id: str, *, body: dict[str, Any] | None = None) -> Any:
+        """Change an alarm, or pause it with `is_enabled`.
+
+        Fields left out keep their value, and null clears a limit. Its channel
+        and detector are fixed. Nothing is saved if the stream tier cannot be
+        notified.
+        """
+
     def create(self, *, body: dict[str, Any]) -> Any:
         """Register a device on a mesh the caller owns.
 
@@ -98,25 +130,7 @@ class Devices:
     def measurements_list(self, device_uuid: str) -> Any:
         """List the measurement channels this device produces, measured and computed alike.
 
-        Entries appear on their own as telemetry arrives. `enabled_detectors` is set by
-        this device and may be null; `effective_detectors` is the result once
-        the shared catalog default is applied.
-        """
-
-    def measurements_update(self, device_uuid: str, measurement_id: str, *, body: dict[str, Any] | None = None) -> Any:
-        """Choose which detectors alarm on this channel, and the range they
-        check against, for this device.
-
-        Alarms are off until enabled. Sending `null` for enabled_detectors
-        inherits whatever the shared catalog sets for the channel; sending an
-        empty list silences it here regardless of that default. valid_min/
-        valid_max have no catalog default: the range detector remains off
-        until both are set here.
-
-        Args:
-            enabled_detectors: Detectors to run, or `null` to inherit.
-            valid_min: Lower bound for the range detector. Must be provided together with valid_max.
-            valid_max: Upper bound for the range detector. Must be provided together with valid_min.
+        Entries appear on their own as telemetry arrives.
         """
 
     def postprocessings_backfills_create(self, device_uuid: str, postprocessing_id: str, *, body: dict[str, Any]) -> Any:
@@ -171,11 +185,11 @@ class Devices:
         Slots not given in `input_bindings` are bound to the device's channel
         named by their `default_channel` when it has one. The derived channels
         the blueprint produces are registered on the device straight away, so
-        detectors and ranges can be configured on them before any data
-        arrives. A postprocessing starts disabled unless `is_enabled` is set,
-        and can only be enabled once every slot is bound and every step that
-        needs one has a calibration. Changes are rolled back if the stream
-        tier cannot be notified.
+        alarms can be created on them before any data arrives. A postprocessing
+        starts disabled unless `is_enabled` is set, and can only be enabled
+        once every slot is bound and every step that needs one has a
+        calibration. Changes are rolled back if the stream tier cannot be
+        notified.
 
         Args:
             blueprint_id: Blueprint to attach, the caller's own or a public one. Required.
@@ -281,6 +295,12 @@ class Measurements:
         """Update a measurement type. Its payload kind and field name are fixed. Superusers only."""
 
 class Meshes:
+    def alarm_rules_list(self, mesh_id: str) -> Any:
+        """List the alarm rules of every device on a mesh.
+
+        Rules on rejected registrations are shown only to the mesh's owner.
+        """
+
     def create(self, *, body: dict[str, Any]) -> Any:
         """Create a mesh owned by the caller.
 
@@ -312,15 +332,6 @@ class Meshes:
         Its gateways are deregistered from the decoder first, and nothing is
         removed if that fails. The mesh's stored readings are deleted after the
         grace period, so export them first if they are needed.
-        """
-
-    def detectors_list(self, mesh_id: str) -> Any:
-        """List the channels of a mesh that have a detector on, on any of its devices.
-
-        These are the channels that can raise an alarm, whether the device chose
-        its detectors or they come from the shared catalog default. Absence
-        detection is set on the whole device, so it is on the mesh's devices
-        instead. Rejected registrations are shown only to the mesh's owner.
         """
 
     def devices_list(self, mesh_id: str, *, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
@@ -1455,9 +1466,6 @@ class TelemetryVariants:
     def measurements_list(self, telemetry_variant_id: str) -> Any:
         """List the measurement types reported under this telemetry variant."""
 
-    def measurements_update(self, telemetry_variant_id: str, link_id: str, *, body: dict[str, Any] | None = None) -> Any:
-        """Set which detectors run by default for a channel. Superusers only."""
-
     def update(self, telemetry_variant_id: str, *, body: dict[str, Any] | None = None) -> Any:
         """Update a telemetry variant. Its payload kind is fixed. Superusers only.
 
@@ -1529,14 +1537,46 @@ class AsyncDetectors:
     async def list(self) -> Any:
         """List the alarm detectors and what each one needs to trigger.
 
-        - `scope`: where a detector is switched on: `measurement` ones go in a
-        channel's `enabled_detectors`, `device` ones in the device's own
-        `absence_detection_enabled`.
-        - `requires` is the config that must also be set before the
+        - `scope`: whether an alarm of this kind watches one `measurement` channel or
+        the whole `device`.
+        - `requires` is the device config that must also be set before the
         detector can trigger in the first place.
         """
 
 class AsyncDevices:
+    async def alarm_rules_create(self, device_uuid: str, *, body: dict[str, Any]) -> Any:
+        """Create an alarm on one of the device's channels, or on the whole device.
+
+        A channel takes up to 10, so one can warn at 30 and another be critical
+        at 40. Nothing is saved if the stream tier cannot be notified.
+
+        Args:
+            channel: Channel to watch. Required, except for `absence`, which watches the whole device.
+            detector: What to check. See GET /detectors. Required.
+            name: Name shown in the console and in emails.
+            severity: `critical` alarms are emailed at once, `warning` ones may wait for a summary.
+                Defaults to `warning`.
+            is_enabled: False creates it paused.
+            valid_min: Alarm below this value. `range` needs this, `valid_max` or both.
+            valid_max: Alarm above this value.
+            duration_seconds: How long the same value (`flat_value`) or the silence (`absence`) lasts
+                before it alarms, from 60 seconds to 30 days. Required for both.
+        """
+
+    async def alarm_rules_delete(self, device_uuid: str, rule_id: str) -> Any:
+        """Delete an alarm. Alarms it already raised stay in the history."""
+
+    async def alarm_rules_list(self, device_uuid: str) -> Any:
+        """List the alarm rules of a device, on its channels and on the device as a whole."""
+
+    async def alarm_rules_update(self, device_uuid: str, rule_id: str, *, body: dict[str, Any] | None = None) -> Any:
+        """Change an alarm, or pause it with `is_enabled`.
+
+        Fields left out keep their value, and null clears a limit. Its channel
+        and detector are fixed. Nothing is saved if the stream tier cannot be
+        notified.
+        """
+
     async def create(self, *, body: dict[str, Any]) -> Any:
         """Register a device on a mesh the caller owns.
 
@@ -1576,25 +1616,7 @@ class AsyncDevices:
     async def measurements_list(self, device_uuid: str) -> Any:
         """List the measurement channels this device produces, measured and computed alike.
 
-        Entries appear on their own as telemetry arrives. `enabled_detectors` is set by
-        this device and may be null; `effective_detectors` is the result once
-        the shared catalog default is applied.
-        """
-
-    async def measurements_update(self, device_uuid: str, measurement_id: str, *, body: dict[str, Any] | None = None) -> Any:
-        """Choose which detectors alarm on this channel, and the range they
-        check against, for this device.
-
-        Alarms are off until enabled. Sending `null` for enabled_detectors
-        inherits whatever the shared catalog sets for the channel; sending an
-        empty list silences it here regardless of that default. valid_min/
-        valid_max have no catalog default: the range detector remains off
-        until both are set here.
-
-        Args:
-            enabled_detectors: Detectors to run, or `null` to inherit.
-            valid_min: Lower bound for the range detector. Must be provided together with valid_max.
-            valid_max: Upper bound for the range detector. Must be provided together with valid_min.
+        Entries appear on their own as telemetry arrives.
         """
 
     async def postprocessings_backfills_create(self, device_uuid: str, postprocessing_id: str, *, body: dict[str, Any]) -> Any:
@@ -1649,11 +1671,11 @@ class AsyncDevices:
         Slots not given in `input_bindings` are bound to the device's channel
         named by their `default_channel` when it has one. The derived channels
         the blueprint produces are registered on the device straight away, so
-        detectors and ranges can be configured on them before any data
-        arrives. A postprocessing starts disabled unless `is_enabled` is set,
-        and can only be enabled once every slot is bound and every step that
-        needs one has a calibration. Changes are rolled back if the stream
-        tier cannot be notified.
+        alarms can be created on them before any data arrives. A postprocessing
+        starts disabled unless `is_enabled` is set, and can only be enabled
+        once every slot is bound and every step that needs one has a
+        calibration. Changes are rolled back if the stream tier cannot be
+        notified.
 
         Args:
             blueprint_id: Blueprint to attach, the caller's own or a public one. Required.
@@ -1759,6 +1781,12 @@ class AsyncMeasurements:
         """Update a measurement type. Its payload kind and field name are fixed. Superusers only."""
 
 class AsyncMeshes:
+    async def alarm_rules_list(self, mesh_id: str) -> Any:
+        """List the alarm rules of every device on a mesh.
+
+        Rules on rejected registrations are shown only to the mesh's owner.
+        """
+
     async def create(self, *, body: dict[str, Any]) -> Any:
         """Create a mesh owned by the caller.
 
@@ -1790,15 +1818,6 @@ class AsyncMeshes:
         Its gateways are deregistered from the decoder first, and nothing is
         removed if that fails. The mesh's stored readings are deleted after the
         grace period, so export them first if they are needed.
-        """
-
-    async def detectors_list(self, mesh_id: str) -> Any:
-        """List the channels of a mesh that have a detector on, on any of its devices.
-
-        These are the channels that can raise an alarm, whether the device chose
-        its detectors or they come from the shared catalog default. Absence
-        detection is set on the whole device, so it is on the mesh's devices
-        instead. Rejected registrations are shown only to the mesh's owner.
         """
 
     async def devices_list(self, mesh_id: str, *, telemetry_variant: str | list[str] | None = None, telemetry_variant__all: str | list[str] | None = None, telemetry_variant__none: str | list[str] | None = None) -> Any:
@@ -2932,9 +2951,6 @@ class AsyncTelemetryVariants:
 
     async def measurements_list(self, telemetry_variant_id: str) -> Any:
         """List the measurement types reported under this telemetry variant."""
-
-    async def measurements_update(self, telemetry_variant_id: str, link_id: str, *, body: dict[str, Any] | None = None) -> Any:
-        """Set which detectors run by default for a channel. Superusers only."""
 
     async def update(self, telemetry_variant_id: str, *, body: dict[str, Any] | None = None) -> Any:
         """Update a telemetry variant. Its payload kind is fixed. Superusers only.

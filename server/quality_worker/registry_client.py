@@ -51,6 +51,9 @@ class RegistryClient:
     def device_measurements(self, device_uuid: str) -> list[dict]:
         return self._api.devices.measurements_list(device_uuid)
 
+    def device_alarm_rules(self, device_uuid: str) -> list[dict]:
+        return self._api.devices.alarm_rules_list(device_uuid)
+
     def device_postprocessings(self, device_uuid: str) -> list[dict]:
         return self._api.devices.postprocessings_list(device_uuid)
 

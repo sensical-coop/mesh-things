@@ -12,7 +12,7 @@ from django.dispatch import receiver
 from django.utils import timezone
 from django.utils.functional import cached_property
 
-from mesh_things import node_ids, protocols
+from mesh_things import detectors, node_ids, protocols
 from mesh_things.channels import DERIVED_KIND, channel_name
 
 
@@ -639,8 +639,7 @@ class Device(models.Model):
     admin_keys_b64 = models.JSONField(default=list, blank=True, validators=[_max_three_admin_keys])
     reading_interval_seconds = models.PositiveIntegerField(null=True, blank=True)
     publish_interval_seconds = models.PositiveIntegerField(null=True, blank=True)
-    # The absence detector is device-wide rather than per channel, so it is
-    # switched on here rather than in a Measurement's enabled_detectors.
+    # Unused since alarm rules. Kept one release so the previous version can run; drop it in the next.
     absence_detection_enabled = models.BooleanField(default=False)
     # Opt-in to the Parquet archive, effective only while the mesh owner is an operator.
     archive_enabled = models.BooleanField(default=False)
@@ -943,7 +942,7 @@ class TelemetryVariantMeasurement(models.Model):
     measurement_type = models.ForeignKey(
         MeasurementType, on_delete=models.CASCADE, related_name="telemetry_variant_links"
     )
-    # Detectors every device reporting this channel runs unless it overrides them.
+    # Unused since alarm rules. Kept one release so the previous version can run; drop it in the next.
     default_enabled_detectors = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -988,10 +987,8 @@ class Measurement(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     device_telemetry_variant = models.ForeignKey(DeviceTelemetryVariant, on_delete=models.CASCADE, related_name="measurements")
     measurement_type = models.ForeignKey(MeasurementType, on_delete=models.CASCADE, related_name="measurements")
-    # null inherits the catalog default; [] silences this channel on this device.
+    # Unused since alarm rules. Kept one release so the previous version can run; drop them in the next.
     enabled_detectors = models.JSONField(null=True, blank=True, default=None)
-    # Range is checked per-device. Both null means
-    # the range detector is a not checked for this channel; set/cleared together.
     valid_min = models.FloatField(null=True, blank=True)
     valid_max = models.FloatField(null=True, blank=True)
     # The postprocessing computing this channel; null for anything the device reports.
@@ -1012,6 +1009,69 @@ class Measurement(models.Model):
 
     def __str__(self) -> str:
         return f"{self.measurement_type} on {self.device_telemetry_variant.device}"
+
+
+class AlarmRule(models.Model):
+    """One check on a channel of a device, or on the whole device for `absence`"""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    device = models.ForeignKey(Device, on_delete=models.CASCADE, related_name="alarm_rules")
+    measurement = models.ForeignKey(
+        Measurement, on_delete=models.CASCADE, null=True, blank=True, related_name="alarm_rules"
+    )
+    detector = models.CharField(max_length=32, choices=detectors.DETECTOR_CHOICES)
+    name = models.CharField(max_length=80, blank=True, default="")
+    severity = models.CharField(max_length=16, choices=detectors.SEVERITY_CHOICES, default=detectors.WARNING)
+    is_enabled = models.BooleanField(default=True)
+    # range only, at least one of the two
+    valid_min = models.FloatField(null=True, blank=True)
+    valid_max = models.FloatField(null=True, blank=True)
+    # flat_value and absence only
+    duration_seconds = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "alarm_rules"
+        ordering = ["created_at", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(detector=detectors.ABSENCE, measurement__isnull=True)
+                | (~models.Q(detector=detectors.ABSENCE) & models.Q(measurement__isnull=False)),
+                name="ck_alarm_rules_scope",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(detector=detectors.RANGE)
+                    & (models.Q(valid_min__isnull=False) | models.Q(valid_max__isnull=False))
+                )
+                | (~models.Q(detector=detectors.RANGE) & models.Q(valid_min__isnull=True, valid_max__isnull=True)),
+                name="ck_alarm_rules_limits",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    detector__in=[detectors.FLAT_VALUE, detectors.ABSENCE], duration_seconds__isnull=False
+                )
+                | (
+                    ~models.Q(detector__in=[detectors.FLAT_VALUE, detectors.ABSENCE])
+                    & models.Q(duration_seconds__isnull=True)
+                ),
+                name="ck_alarm_rules_duration",
+            ),
+            # It has no settings, so a second one would only repeat the alarm.
+            models.UniqueConstraint(
+                fields=["measurement"],
+                condition=models.Q(detector=detectors.COMPLETENESS),
+                name="uq_alarm_rules_completeness",
+            ),
+        ]
+
+    @property
+    def channel(self) -> str | None:
+        return str(self.measurement.measurement_type) if self.measurement_id else None
+
+    def __str__(self) -> str:
+        return self.name or f"{self.detector} on {self.channel or self.device}"
 
 
 @receiver(post_delete, sender=Measurement)

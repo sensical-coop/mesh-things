@@ -342,7 +342,7 @@ def test_pattern_detection_counts_a_reading_once_however_many_gateways_heard_it(
         )
 
     state = json.loads(store.hash["m:7:environment_metrics.temperature"])
-    assert state["range_streak"] == 1
+    assert state["rules"]["r1"]["streak"] == 1
 
 
 # Readings stored before the marking, once per gateway, read once.

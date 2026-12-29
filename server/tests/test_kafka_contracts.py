@@ -149,34 +149,37 @@ class TestSightingAndDiscoveryShape:
 class TestAlarmEventShape:
     """quality_worker publishes these; the writer and registry's consumer read them."""
 
+    RULE = {"id": "r1", "detector": "completeness", "severity": "critical"}
+
     def test_an_alarm_carries_what_the_writer_tags_and_fields_by(self):
         alarm = build_alarm(MESH_ID, DEVICE_ID, "environment_metrics.temperature",
-                            "range_check", "too hot", value=99.0)
+                            self.RULE, "gaps", value=99.0)
 
         for field in ("mesh_id", "device_id", "channel", "detector", "source",
                       "value", "message", "triggered_at"):
             assert field in alarm, field
+        assert (alarm["detector"], alarm["rule_id"], alarm["severity"]) == ("completeness", "r1", "critical")
 
     def test_the_writer_recognises_an_alarm_by_its_detector(self):
         """get_points branches on it before it looks at payload_kind."""
-        alarm = build_alarm(MESH_ID, DEVICE_ID, "c.f", "range_check", "msg")
+        alarm = build_alarm(MESH_ID, DEVICE_ID, "c.f", self.RULE, "msg")
 
         assert "detector" in alarm
 
     def test_an_alarm_declares_its_payload_kind_for_the_archive(self):
         """s3_writer stores it verbatim, and recorded null before."""
-        alarm = build_alarm(MESH_ID, DEVICE_ID, "c.f", "range_check", "msg")
+        alarm = build_alarm(MESH_ID, DEVICE_ID, "c.f", self.RULE, "msg")
 
         assert alarm["payload_kind"] == "computed:alarms"
 
     def test_the_alarm_key_is_unique_per_channel_and_detector(self):
-        a = build_alarm(MESH_ID, DEVICE_ID, "c.f", "range_check", "msg")
-        b = build_alarm(MESH_ID, DEVICE_ID, "c.f", "flat_value", "msg")
+        a = build_alarm(MESH_ID, DEVICE_ID, "c.f", self.RULE, "msg")
+        b = build_alarm(MESH_ID, DEVICE_ID, "c.f", {**self.RULE, "detector": "flat_value"}, "msg")
 
         key = lambda x: f"{x['mesh_id']}:{x['device_id']}:{x['channel']}:{x['detector']}"
         assert key(a) != key(b)
 
     def test_every_event_is_json_serialisable(self):
-        json.dumps(build_alarm(MESH_ID, DEVICE_ID, "c.f", "range_check", "msg", value=1.0))
+        json.dumps(build_alarm(MESH_ID, DEVICE_ID, "c.f", self.RULE, "msg", value=1.0))
         json.dumps(decode._build_sighting(MESH_ID, {"node_id": DEVICE_ID,
                                                     "payload_kind": "device:nodeinfo", "payload": {}}))
