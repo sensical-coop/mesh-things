@@ -1,3 +1,5 @@
+<img width="1280" height="640" alt="GitHub repository" src="https://github.com/user-attachments/assets/293ac7d8-e3c1-41f3-a346-a209b8ad25c5" />
+
 # Mesh Things
 
 Mesh Things is a system for ingesting Meshtastic-based mesh telemetry from MQTT into a data processing and storage pipeline. It lets you:
@@ -15,14 +17,14 @@ Mesh Things is a system for ingesting Meshtastic-based mesh telemetry from MQTT 
 ## Technology stack
 
 - Message store and pipeline: [Apache Kafka](https://kafka.apache.org/)
-- Decode and stream processing: Python Kafka consumers, with their state in Redis
+- Decode and stream processing: Python Kafka consumers
 - MQTT broker: [EMQX](https://www.emqx.io/)
 - Storage: InfluxDB, PostgreSQL, Redis, and S3 or MinIO
-- APIs: Django (registry and readings), behind Caddy
+- APIs: Django (registry and readings)
 
 ## Getting started
 
-Everything runs with `docker compose`. Two tiers are selected with compose profiles:
+The application runs with `docker compose`. Two tiers are selected with compose profiles:
 
 - **lite**: MQTT ingestion, decrypting and decoding packets, device postprocessing, the flat value, range and absence alarms, storing readings in InfluxDB, managing meshes and devices, and reading the data back over the API. This should be small enough for a single board computer (SBC).
 - **full**: everything in `lite`, plus the batch quality worker, exports, MQTT sinks and the Parquet archive that operators switch on per device. Add the `minio` profile to keep the archive on the bundled MinIO, or leave it out and point the archive at an external S3.
@@ -41,12 +43,13 @@ docker compose --profile full --profile minio up -d     # full, with the archive
 ## Work in progress
 
 This repository is still a work in progress. Documentation is ongoing.
-
 Feel free to open issues or PRs. Contact us at info@sensical.es for more information.
 
 ## Contributing
 
-Pull requests target `develop`, which runs on staging; `main` runs in production and only receives releases from `develop` and urgent fixes. Branches, commits, pull requests, deploy notes and releases are described in [CONTRIBUTING.md](CONTRIBUTING.md). Your first pull request also needs the [Contributor License Agreement](CLA.md) signed.
+Pull requests welcome! Please, target `develop` branch. The `main` branch runs in production and only receives releases from `develop` and urgent fixes. 
+
+Branches, commits, pull requests, deploy notes and releases are described in [CONTRIBUTING.md](CONTRIBUTING.md). First-time pull requests requires signing the [Contributor License Agreement](CLA.md).
 
 ## Licence
 
