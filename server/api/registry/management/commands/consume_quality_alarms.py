@@ -213,6 +213,8 @@ class Command(BaseCommand):
 
         window = f"{device.mesh_id}:{device.device_id}"
         repeat = bool(event.get("repeat"))
+        if not repeat:
+            Command._restart(window, event)
         absence_key = f"{ABSENCE_EMAILED_KEY_PREFIX}{window}|{rule_id}"
         if detector == ABSENCE and not repeat:
             last_emailed = redis_client().get(absence_key)
@@ -300,6 +302,14 @@ class Command(BaseCommand):
         return json.loads(raw).get("since") if raw else None
 
     @staticmethod
+    def _restart(window: str, event: dict) -> None:
+        """Note that a condition still remembered had ended and starts again now."""
+        r = redis_client()
+        key = Command._condition_key(window, event)
+        if raw := r.get(key):
+            r.set(key, json.dumps({**json.loads(raw), "since": event.get("triggered_at")}), keepttl=True, xx=True)
+
+    @staticmethod
     def _was_warning(window: str, event: dict) -> bool:
         """Whether an ongoing condition was held or emailed as a warning only, before its rule became critical."""
         r = redis_client()
@@ -360,7 +370,8 @@ class Command(BaseCommand):
         r.set(REGISTRATION_KEY_PREFIX + window, registration)
         entry = json.loads(r.hget(key, field) or "null") or {
             "count": 0,
-            "first_triggered_at": event.get("triggered_at"),
+            # An ongoing condition started before this window.
+            "first_triggered_at": (event.get("repeat") and Command._since(window, event)) or event.get("triggered_at"),
             "detector": event.get("detector"),
             "channel": event.get("channel"),
         }
