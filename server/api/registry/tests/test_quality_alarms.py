@@ -225,6 +225,40 @@ class QualityAlarmRoutingTests(RegistryTestCase):
         # The summary kept when the condition started.
         self.assertIn("It started on 6 September at 12:00 UTC", mail.outbox[2].body)
 
+    def test_a_summary_says_when_an_ongoing_condition_started(self):
+        _, mesh = self._device()
+        AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+        AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
+        later = NOW + 5 * 3600
+        AlarmCommand._handle(_alarm(mesh["id"], 1, detector="range"), now=later)
+        AlarmCommand._handle(
+            _alarm(mesh["id"], 1, repeat=True, triggered_at="2026-09-06T17:30:00+00:00"), now=later + 60
+        )
+
+        AlarmCommand.flush_due_windows(now=later + ALARM_EMAIL_COOLDOWN_SECONDS)
+
+        self.assertTrue(_is_summary(mail.outbox[-1]))
+        self.assertIn("6 September, from 12:00 to 17:30 UTC", mail.outbox[-1].body)
+
+    def test_a_reminder_gives_the_latest_start_of_a_condition_that_came_back(self):
+        """Whether its second start was emailed on its own or in a summary."""
+        for held in (False, True):
+            with self.subTest(held=held):
+                redis_client().flushdb()
+                _, mesh = self._device(owner_name=f"Owner {held}", email=f"{held}@example.com".lower())
+                AlarmCommand._handle(_alarm(mesh["id"], 1), now=NOW)
+                AlarmCommand.flush_due_windows(now=NOW + ALARM_EMAIL_COOLDOWN_SECONDS)
+                again = NOW + 6 * 3600
+                if held:
+                    AlarmCommand._handle(_alarm(mesh["id"], 1, detector="range"), now=again)
+                AlarmCommand._handle(_alarm(mesh["id"], 1, triggered_at="2026-09-06T18:00:00+00:00"), now=again + 1)
+                AlarmCommand.flush_due_windows(now=again + ALARM_EMAIL_COOLDOWN_SECONDS + 1)
+
+                AlarmCommand._handle(_alarm(mesh["id"], 1, repeat=True), now=again + 26 * 3600)
+
+                self.assertIn("still active", mail.outbox[-1].subject)
+                self.assertIn("It started on 6 September at 18:00 UTC", mail.outbox[-1].body)
+
     def test_an_absence_is_never_reminded(self):
         _, mesh = self._device()
 

@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from pipeline.create_topics import TOPICS
+
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_ROOT = ROOT / "docker-compose.yml"
 DEV = ROOT / "docker-compose.dev.yml"
@@ -507,24 +509,24 @@ def test_ci_builds_every_dockerfile_on_the_pr():
     assert not missing, f"not built on the PR: {sorted(missing)}"
 
 
-BASE_YML = ROOT / "compose" / "base.yml"
-
 def test_every_topic_created_at_startup_is_actually_used():
     """kafka-topics-init creates a topic per env var, and a deleted producer or consumer leaves
     its topic behind: created on every deploy, compacted forever, read by nothing."""
-    init = BASE_YML.read_text().split("kafka-topics-init:", 1)[1].split("\n  influxdb:", 1)[0]
-    topic_vars = set(re.findall(r"\$\$\{?([A-Z0-9_]+)", init))
     sources = "\n".join(
         path.read_text()
         for path in (ROOT / "server").rglob("*.py")
-        if "/build/" not in str(path) and "__pycache__" not in str(path)
+        if path.name != "create_topics.py" and "/build/" not in str(path) and "__pycache__" not in str(path)
     )
 
-    assert topic_vars, "no topic variables found - the parsing above has drifted"
-    unused = sorted(name for name in topic_vars if name not in sources)
+    unused = sorted(name for name in TOPICS if name not in sources)
     assert not unused, (
         f"these topics are created at startup but no code reads the variable: {unused}"
     )
+
+
+def test_the_topic_script_gets_every_variable_it_reads():
+    """One left out would silently create the topic under its default name."""
+    assert set(BASE_SERVICES["kafka-topics-init"]["environment"]) == {"KAFKA_BOOTSTRAP", *TOPICS}
 
 
 def test_the_read_tier_gets_only_the_environment_it_needs():

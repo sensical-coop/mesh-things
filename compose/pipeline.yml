@@ -2,6 +2,8 @@ x-pipeline-image: &pipeline-image
   # Built on the host unless PIPELINE_IMAGE is set. See compose/api.yml.
   image: ${PIPELINE_IMAGE:-mesh-things/pipeline:latest}
   build: ../server
+  # Stops at once. See compose/api.yml.
+  init: true
 
 x-bridge-member: &bridge-member
   <<: *pipeline-image

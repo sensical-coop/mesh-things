@@ -3,9 +3,10 @@ source terms per source and sink terms per sink.
 
 A version and its text change together: any edit to a statement needs a new version,
 so that each acceptance's `text_hash` still names the text it agreed to. The retention
-sentence of the mesh and source terms, and the address of the Data Processing Agreement
-they point to, are built from the settings, so changing them changes the hash too. While
-plans are enforced, so is each plan's retention period, from the plans' own rows.
+sentence of the mesh and source terms, how long the broker holds a sink's undelivered
+messages, and the address of the Data Processing Agreement they point to, are built from
+the settings, so changing them changes the hash too. While plans are enforced, so is each
+plan's retention period, from the plans' own rows.
 """
 import hashlib
 import json
@@ -22,7 +23,7 @@ VERSIONS = {
     TermsKind.ACCOUNT: "account-2026-10",
     TermsKind.MESH: "meshes-2026-12",
     TermsKind.SOURCE: "sources-2026-12",
-    TermsKind.SINK: "sinks-2026-10",
+    TermsKind.SINK: "sinks-2026-12",
 }
 
 # The console mock (apps/api-mock/src/features/terms/terms.ts) carries a copy of this text
@@ -325,11 +326,18 @@ _SINK = {
         "retention_limited": (
             "This acceptance is valid for {days} days. We'll email you before it lapses so you can "
             "renew it. If you don't, the sink will be paused, and it will stop sending data. Its credentials "
-            "are refused until you renew. A sink keeps no data of its own."
+            "are refused until you renew."
         ),
         "retention_unlimited": (
-            "A sink keeps no data of its own. It sends readings while it is in use and stops when you "
-            "delete it."
+            "A sink sends readings while it is in use and stops when you delete it."
+        ),
+        "queue_limited": (
+            "A sink keeps no data of its own, except messages the recipient has yet to receive: if the recipient "
+            "disconnects, the broker holds them for up to {hours} hours and then discards them."
+        ),
+        "queue_unlimited": (
+            "A sink keeps no data of its own, except messages the recipient has yet to receive: if the recipient "
+            "disconnects, the broker holds them until its own limits discard them."
         ),
     },
     "es": {
@@ -374,11 +382,18 @@ _SINK = {
         "retention_limited": (
             "La aceptación de estos términos es válida durante {days} días. Te avisaremos por correo antes de que "
             "caduque para que puedas renovarla. Si no lo haces, el destino se pausará: no se enviará nada "
-            "más y sus credenciales se rechazarán hasta que renueves esta aceptación. Un destino no guarda datos propios."
+            "más y sus credenciales se rechazarán hasta que renueves esta aceptación."
         ),
         "retention_unlimited": (
-            "Un destino no guarda datos propios. Envía lecturas mientras está en uso y deja de hacerlo "
-            "cuando lo eliminas."
+            "Un destino envía lecturas mientras está en uso y deja de hacerlo cuando lo eliminas."
+        ),
+        "queue_limited": (
+            "Un destino no guarda datos propios, salvo los mensajes que el destinatario aún no ha recibido: si el "
+            "destinatario se desconecta, el broker los conserva hasta {hours} horas y después los descarta."
+        ),
+        "queue_unlimited": (
+            "Un destino no guarda datos propios, salvo los mensajes que el destinatario aún no ha recibido: si el "
+            "destinatario se desconecta, el broker los conserva hasta que sus propios límites los descartan."
         ),
     },
 }
@@ -395,7 +410,7 @@ def terms(kind: str, locale: str | None = None) -> dict:
     """The current terms of `kind` in `locale`, falling back to English.
 
     Mesh, source and sink terms end with how long data is kept, or for a sink how long the
-    acceptance lasts; the account terms store none.
+    acceptance lasts and how long the broker holds undelivered messages; the account terms store none.
     """
     locale = locale if locale in LOCALES else DEFAULT_LOCALE
     text = _COPY[kind][locale]
@@ -407,6 +422,10 @@ def terms(kind: str, locale: str | None = None) -> dict:
         else:
             retention = text["retention_unlimited"].format(grace=grace)
         footnote = f"{footnote} {retention}"
+        if kind == TermsKind.SINK:
+            hours = settings.SINKS_MAX_OFFLINE_HOURS
+            queue = text["queue_limited"].format(hours=hours) if hours else text["queue_unlimited"]
+            footnote = f"{footnote} {queue}"
         if "retention_plan" in text and settings.PLAN_LIMITS_ENABLED:
             for plan in Plan.objects.filter(retention_days__isnull=False).order_by("sort_order", "code"):
                 footnote = f"{footnote} {text['retention_plan'].format(plan=plan.name, days=plan.retention_days)}"
