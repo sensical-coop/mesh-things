@@ -106,7 +106,7 @@ The first run on a server has no earlier release to go back to. Use it for the c
 
 Staging deploys itself, with the same script and without an approval or a backup. Every push to `develop` runs the Deploy staging workflow, for the `api` and `pipeline` images, the ones staging's lite profile runs.
 
-A deploy comment still lists what staging needs beyond that, such as a new `.env` variable: add it on staging before merging.
+A deploy comment still lists what staging needs beyond that, such as a new `.env` variable: set it in [infra](https://github.com/sensical-coop/infra), which writes staging's `.env`, before merging. A change made on the server is lost.
 
 ### By hand
 
