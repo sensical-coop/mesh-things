@@ -48,14 +48,16 @@ services:
       retries: 3
       start_period: 60s
 
-  # Precreate every topic for the pipeline needs
+  # Creates every topic. What depends on it waits, so it has to be quick.
   kafka-topics-init:
-    mem_limit: 256m
+    mem_limit: 128m
     container_name: kafka-topics-init
-    image: apache/kafka:4.3.1
+    image: ${PIPELINE_IMAGE:-mesh-things/pipeline:latest}
+    build: ../server
     # Only what it reads, never the whole .env: a deploy that changes an image name there
     # would otherwise recreate it, and nothing else in .env, secrets included, reaches it.
     environment:
+      - KAFKA_BOOTSTRAP
       - MESH_STATS_WRITER__LINKS_KAFKA_TOPIC
       - MQTT_BRIDGE__HEALTH__KAFKA_TOPIC
       - MQTT_BRIDGE__KAFKA_TOPIC
@@ -74,60 +76,7 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
-    entrypoint: ["/bin/bash", "-c"]
-    # TODO - put this on a script
-    command:
-      - |
-        set -e
-        for topic in \
-          "$$MQTT_BRIDGE__KAFKA_TOPIC" \
-          "$$MQTT_BRIDGE__HEALTH__KAFKA_TOPIC" \
-          "$$PROTO_DECODE__KAFKA_TOPIC" \
-          "$${REGISTRY__DEVICES_KAFKA_TOPIC:-mesh.devices.v1}" \
-          "$${REGISTRY__SENSOR_DISCOVERY_KAFKA_TOPIC:-mesh.sensor_discovery.v1}" \
-          "$${REGISTRY__GATEWAY_CANDIDATES_KAFKA_TOPIC:-mesh.gateway_candidates.v1}" \
-          "$${POSTPROCESSING__DERIVED_KAFKA_TOPIC:-mesh.telemetry.derived.v1}" \
-          "$$PATTERN_DETECTION__ALARMS_TOPIC" \
-        ; do
-          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 \
-            --create --if-not-exists --topic "$$topic" \
-            --partitions 1 --replication-factor 1
-        done
-        for topic in \
-          "$${REGISTRY__KAFKA_TOPIC:-mesh.keys.v1}" \
-          "$${REGISTRY__NODE_REJECTIONS_KAFKA_TOPIC:-mesh.node_rejections.v1}" \
-          "$${REGISTRY__QUALITY_CONFIG_KAFKA_TOPIC:-mesh.quality_config.v1}" \
-          "$${REGISTRY__POSTPROCESSING_CONFIG_KAFKA_TOPIC:-mesh.postprocessing_config.v1}" \
-          "$${REGISTRY__SINK_CONFIG_KAFKA_TOPIC:-mesh.sink_config.v1}" \
-        ; do
-          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 \
-            --create --if-not-exists --topic "$$topic" \
-            --partitions 1 --replication-factor 1 \
-            --config cleanup.policy=compact
-        done
-        # Alarms are persisted to InfluxDB, so this topic is only a transport buffer.
-        # Altered rather than set at creation so existing topics pick it up too.
-        /opt/kafka/bin/kafka-configs.sh --bootstrap-server kafka:29092 --alter \
-          --entity-type topics --entity-name "$$PATTERN_DETECTION__ALARMS_TOPIC" \
-          --add-config retention.ms=259200000,retention.bytes=536870912
-        # Every reception, without payload, only until mesh_stats_writer has counted it.
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 \
-          --create --if-not-exists --topic "$${PROTO_DECODE__TRAFFIC_KAFKA_TOPIC:-mesh.traffic.v1}" \
-          --partitions 1 --replication-factor 1
-        /opt/kafka/bin/kafka-configs.sh --bootstrap-server kafka:29092 --alter \
-          --entity-type topics --entity-name "$${PROTO_DECODE__TRAFFIC_KAFKA_TOPIC:-mesh.traffic.v1}" \
-          --add-config retention.ms=86400000
-        # Hourly direct-link summaries, kept only until the registry has stored them.
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 \
-          --create --if-not-exists --topic "$${MESH_STATS_WRITER__LINKS_KAFKA_TOPIC:-mesh.links.v1}" \
-          --partitions 1 --replication-factor 1
-        /opt/kafka/bin/kafka-configs.sh --bootstrap-server kafka:29092 --alter \
-          --entity-type topics --entity-name "$${MESH_STATS_WRITER__LINKS_KAFKA_TOPIC:-mesh.links.v1}" \
-          --add-config retention.ms=86400000
-        # Gateway discovery samples are retried by the bridge, so a day is plenty.
-        /opt/kafka/bin/kafka-configs.sh --bootstrap-server kafka:29092 --alter \
-          --entity-type topics --entity-name "$${REGISTRY__GATEWAY_CANDIDATES_KAFKA_TOPIC:-mesh.gateway_candidates.v1}" \
-          --add-config retention.ms=86400000
+    command: ["create_topics"]
 
   influxdb:
     mem_limit: 1024m

@@ -30,6 +30,7 @@ setup(
     # zip_safe=False
     entry_points={
         'console_scripts': [
+            'create_topics=pipeline.create_topics:main',
             'mqtt_kafka_bridge=bridge.mqtt_kafka_bridge:main',
             'kafka_influx_writer=writer.kafka_influx_writer:main',
             'mesh_stats_writer=writer.mesh_stats_writer:main',

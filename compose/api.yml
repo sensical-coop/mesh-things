@@ -5,6 +5,8 @@ x-api-image: &api-image
   build:
     context: ../server
     dockerfile: api/Dockerfile
+  # Python ignores the stop signal as a container's first process, and Docker waits 10 s to kill it.
+  init: true
 
 x-registry-role: &registry-role
   <<: *api-image
@@ -33,9 +35,11 @@ services:
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:${REGISTRY__PORT}/health"]
       interval: 30s
+      # readings_api waits for the first success, and nothing is served until then.
+      start_interval: 2s
       timeout: 10s
       retries: 5
-      start_period: 15s
+      start_period: 60s
 
   # Reads Postgres as readings_ro
   # Serves without registry_api
