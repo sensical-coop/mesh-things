@@ -168,6 +168,18 @@ class CreateTests(SinkTestCase):
         self.assertEqual((acceptance.kind, acceptance.terms_version), (TermsKind.SINK, SINK_VERSION))
         self.assertEqual(sink["terms_accepted_version"], SINK_VERSION)
 
+    def test_the_terms_say_how_long_the_broker_holds_undelivered_messages(self):
+        cases = [
+            (24, "en", "up to 24 hours"),
+            (24, "es", "hasta 24 horas"),
+            (0, "en", "until its own limits"),
+            (0, "es", "hasta que sus propios límites"),
+        ]
+        for hours, locale, held in cases:
+            with self.subTest(hours=hours, locale=locale), override_settings(SINKS_MAX_OFFLINE_HOURS=hours):
+                body = self.client.get(f"/sinks/terms?locale={locale}", **self.auth_headers(self.operator)).json()
+                self.assertIn(held, body["footnote"])
+
     @override_settings(TERMS_ENFORCED=False)
     def test_without_terms_none_are_asked(self):
         resp = self.client.post("/sinks", {}, format="json", **self.auth_headers(self.operator))
