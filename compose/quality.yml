@@ -1,7 +1,6 @@
 x-quality-worker-image: &quality-worker-image
-  image: mesh-things/quality-worker:latest
-  # Prebuilt alternative, disabled. See compose/api.yml.
-  # image: ghcr.io/sensical-coop/mesh-things/quality-worker:${TAG:-latest}
+  # Built on the host unless QUALITY_WORKER_IMAGE is set. See compose/api.yml.
+  image: ${QUALITY_WORKER_IMAGE:-mesh-things/quality-worker:latest}
   build:
     context: ../server
     dockerfile: quality_worker/Dockerfile

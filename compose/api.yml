@@ -1,6 +1,6 @@
 x-api-image: &api-image
-  # Built on the host by default. Staging sets API_IMAGE to the image its deploy workflow
-  # published (scripts/deploy-staging-api.sh), and runs it with `up --no-build`.
+  # Built on the host by default. Staging and production set API_IMAGE to the image their
+  # deploy workflow published (scripts/deploy-api.sh), and run it with `up --no-build`.
   image: ${API_IMAGE:-mesh-things/api:latest}
   build:
     context: ../server

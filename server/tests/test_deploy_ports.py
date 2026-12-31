@@ -267,8 +267,6 @@ def test_dev_overlay_switches_to_dev_settings(service, package):
 # derives a tag per *service*, so `docker compose build <one>` left the other
 # siblings on stale code - which silently broke sensor discovery for a day.
 
-WORKFLOW = ROOT / ".github" / "workflows" / "deploy.yml"
-
 def _building_services():
     return {n: s for n, s in _services(BASE_FILES).items() if s.get("build") or s.get("<<")}
 
@@ -279,7 +277,8 @@ def test_every_building_service_names_its_image_explicitly():
 
     assert anchors, "no shared image anchors defined"
     for name in anchors:
-        assert re.search(rf"^\s+image:\s+mesh-things/[\w-]+:latest\n", compose, re.M), (
+        pinned = rf"^x-{name}-image:.*\n(?:  .*\n)*?  image: (?:\$\{{\w+:-)?mesh-things/[\w-]+:latest"
+        assert re.search(pinned, compose, re.M), (
             f"x-{name}-image does not pin an image name"
         )
 
@@ -317,6 +316,19 @@ def test_profiles_are_known_values():
         for profile in svc.get("profiles") or []:
             assert profile in KNOWN_PROFILES, f"{name} has unknown profile {profile!r}"
 
+def test_a_service_waits_for_every_one_shot():
+    """`up --wait`, which deploys use, fails when a container that nothing waits for exits."""
+    awaited = {
+        dependency
+        for svc in BASE_SERVICES.values()
+        if isinstance(svc.get("depends_on"), dict)
+        for dependency, how in svc["depends_on"].items()
+        if how.get("condition") == "service_completed_successfully"
+    }
+    one_shots = {name for name, svc in BASE_SERVICES.items() if svc.get("restart") == "no"}
+
+    assert one_shots and one_shots <= awaited, f"nothing waits for {sorted(one_shots - awaited)}"
+
 def test_decode_runs_once_in_both_tiers():
     """decode_consumer is the only decoder: a second one on the raw topic would decode every packet twice."""
     assert set(BASE_SERVICES["decode_consumer"]["profiles"]) == {"lite", "full"}
@@ -331,18 +343,20 @@ def test_sinks_are_opt_in_on_lite():
     """A plain lite install must not gain a service publishing readings for third parties."""
     assert set(BASE_SERVICES["sink_dispatcher"]["profiles"]) == {"full", "sinks"}
 
-def test_ci_publishes_every_image_compose_builds():
-    """A Dockerfile that compose builds but CI never pushes means a registry deployment
-    silently runs an older copy of that component - which is how quality_worker went
-    unpublished."""
-    compose_dockerfiles = set(re.findall(r"dockerfile:\s*(\S+)", _compose_text(BASE_FILES)))
-    compose_dockerfiles.add("Dockerfile")  # the root one, referenced as `build: ./server`
+def test_production_deploys_every_image_compose_can_take():
+    """An image left out of the workflow or the deploy script would keep its services on old code."""
+    text = _compose_text(BASE_FILES)
+    # The monitor runs on its own machine and is built there.
+    built = set(re.findall(r"^  image: .*mesh-things/([\w-]+):latest", text, re.M)) - {"monitor"}
+    compose = dict(re.findall(r"\$\{(\w+_IMAGE):-mesh-things/([\w-]+):latest\}", text))
+    workflow = (ROOT / ".github/workflows/deploy-production.yml").read_text()
+    published = re.search(r"images: (.+)", workflow).group(1).split()
+    script = (ROOT / "scripts/deploy-api.sh").read_text().split("production)", 1)[1]
+    images, variables = (re.search(rf"{name}=\((.+)\)", script).group(1).split() for name in ("IMAGES", "VARIABLES"))
 
-    ci = WORKFLOW.read_text()
-    ci_dockerfiles = {p.split("server/")[-1] for p in re.findall(r"dockerfile:\s*(\S+)", ci)}
-
-    missing = compose_dockerfiles - ci_dockerfiles
-    assert not missing, f"built by compose but never published by CI: {sorted(missing)}"
+    assert set(compose.values()) == built
+    assert dict(zip(variables, images)) == compose
+    assert sorted(published) == sorted(images)
 
 
 # The broker keeps one session per client id and holds that member's messages

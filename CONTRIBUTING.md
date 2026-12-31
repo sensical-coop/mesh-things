@@ -92,20 +92,36 @@ For stacked pull requests, open the comment by naming the pull request it builds
 
 ## Deploying
 
-Run the commands from the deploy comment on the server, in the repository checkout. The production checkout follows `main` and is deployed for each release, with the deploy comments of every pull request in it.
+### Production
+
+A release is a merge of `develop` into `main`. It runs the Deploy production workflow, which tests the commit, builds the `api`, `pipeline` and `quality-worker` images, scans them and publishes them. It then waits for an approval, in the workflow run on the Actions tab.
+
+Before you approve it, go through the deploy comments of every pull request in the release: add their `.env` variables on the server, and run the commands that have to come first.
+
+Once it is approved, the deploy script on the server backs up the database, moves the checkout to the commit, runs its images, and checks `/health`. If the check fails, it goes back to the last release that passed. Migrations are not undone, so a change that needs a migration reversed is fixed forward, or restored from that backup.
+
+The first run on a server has no earlier release to go back to. Use it for the commit the server already runs.
 
 ### Staging
 
-Staging deploys itself. Every push to `develop` runs the Deploy staging workflow: it builds the `api` and `pipeline` images, the ones staging's lite profile runs, scans them, publishes them to `ghcr.io/sensical-coop/mesh-things-api` and `ghcr.io/sensical-coop/mesh-things-pipeline`, and runs the deploy script on staging. The script moves the checkout to the commit, runs its images, and checks `/health`. If the check fails, it goes back to the last release that passed. Migrations are not undone, so a change that needs a migration reversed is fixed forward.
+Staging deploys itself, with the same script and without an approval or a backup. Every push to `develop` runs the Deploy staging workflow, for the `api` and `pipeline` images, the ones staging's lite profile runs.
 
-A deploy comment still lists what staging needs beyond that, such as a new `.env` variable: add it on staging before merging. To deploy a commit again, run the workflow by hand from the Actions tab. A commit from before this workflow has no image settings in its compose files, so it is deployed by hand, as production is:
+A deploy comment still lists what staging needs beyond that, such as a new `.env` variable: add it on staging before merging.
+
+### By hand
+
+To deploy a commit again, run its workflow by hand from the Actions tab. A commit whose compose files have no image settings, or one that GitHub cannot build, is built on the server. Blank image settings build there again:
 
 ```sh
+# Staging
 cd ~/mesh-things
 flock ~/.deploy-staging-api.lock sh -c 'git checkout <commit> && sed -i "s|^API_IMAGE=.*|API_IMAGE=|; s|^PIPELINE_IMAGE=.*|PIPELINE_IMAGE=|" .env && docker compose up -d --build'
-```
 
-Blank `API_IMAGE` and `PIPELINE_IMAGE` build on the server again.
+# Production
+cd ~/meshtastic-things
+./scripts/backup.sh postgres
+flock ~/.deploy-production-api.lock sh -c 'git checkout <commit> && sed -i "s|^API_IMAGE=.*|API_IMAGE=|; s|^PIPELINE_IMAGE=.*|PIPELINE_IMAGE=|; s|^QUALITY_WORKER_IMAGE=.*|QUALITY_WORKER_IMAGE=|" .env && docker compose up -d --build'
+```
 
 - **API.** `registry_api` applies migrations and seeds the catalog when it starts, so there are no separate `manage.py` steps unless the deploy comment lists one.
 - **Monitor.** The monitor runs on its own machine. There, run `git pull`, then `docker compose -f compose/monitor.yml -f compose/monitor.caddy.yml --env-file monitor.env --profile monitor up -d --build`.

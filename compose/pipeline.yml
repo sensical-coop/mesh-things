@@ -1,5 +1,5 @@
 x-pipeline-image: &pipeline-image
-  # Built on the host by default; staging sets PIPELINE_IMAGE. See compose/api.yml.
+  # Built on the host unless PIPELINE_IMAGE is set. See compose/api.yml.
   image: ${PIPELINE_IMAGE:-mesh-things/pipeline:latest}
   build: ../server
   # Stops at once. See compose/api.yml.
@@ -204,9 +204,13 @@ services:
         condition: service_healthy
       kafka-topics-init:
         condition: service_completed_successfully
-      # Absent when the archive is on an external S3.
+      # Absent when the archive is on an external S3. minio_init creates the bucket, and
+      # `up --wait` fails on a one-shot container that no service waits for.
       minio:
         condition: service_healthy
+        required: false
+      minio_init:
+        condition: service_completed_successfully
         required: false
     env_file: "../.env"
     restart: unless-stopped
