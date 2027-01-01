@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.12.0"
+    "version": "0.13.0"
   },
   "paths": {
     "/algorithms": {
@@ -2464,7 +2464,7 @@
       },
       "post": {
         "operationId": "owners_create",
-        "description": "Register an owner, sign it in and return its API key.\n\nSigning up accepts the current account terms, which are recorded. The\nkey is for scripts and never expires. It is shown in this response only\nand cannot be retrieved again. A browser uses the session cookie set by\nthis response instead. A new owner stays inactive until its email\naddress is verified, and until then can only reach its own account.\n\nArgs:\n    terms_version: The `version` of the account terms accepted, as\n        served by the terms endpoint. Required, and refused once the\n        terms have changed, unless the instance does not enforce terms.\n    terms_locale: Locale the terms were shown in, `en` or `es`. Defaults\n        to `en`.\n    next: Frontend page the verification link leads to once the email is\n        verified. Optional, and limited to the pages the instance allows,\n        such as `/start`.",
+        "description": "Register an owner and sign it in with a session cookie.\n\nSigning up accepts the current account terms, which are recorded. A new\nowner stays inactive until its email address is verified, and until then\ncan only reach its own account. Signing up does not return an API key:\nkeys for scripts can be created once the address is verified.\n\nArgs:\n    terms_version: The `version` of the account terms accepted, as\n        served by the terms endpoint. Required, and refused once the\n        terms have changed, unless the instance does not enforce terms.\n    terms_locale: Locale the terms were shown in, `en` or `es`. Defaults\n        to `en`.\n    next: Frontend page the verification link leads to once the email is\n        verified. Optional, and limited to the pages the instance allows,\n        such as `/start`.",
         "tags": [
           "owners"
         ],
@@ -2502,7 +2502,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OwnerWithApiKey"
+                  "$ref": "#/components/schemas/OwnerRead"
                 }
               }
             },
@@ -10523,120 +10523,6 @@
             "description": "Email me when a source I created stays busier than this instance allows, in messages per second averaged over an hour. Off by default. Superusers are always emailed."
           }
         }
-      },
-      "OwnerWithApiKey": {
-        "type": "object",
-        "description": "In POST /owners",
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "readOnly": true
-          },
-          "name": {
-            "type": "string",
-            "readOnly": true
-          },
-          "email": {
-            "type": "string",
-            "format": "email",
-            "readOnly": true
-          },
-          "is_superuser": {
-            "type": "boolean",
-            "readOnly": true,
-            "title": "Superuser status",
-            "description": "Designates that this user has all permissions without explicitly assigning them."
-          },
-          "is_staff": {
-            "type": "boolean",
-            "readOnly": true
-          },
-          "role": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/RoleEnum"
-              }
-            ],
-            "readOnly": true
-          },
-          "is_active": {
-            "type": "boolean",
-            "readOnly": true
-          },
-          "email_verified_at": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true,
-            "nullable": true
-          },
-          "email_verification_sent_at": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true,
-            "nullable": true
-          },
-          "last_login": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true,
-            "nullable": true
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "readOnly": true
-          },
-          "alarm_email_cooldown_seconds": {
-            "type": "integer",
-            "readOnly": true,
-            "nullable": true
-          },
-          "status_alerts_enabled": {
-            "type": "boolean",
-            "readOnly": true
-          },
-          "source_rate_alerts_enabled": {
-            "type": "boolean",
-            "readOnly": true
-          },
-          "terms_accepted_version": {
-            "type": "string",
-            "nullable": true,
-            "description": "Version of the account terms last accepted. Null if never accepted. They never lapse.",
-            "readOnly": true
-          },
-          "terms_accepted_at": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true,
-            "description": "When the account terms were last accepted. Null if never accepted.",
-            "readOnly": true
-          },
-          "api_key": {
-            "type": "string",
-            "readOnly": true
-          }
-        },
-        "required": [
-          "alarm_email_cooldown_seconds",
-          "api_key",
-          "created_at",
-          "email",
-          "email_verification_sent_at",
-          "email_verified_at",
-          "id",
-          "is_active",
-          "is_staff",
-          "is_superuser",
-          "last_login",
-          "name",
-          "role",
-          "source_rate_alerts_enabled",
-          "status_alerts_enabled",
-          "terms_accepted_at",
-          "terms_accepted_version"
-        ]
       },
       "PaginatedDeviceReadList": {
         "oneOf": [

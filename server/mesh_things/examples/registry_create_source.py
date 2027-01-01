@@ -40,7 +40,7 @@ def main():
     args = parser.parse_args()
 
     if not args.api_key:
-        sys.exit("Please pass --api-key or set MESH_THINGS_API_KEY (see registry_create_owner.py).")
+        sys.exit("Please pass --api-key or set MESH_THINGS_API_KEY. You can create a key in the console, in your profile.")
     if args.grant_operator and not args.superuser_api_key:
         sys.exit("Please pass --superuser-api-key or set SUPERUSER_API_KEY to use --grant-operator.")
 

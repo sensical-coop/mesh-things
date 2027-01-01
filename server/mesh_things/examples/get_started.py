@@ -2,7 +2,8 @@
 """A first look at your data: your account, your meshes, their devices and the latest reading of each one.
 
 This is a good place to start. It only reads from the API, so you can run it as often as
-you like. You need an API key (see registry_create_owner.py) in MESH_THINGS_API_KEY.
+you like. You need an API key in MESH_THINGS_API_KEY, which you can create in the
+console, in your profile.
 
   python3 get_started.py
   python3 get_started.py --mesh-id <id>    # only one mesh
@@ -23,7 +24,7 @@ def main():
     parser.add_argument("--mesh-id", help="show only this mesh")
     args = parser.parse_args()
     if not args.api_key:
-        sys.exit("Please pass --api-key or set MESH_THINGS_API_KEY (see registry_create_owner.py).")
+        sys.exit("Please pass --api-key or set MESH_THINGS_API_KEY. You can create a key in the console, in your profile.")
 
     api = MeshThings(API_URL, args.api_key)
     me = api.owners.me_get()

@@ -20,7 +20,7 @@ def main():
     args = parser.parse_args()
 
     if not args.api_key:
-        sys.exit("Please pass --api-key or set MESH_THINGS_API_KEY (see registry_create_owner.py).")
+        sys.exit("Please pass --api-key or set MESH_THINGS_API_KEY. You can create a key in the console, in your profile.")
     try:
         broker = MeshThings(API_URL, args.api_key).owners.me_gateway_broker_get()
     except NotFound:

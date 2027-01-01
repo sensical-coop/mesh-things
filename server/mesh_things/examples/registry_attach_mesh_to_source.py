@@ -23,7 +23,7 @@ def main():
     args = parser.parse_args()
 
     if not args.api_key:
-        sys.exit("Please pass --api-key or set MESH_THINGS_API_KEY (see registry_create_owner.py).")
+        sys.exit("Please pass --api-key or set MESH_THINGS_API_KEY. You can create a key in the console, in your profile.")
     if not args.mesh_id:
         sys.exit("Please pass --mesh-id or set MESH_ID (see registry_create_mesh.py).")
     if not args.detach and not args.source_id:

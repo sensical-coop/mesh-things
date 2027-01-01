@@ -57,7 +57,7 @@ class ApiKeyTests(ApiKeyTestCase):
 
         listed = self.client.get(URL, **self.auth_headers(self.owner)).json()
 
-        self.assertEqual([key["name"] for key in listed], ["Laptop", "Sign-up key"])
+        self.assertEqual([key["name"] for key in listed], ["Laptop", "Test key"])
         self.assertEqual(listed[0], {k: v for k, v in created.items() if k != "api_key"})
 
     def test_revoking_a_key_stops_that_key_only(self):

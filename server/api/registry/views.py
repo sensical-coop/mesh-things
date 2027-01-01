@@ -149,7 +149,6 @@ from .serializers import (
     OwnerResetPasswordSerializer,
     OwnerRoleSerializer,
     OwnerUpdateSerializer,
-    OwnerWithApiKeySerializer,
     PostprocessingBackfillSerializer,
     PostprocessingBlueprintCreateSerializer,
     PostprocessingBlueprintSerializer,
@@ -338,15 +337,14 @@ class OwnerListCreateView(APIView):
         owners = Owner.objects.all()
         return Response(_owner_serializer_for(request)(owners, many=True).data)
 
-    @extend_schema(request=OwnerCreateSerializer, responses={201: OwnerWithApiKeySerializer})
+    @extend_schema(request=OwnerCreateSerializer, responses={201: OwnerReadSerializer})
     def post(self, request):
-        """Register an owner, sign it in and return its API key.
+        """Register an owner and sign it in with a session cookie.
 
-        Signing up accepts the current account terms, which are recorded. The
-        key is for scripts and never expires. It is shown in this response only
-        and cannot be retrieved again. A browser uses the session cookie set by
-        this response instead. A new owner stays inactive until its email
-        address is verified, and until then can only reach its own account.
+        Signing up accepts the current account terms, which are recorded. A new
+        owner stays inactive until its email address is verified, and until then
+        can only reach its own account. Signing up does not return an API key:
+        keys for scripts can be created once the address is verified.
 
         Args:
             terms_version: The `version` of the account terms accepted, as
@@ -371,8 +369,6 @@ class OwnerListCreateView(APIView):
                     email_verification_token_hash=hash_api_key(verification_token),
                     email_verification_sent_at=timezone.now(),
                 )
-                # api_key is never persisted or retrievable again
-                _, owner.api_key = ApiKey.issue(owner, "Sign-up key")
                 record_acceptance(TermsKind.ACCOUNT, owner, serializer.validated_data["terms_locale"])
         except IntegrityError:
             raise Conflict(f"Owner with email {serializer.validated_data['email']} already exists")
@@ -382,7 +378,7 @@ class OwnerListCreateView(APIView):
         except Exception as e:
             # Signup already succeeded, resend-verification can recover.
             log.warning("verification_email_send_failed", owner_id=str(owner.id), error=str(e))
-        return Response(OwnerWithApiKeySerializer(owner).data, status=status.HTTP_201_CREATED)
+        return Response(OwnerReadSerializer(owner).data, status=status.HTTP_201_CREATED)
 
 
 class OwnerVerifyEmailView(APIView):

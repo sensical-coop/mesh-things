@@ -19,7 +19,7 @@ The scripts read their settings from these environment variables, so you only ne
 | Variable | Description |
 |---|---|
 | `MESH_THINGS_URL` | The address of your instance. Defaults to `http://localhost`, a local stack started with `docker compose`. |
-| `MESH_THINGS_API_KEY` | Your API key. You receive it when you sign up with `registry_create_owner.py`, or create one with `registry_api_keys.py` or in the console. |
+| `MESH_THINGS_API_KEY` | Your API key. You create your first one in the console, in your profile, once your email address is verified. With a key that does not expire, you can create more with `registry_api_keys.py`. |
 | `SUPERUSER_API_KEY` | A superuser's key, only needed for the few scripts that manage the instance. |
 
 ## Reading data
@@ -123,7 +123,8 @@ A mesh holds the channel name and key that every device on your Meshtastic netwo
 The channel key (`psk_b64`) and the devices' admin keys (`admin_keys_b64`) are only shown to the mesh's owner and to superusers.
 
 ```bash
-# 1. Create your account. This prints an API key to export.
+# 1. Create your account, and open the link that you receive by email. Then create an API key
+#    in the console, in your profile, and export it.
 #    If your instance does not ask for terms, you can leave out --show-terms and --accept-terms.
 python3 registry_create_owner.py --show-terms
 python3 registry_create_owner.py --accept-terms --name "Alice" --email alice@example.com
