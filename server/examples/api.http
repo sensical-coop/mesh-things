@@ -1,0 +1,942 @@
+### Requests to the Mesh Things API, for VS Code's REST Client (humao.rest-client) or a compatible client.
+# Run them from top to bottom the first time: many use the response of an earlier one.
+# The first API key cannot be created here. Run "Create owner" and "Verify email", then create
+# a key in your profile in the console and paste it into @apiKey.
+# The requests create, change and delete data, so use them on a test instance.
+
+@registryUrl = http://localhost:8090
+@readingsUrl = http://localhost:8091
+
+@ownerName = Example Owner
+@ownerEmail = owner@example.com
+@apiKey = paste-api-key-from-your-profile-here
+@superuserApiKey = paste-superuser-api-key-here
+@verificationToken = paste-token-from-the-verification-email-here
+@resetToken = paste-token-from-the-password-reset-email-here
+
+@meshChannelId = TestChan
+# Base64 of 16 or 32 bytes. These are example keys: generate your own.
+@meshPsk = AAECAwQFBgcICQoLDA0ODw==
+@newMeshPsk = Dw4NDAsKCQgHBgUEAwIBAA==
+@adminKey = AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+@gatewayId = 111222333
+@nodeId = 111222334
+@environmentVariantId = paste-telemetry-variant-id-here
+@airQualityVariantId = paste-telemetry-variant-id-here
+
+
+### ================= Health =================
+
+### registry health
+GET {{registryUrl}}/health
+
+### readings health
+GET {{readingsUrl}}/health
+
+
+### ================= Owners =================
+
+### Account terms - signing up accepts them, so read them first (no auth)
+# @name accountTerms
+GET {{registryUrl}}/terms?locale=en
+
+### Create owner (signup) - starts unverified, signed in with a session cookie. It returns no
+# API key: create one in the console's profile and paste it into @apiKey above.
+# @name signup
+POST {{registryUrl}}/owners
+Content-Type: application/json
+
+{
+  "name": "{{ownerName}}",
+  "email": "{{ownerEmail}}",
+  "password": "Correct-Horse-Battery-42",
+  "terms_version": "{{accountTerms.response.body.$.version}}",
+  "terms_locale": "en"
+}
+
+### Accept changed account terms - they never lapse, so this pauses or resumes nothing
+POST {{registryUrl}}/owners/me/terms-acceptance
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "terms_version": "{{accountTerms.response.body.$.version}}"
+}
+
+### Resend verification email (3/hour per owner). Once verified, this does nothing.
+# Before that there is no key yet, so use the console, which works with an unverified account.
+POST {{registryUrl}}/owners/me/resend-verification
+Authorization: Bearer {{apiKey}}
+
+### Verify email - paste the token from the email into @verificationToken above first
+GET {{registryUrl}}/owners/verify-email?token={{verificationToken}}
+
+### Log in with a password - sets a session cookie, also for an unverified owner
+# (is_active false). 10 attempts a minute per email and source IP, then 429.
+POST {{registryUrl}}/owners/login
+Content-Type: application/json
+
+{
+  "email": "{{ownerEmail}}",
+  "password": "Correct-Horse-Battery-42"
+}
+
+### Request a password reset link (always 200)
+POST {{registryUrl}}/owners/request-password-reset
+Content-Type: application/json
+
+{
+  "email": "{{ownerEmail}}"
+}
+
+### Reset the password - paste the token from the email into @resetToken above first
+POST {{registryUrl}}/owners/reset-password
+Content-Type: application/json
+
+{
+  "token": "{{resetToken}}",
+  "new_password": "Correct-Horse-Battery-42"
+}
+
+### List owners (public directory, no auth, no email)
+GET {{registryUrl}}/owners
+
+### Get one owner by id (public, no email)
+GET {{registryUrl}}/owners/{{signup.response.body.$.id}}
+
+### My own record on the public detail route, with my email address and account status
+GET {{registryUrl}}/owners/{{signup.response.body.$.id}}
+Authorization: Bearer {{apiKey}}
+
+### List owners as a superuser - the full record of every owner (superuser key)
+GET {{registryUrl}}/owners
+Authorization: Bearer {{superuserApiKey}}
+
+### Get my own profile - the same full record, plus the devices I may access
+GET {{registryUrl}}/owners/me
+Authorization: Bearer {{apiKey}}
+
+### Update my profile - changing email resets verification and sends a new link
+PUT {{registryUrl}}/owners/me
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "name": "Test Owner Renamed"
+}
+
+### Opt in to emails about my sources and sinks (both off by default; superusers always get busy-source emails)
+PUT {{registryUrl}}/owners/me
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "status_alerts_enabled": true,
+  "source_rate_alerts_enabled": true
+}
+
+### List my API keys - their names and dates, never the keys
+GET {{registryUrl}}/owners/me/api-keys
+Authorization: Bearer {{apiKey}}
+
+### Create another API key - shown in this response only. expires_in is 24h, 7d, 30d or never
+# @name createApiKey
+POST {{registryUrl}}/owners/me/api-keys
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "name": "Weekly report",
+  "expires_in": "30d"
+}
+
+### Revoke that key - it stops working immediately
+DELETE {{registryUrl}}/owners/me/api-keys/{{createApiKey.response.body.$.id}}
+Authorization: Bearer {{apiKey}}
+
+### Devices I can see. With ?owned=true, only those on my own meshes
+GET {{registryUrl}}/owners/me/devices
+Authorization: Bearer {{apiKey}}
+
+### Delete my own account (cascades to meshes/devices) - careful, destructive
+# DELETE {{registryUrl}}/owners/me
+# Authorization: Bearer {{apiKey}}
+
+
+### ================= Plans =================
+# An instance can leave its plans without effect: limits_enabled is then false.
+
+### The plans and their limits
+GET {{registryUrl}}/plans
+Authorization: Bearer {{apiKey}}
+
+### My plan, its limits and how much of each I use
+GET {{registryUrl}}/owners/me/plan
+Authorization: Bearer {{apiKey}}
+
+### Ask for a plan, from 1 to 36 months - every superuser is emailed
+# @name planRequest
+POST {{registryUrl}}/owners/me/plan-request
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "plan": "medium",
+  "reason": "A second mesh for the school",
+  "months": 12
+}
+
+### My latest plan request
+GET {{registryUrl}}/owners/me/plan-request
+Authorization: Bearer {{apiKey}}
+
+### Pending plan requests (superuser key)
+GET {{registryUrl}}/plan-requests
+Authorization: Bearer {{superuserApiKey}}
+
+### Approve the request (superuser key) - or "reject"
+PUT {{registryUrl}}/plan-requests/{{planRequest.response.body.$.id}}
+Content-Type: application/json
+Authorization: Bearer {{superuserApiKey}}
+
+{
+  "decision": "approve",
+  "note": "Enjoy it",
+  "months": 12
+}
+
+### Start the approved plan - its months count from now
+POST {{registryUrl}}/owners/me/plan-request/start
+Authorization: Bearer {{apiKey}}
+
+### Or put an owner on a plan directly, with limits of their own (superuser key)
+PUT {{registryUrl}}/owners/{{signup.response.body.$.id}}/plan
+Content-Type: application/json
+Authorization: Bearer {{superuserApiKey}}
+
+{
+  "plan": "medium",
+  "max_active_devices": 80,
+  "note": "Agreed by email",
+  "months": 12
+}
+
+### Accounts that reached a limit of their plan (superuser key)
+GET {{registryUrl}}/plan-limit-hits
+Authorization: Bearer {{superuserApiKey}}
+
+
+### ================= Meshes =================
+# A verified owner is needed.
+
+### Meshtastic protocol versions a mesh can be declared on
+GET {{registryUrl}}/protocols
+Authorization: Bearer {{apiKey}}
+
+### Mesh terms - a mesh on the default broker needs them accepted
+# @name meshTerms
+GET {{registryUrl}}/meshes/terms?locale=en
+Authorization: Bearer {{apiKey}}
+
+### Create a mesh
+# @name createMesh
+POST {{registryUrl}}/meshes
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "channel_id": "{{meshChannelId}}",
+  "psk_b64": "{{meshPsk}}",
+  "label": "Test mesh",
+  "protocol": "2.7",
+  "terms_version": "{{meshTerms.response.body.$.version}}",
+  "terms_locale": "en"
+}
+
+### Renew the mesh terms - resumes a paused mesh and cancels its deletion
+POST {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}/terms-acceptance
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "terms_version": "{{meshTerms.response.body.$.version}}"
+}
+
+### List my meshes
+GET {{registryUrl}}/meshes
+Authorization: Bearer {{apiKey}}
+
+### Get one mesh
+GET {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}
+Authorization: Bearer {{apiKey}}
+
+### Change the mesh's PSK, after changing it on the radios
+PUT {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "psk_b64": "{{newMeshPsk}}"
+}
+
+### List the devices of this mesh, gateways included
+GET {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}/devices
+Authorization: Bearer {{apiKey}}
+
+### Make the mesh public - readable by anyone, writes stay with the owner
+PUT {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "is_public": true
+}
+
+### Public meshes, no credentials - public fields only
+GET {{registryUrl}}/meshes
+
+### The allowed devices of a public mesh, no credentials
+GET {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}/devices
+
+### Delete the mesh (cascades to every device on it) - careful, destructive
+# DELETE {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}
+# Authorization: Bearer {{apiKey}}
+
+
+### ================= Sources (remote MQTT brokers) =================
+# Every source route needs an operator's key, and operators only see the sources they
+# created. A superuser grants the role with the requests below. Topics the instance
+# blocks (# by default) answer 400.
+
+### Ask to become an operator - every superuser is emailed
+# @name operatorRequest
+POST {{registryUrl}}/owners/me/operator-request
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "reason": "I run the regional broker for our community"
+}
+
+### My latest operator request
+GET {{registryUrl}}/owners/me/operator-request
+Authorization: Bearer {{apiKey}}
+
+### Pending operator requests (superuser key)
+GET {{registryUrl}}/operator-requests
+Authorization: Bearer {{superuserApiKey}}
+
+### Approve the request (superuser key) - or "reject"
+PUT {{registryUrl}}/operator-requests/{{operatorRequest.response.body.$.id}}
+Content-Type: application/json
+Authorization: Bearer {{superuserApiKey}}
+
+{
+  "decision": "approve",
+  "note": "Welcome aboard"
+}
+
+### Or make an owner an operator directly (superuser key)
+PUT {{registryUrl}}/owners/{{signup.response.body.$.id}}
+Content-Type: application/json
+Authorization: Bearer {{superuserApiKey}}
+
+{
+  "role": "operator"
+}
+
+### The source terms - every statement must be accepted before creating a source
+# @name sourceTerms
+GET {{registryUrl}}/sources/terms?locale=en
+Authorization: Bearer {{apiKey}}
+
+### Create a source - the login is the one Meshtastic publishes for its public broker
+# @name createSource
+POST {{registryUrl}}/sources
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "label": "public meshtastic, EU",
+  "server": "mqtt.meshtastic.org:1883",
+  "ssl": false,
+  "username": "meshdev",
+  "password": "large4cats",
+  "topic": "msh/EU_868/2/e/{{meshChannelId}}/#",
+  "terms_version": "{{sourceTerms.response.body.$.version}}",
+  "terms_locale": "en"
+}
+
+### Renew the terms - restarts a paused source and cancels its meshes' deletion
+POST {{registryUrl}}/sources/{{createSource.response.body.$.id}}/terms-acceptance
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "terms_version": "{{sourceTerms.response.body.$.version}}"
+}
+
+### Scheduled deletions of stored readings (superuser key)
+GET {{registryUrl}}/data-deletions?status=all
+Authorization: Bearer {{superuserApiKey}}
+
+### List sources
+GET {{registryUrl}}/sources
+Authorization: Bearer {{apiKey}}
+
+### Get one source, with the live status of its bridge
+GET {{registryUrl}}/sources/{{createSource.response.body.$.id}}
+Authorization: Bearer {{apiKey}}
+
+### Restart a source that is connected but receives nothing. 409 if it is paused
+POST {{registryUrl}}/sources/{{createSource.response.body.$.id}}/restart
+Authorization: Bearer {{apiKey}}
+
+### Attach the mesh to the source - its gateways are then only accepted through it
+PUT {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "source_id": "{{createSource.response.body.$.id}}"
+}
+
+### Meshes on the source
+GET {{registryUrl}}/meshes?source_id={{createSource.response.body.$.id}}
+Authorization: Bearer {{apiKey}}
+
+### Move the mesh back to the instance's own broker
+PUT {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "source_id": null
+}
+
+### Delete the source - 409 while meshes are attached
+# DELETE {{registryUrl}}/sources/{{createSource.response.body.$.id}}
+# Authorization: Bearer {{apiKey}}
+
+
+### ================= Sinks (readings sent to a third party over MQTT) =================
+# Operators only. Every route answers 404 on an instance without sinks.
+
+### The sink terms
+# @name sinkTerms
+GET {{registryUrl}}/sinks/terms?locale=en
+Authorization: Bearer {{apiKey}}
+
+### Create a sink - the consumer's password is in this response only. sink_consume.py reads it
+# @name createSink
+POST {{registryUrl}}/sinks
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "label": "City council",
+  "streams": ["decoded", "alarms"],
+  "mesh_ids": ["{{createMesh.response.body.$.id}}"],
+  "terms_version": "{{sinkTerms.response.body.$.version}}",
+  "terms_locale": "en"
+}
+
+### List my sinks, with the consumers connected to each
+GET {{registryUrl}}/sinks
+Authorization: Bearer {{apiKey}}
+
+### Issue a new password - disconnects its consumers
+POST {{registryUrl}}/sinks/{{createSink.response.body.$.id}}/credentials
+Authorization: Bearer {{apiKey}}
+
+### Detach every mesh from the sink
+PUT {{registryUrl}}/sinks/{{createSink.response.body.$.id}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "mesh_ids": []
+}
+
+### Delete the sink - 409 while meshes or devices are attached
+# DELETE {{registryUrl}}/sinks/{{createSink.response.body.$.id}}
+# Authorization: Bearer {{apiKey}}
+
+
+### ================= Devices: gateways =================
+# Two allowed gateways cannot share a node number: see how to move one below. Only the
+# owner of the mesh can register a gateway.
+
+### The broker and login a gateway sends its traffic with. 404 when the instance has none
+GET {{registryUrl}}/owners/me/gateway-broker
+Authorization: Bearer {{apiKey}}
+
+### Register a gateway on the mesh above. Its traffic is decoded from then on
+# @name createGateway
+POST {{registryUrl}}/devices
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "node_id": {{gatewayId}},
+  "mesh_id": "{{createMesh.response.body.$.id}}",
+  "is_gateway": true,
+  "label": "office gateway"
+}
+
+### List my gateway devices (both allowed and rejected)
+GET {{registryUrl}}/devices?is_gateway=true
+Authorization: Bearer {{apiKey}}
+
+### List gateway devices filtered by mesh and/or allow status
+GET {{registryUrl}}/devices?mesh_id={{createMesh.response.body.$.id}}&is_gateway=true&is_allowed=true
+Authorization: Bearer {{apiKey}}
+
+### Search, sort and read a page of devices - results, count, next and previous
+GET {{registryUrl}}/devices?search=office&ordering=-last_seen&limit=50&offset=0
+Authorization: Bearer {{apiKey}}
+
+### Devices that reported any of these telemetry variants (ids from GET /telemetry-variants).
+# telemetry_variant__all and telemetry_variant__none match all or none of them
+GET {{registryUrl}}/devices?telemetry_variant={{environmentVariantId}},{{airQualityVariantId}}
+Authorization: Bearer {{apiKey}}
+
+### The same filter on one mesh's devices
+GET {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}/devices?telemetry_variant__none={{environmentVariantId}}
+Authorization: Bearer {{apiKey}}
+
+### Get one device
+GET {{registryUrl}}/devices/{{createGateway.response.body.$.uuid}}
+Authorization: Bearer {{apiKey}}
+
+### Change a gateway's label (its node number and mesh are fixed)
+PUT {{registryUrl}}/devices/{{createGateway.response.body.$.uuid}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "label": "renamed gateway"
+}
+
+### --- Move a gateway to another mesh, and keep its history ---
+
+### Step 1: reject the gateway - stops decoding, keeps the row
+PUT {{registryUrl}}/devices/{{createGateway.response.body.$.uuid}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "is_allowed": false
+}
+
+### Step 2: create the second mesh
+# @name createMeshB
+POST {{registryUrl}}/meshes
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "channel_id": "SecondChan",
+  "psk_b64": "{{newMeshPsk}}",
+  "terms_version": "{{meshTerms.response.body.$.version}}"
+}
+
+### Step 3: register the same node number on the new mesh (409 while the first is allowed)
+POST {{registryUrl}}/devices
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "node_id": {{gatewayId}},
+  "mesh_id": "{{createMeshB.response.body.$.id}}",
+  "is_gateway": true,
+  "label": "moved gateway"
+}
+
+### Delete a gateway - careful, destructive
+# DELETE {{registryUrl}}/devices/{{createGateway.response.body.$.uuid}}
+# Authorization: Bearer {{apiKey}}
+
+
+### ================= Devices: nodes (admin keys) =================
+# Nodes are registered on their own when their first packet is decoded.
+
+### Pre-register a node's admin keys on the mesh above
+# @name createNode
+POST {{registryUrl}}/devices
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "node_id": {{nodeId}},
+  "mesh_id": "{{createMesh.response.body.$.id}}",
+  "is_gateway": false,
+  "admin_keys_b64": ["{{adminKey}}"],
+  "label": "test node"
+}
+
+### List my node devices
+GET {{registryUrl}}/devices?is_gateway=false
+Authorization: Bearer {{apiKey}}
+
+### Get one node device
+GET {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}
+Authorization: Bearer {{apiKey}}
+
+### Update a node's label. A list of admin keys would replace the whole list
+PUT {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "label": "renamed node"
+}
+
+### Reject a node - its packets are discarded from then on
+PUT {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "is_allowed": false
+}
+
+### Allow it again
+PUT {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "is_allowed": true
+}
+
+### Delete a node - careful, destructive
+# DELETE {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}
+# Authorization: Bearer {{apiKey}}
+
+
+### ================= Catalog: measurements and telemetry variants =================
+# Any verified owner can read it, and only superusers change it. A telemetry variant is a
+# Meshtastic message type, such as "telemetry:environment_metrics", not a sensor model.
+
+### List measurement types, with the unit of each
+GET {{registryUrl}}/measurements
+Authorization: Bearer {{apiKey}}
+
+### Filter: ?kind= (namespace before the colon), ?payload_kind= (exact), ?field_name=
+GET {{registryUrl}}/measurements?kind=computed
+Authorization: Bearer {{apiKey}}
+
+### The fields of one telemetry type
+GET {{registryUrl}}/measurements?payload_kind=telemetry:environment_metrics
+Authorization: Bearer {{apiKey}}
+
+### The telemetry types a device reports
+GET {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}/telemetry-variants
+Authorization: Bearer {{apiKey}}
+
+### The channels it has
+GET {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}/measurements
+Authorization: Bearer {{apiKey}}
+
+### List telemetry variants
+# @name listTelemetryVariants
+GET {{registryUrl}}/telemetry-variants
+Authorization: Bearer {{apiKey}}
+
+### List the fields a telemetry variant carries, and their detector defaults
+GET {{registryUrl}}/telemetry-variants/{{listTelemetryVariants.response.body.$[?(@.payload_kind=='telemetry:environment_metrics')].id}}/measurements
+Authorization: Bearer {{apiKey}}
+
+
+### ================= Alarms =================
+# A channel takes up to 10 alarms, and so does the device as a whole.
+
+### What an alarm can check, and the settings each check needs
+GET {{registryUrl}}/detectors
+Authorization: Bearer {{apiKey}}
+
+### Alarm on a channel above or below a limit - the device must have reported the channel
+# @name createAlarm
+POST {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}/alarm-rules
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "channel": "environment_metrics.temperature",
+  "detector": "range",
+  "name": "Greenhouse too warm",
+  "severity": "warning",
+  "valid_min": 2,
+  "valid_max": 35
+}
+
+### Alarm when the whole device is silent for two hours
+POST {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}/alarm-rules
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "detector": "absence",
+  "severity": "critical",
+  "duration_seconds": 7200
+}
+
+### List the device's alarms
+GET {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}/alarm-rules
+Authorization: Bearer {{apiKey}}
+
+### List the alarms of every device on the mesh
+GET {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}/alarm-rules
+Authorization: Bearer {{apiKey}}
+
+### Pause an alarm
+PUT {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}/alarm-rules/{{createAlarm.response.body.$.id}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "is_enabled": false
+}
+
+### Delete an alarm - what it raised stays in the history
+DELETE {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}/alarm-rules/{{createAlarm.response.body.$.id}}
+Authorization: Bearer {{apiKey}}
+
+
+### ================= Postprocessing =================
+# A blueprint is a reusable recipe: input slots, and ordered steps each running
+# an algorithm. Attaching it to a device binds the slots to that device's
+# channels and gives it the device's own calibration.
+
+### What algorithms are available, and which params are per-device calibration
+GET {{registryUrl}}/algorithms
+Authorization: Bearer {{apiKey}}
+
+### Create a blueprint - step "corrected" reads step "dew"'s output
+# @name createBlueprint
+POST {{registryUrl}}/postprocessing-blueprints
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "name": "weather-derived",
+  "description": "dew point, then temperature-corrected",
+  "inputs": [
+    {"slot": "temperature", "default_channel": "environment_metrics.temperature"},
+    {"slot": "humidity", "default_channel": "environment_metrics.relative_humidity"}
+  ],
+  "steps": [
+    {
+      "key": "dew",
+      "order": 0,
+      "function_name": "dew_point",
+      "inputs": {"temperature": "slot:temperature", "relative_humidity": "slot:humidity"},
+      "outputs": {"dew_point": "dew_point"}
+    },
+    {
+      "key": "corrected",
+      "order": 1,
+      "function_name": "linear_temperature_correction",
+      "inputs": {"value": "step:dew.dew_point", "temperature": "slot:temperature"},
+      "params": {"reference_temperature": 20.0},
+      "outputs": {"corrected": "dew_point_corrected"}
+    }
+  ]
+}
+
+### List my blueprints and public ones
+GET {{registryUrl}}/postprocessing-blueprints
+Authorization: Bearer {{apiKey}}
+
+### Steps are validated when written -> 400 (calibration belongs to the device)
+POST {{registryUrl}}/postprocessing-blueprints
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "name": "broken",
+  "inputs": [{"slot": "value"}],
+  "steps": [
+    {"key": "cal", "order": 0, "function_name": "offset_scale",
+     "inputs": {"value": "slot:value"}, "params": {"offset": 1.0}, "outputs": {"calibrated": "x"}}
+  ]
+}
+
+### Attach it to a device. Slots bind to the default channels the device has;
+# `problems` lists what still keeps it from being enabled.
+# @name attachBlueprint
+POST {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}/postprocessings
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{"blueprint_id": "{{createBlueprint.response.body.$.id}}"}
+
+### Calibrate this device's sensor, in force from valid_from onwards
+POST {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}/postprocessings/{{attachBlueprint.response.body.$.id}}/calibrations
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{"step_key": "corrected", "params": {"coefficient": 0.002}, "valid_from": "2026-09-01T00:00:00Z"}
+
+### Enable it - refused while any slot is unbound or a step lacks its calibration
+PUT {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}/postprocessings/{{attachBlueprint.response.body.$.id}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{"is_enabled": true}
+
+### Recompute a week of stored history (stored like live values, never alarmed on)
+POST {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}/postprocessings/{{attachBlueprint.response.body.$.id}}/backfills
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{"start": "2026-09-01T00:00:00Z", "stop": "2026-09-08T00:00:00Z"}
+
+### Backfill progress: pending -> running -> done/failed
+GET {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}/postprocessings/{{attachBlueprint.response.body.$.id}}/backfills
+Authorization: Bearer {{apiKey}}
+
+### Devices with a postprocessing attached
+GET {{registryUrl}}/devices?has_postprocessing=true
+Authorization: Bearer {{apiKey}}
+
+### How often the sensor reads and how often the radio publishes. Completeness is
+# computed from the first
+PUT {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{"reading_interval_seconds": 300, "publish_interval_seconds": 3600}
+
+### Clear both intervals
+PUT {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "reading_interval_seconds": null,
+  "publish_interval_seconds": null
+}
+
+
+### ================= Refused requests =================
+
+### Duplicate email on signup -> 409
+POST {{registryUrl}}/owners
+Content-Type: application/json
+
+{
+  "name": "Duplicate",
+  "email": "{{ownerEmail}}",
+  "password": "Correct-Horse-Battery-42",
+  "terms_version": "{{accountTerms.response.body.$.version}}"
+}
+
+### No credentials on a protected route -> 401
+GET {{registryUrl}}/owners/me
+
+### Invalid verification token -> 400
+GET {{registryUrl}}/owners/verify-email?token=not-a-real-token
+
+
+### ================= Readings =================
+# The same API key works here.
+
+### Latest readings of a device, by its registration ID
+GET {{readingsUrl}}/readings/devices/{{createNode.response.body.$.uuid}}/latest?lookback=-30d
+Authorization: Bearer {{apiKey}}
+
+### The same, by mesh and node number, which also reaches a node that is not registered
+GET {{readingsUrl}}/readings/meshes/{{createMesh.response.body.$.id}}/nodes/{{nodeId}}/latest?lookback=-30d
+Authorization: Bearer {{apiKey}}
+
+### Latest readings on a public mesh, no credentials
+GET {{readingsUrl}}/readings/devices/{{createNode.response.body.$.uuid}}/latest
+
+### Radio links heard on a mesh, longest first. since is 24h, 7d (default) or 30d.
+GET {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}/links?since=7d
+Authorization: Bearer {{apiKey}}
+
+### Traceroutes heard on a mesh, newest first; pass the last heard_at as `before` for more.
+GET {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}/traceroutes?limit=20
+Authorization: Bearer {{apiKey}}
+
+### Mesh traffic stats: totals, packets by portnum, busiest nodes, gateways, hops, signal.
+# range is 1h, 24h (default), 7d or 30d; no key needed on a public mesh.
+GET {{readingsUrl}}/readings/meshes/{{createMesh.response.body.$.id}}/stats?range=24h
+Authorization: Bearer {{apiKey}}
+
+### One device's packets by portnum and over time
+GET {{readingsUrl}}/readings/devices/{{createNode.response.body.$.uuid}}/traffic?range=7d
+Authorization: Bearer {{apiKey}}
+
+### One channel over the last day, as hourly averages
+GET {{readingsUrl}}/readings/devices/{{createNode.response.body.$.uuid}}?channel=device_metrics.battery_level&start=-1d&window=1h&agg=mean
+Authorization: Bearer {{apiKey}}
+
+### Latest readings of one telemetry type
+GET {{readingsUrl}}/readings/devices/{{createNode.response.body.$.uuid}}/latest?payload_kind=telemetry:device_metrics&lookback=-30d
+Authorization: Bearer {{apiKey}}
+
+### Data quality of a device over the last week
+GET {{readingsUrl}}/readings/devices/{{createNode.response.body.$.uuid}}/quality?start=-7d
+Authorization: Bearer {{apiKey}}
+
+### Alarms raised on a mesh, newest first. Pass next_before as `before` for more
+GET {{readingsUrl}}/readings/meshes/{{createMesh.response.body.$.id}}/alarms?start=-7d&repeats=false&limit=100
+Authorization: Bearer {{apiKey}}
+
+### Alarms raised on one device
+GET {{readingsUrl}}/readings/devices/{{createNode.response.body.$.uuid}}/alarms?start=-7d
+Authorization: Bearer {{apiKey}}
+
+### Number of alarms per day during the last year
+GET {{readingsUrl}}/readings/meshes/{{createMesh.response.body.$.id}}/alarms/daily
+Authorization: Bearer {{apiKey}}
+
+### Hours of each day a mesh was heard, for the last 90 days
+GET {{readingsUrl}}/readings/meshes/{{createMesh.response.body.$.id}}/uptime
+Authorization: Bearer {{apiKey}}
+
+
+### ================= Exports and archive =================
+# These answer 404 on an instance without object storage. The archive and Parquet exports
+# need the operator role, and only hold devices with archive_enabled.
+
+### Request a zip of CSV files - both days are included
+# @name createExport
+POST {{readingsUrl}}/readings/meshes/{{createMesh.response.body.$.id}}/exports
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "format": "csv",
+  "start": "2026-12-01",
+  "stop": "2026-12-07"
+}
+
+### Poll the export until its status is ready, then download it from url
+GET {{readingsUrl}}/readings/meshes/{{createMesh.response.body.$.id}}/exports/{{createExport.response.body.$.id}}
+Authorization: Bearer {{apiKey}}
+
+### My exports of every mesh
+GET {{readingsUrl}}/readings/exports
+Authorization: Bearer {{apiKey}}
+
+### Archive a device from now on
+PUT {{registryUrl}}/devices/{{createNode.response.body.$.uuid}}
+Content-Type: application/json
+Authorization: Bearer {{apiKey}}
+
+{
+  "archive_enabled": true
+}
+
+### Archived files of a mesh
+GET {{readingsUrl}}/readings/archive/meshes/{{createMesh.response.body.$.id}}?start=2026-12-01&stop=2026-12-07
+Authorization: Bearer {{apiKey}}
+
+### Temporary S3 credentials for the mesh's archive - the secret is in this response only
+POST {{readingsUrl}}/readings/archive/meshes/{{createMesh.response.body.$.id}}/credentials
+Authorization: Bearer {{apiKey}}
