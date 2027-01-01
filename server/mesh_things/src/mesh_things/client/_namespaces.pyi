@@ -491,13 +491,12 @@ class OperatorRequests:
 
 class Owners:
     def create(self, *, body: dict[str, Any]) -> Any:
-        """Register an owner, sign it in and return its API key.
+        """Register an owner and sign it in with a session cookie.
 
-        Signing up accepts the current account terms, which are recorded. The
-        key is for scripts and never expires. It is shown in this response only
-        and cannot be retrieved again. A browser uses the session cookie set by
-        this response instead. A new owner stays inactive until its email
-        address is verified, and until then can only reach its own account.
+        Signing up accepts the current account terms, which are recorded. A new
+        owner stays inactive until its email address is verified, and until then
+        can only reach its own account. Signing up does not return an API key:
+        keys for scripts can be created once the address is verified.
 
         Args:
             terms_version: The `version` of the account terms accepted, as
@@ -2005,13 +2004,12 @@ class AsyncOperatorRequests:
 
 class AsyncOwners:
     async def create(self, *, body: dict[str, Any]) -> Any:
-        """Register an owner, sign it in and return its API key.
+        """Register an owner and sign it in with a session cookie.
 
-        Signing up accepts the current account terms, which are recorded. The
-        key is for scripts and never expires. It is shown in this response only
-        and cannot be retrieved again. A browser uses the session cookie set by
-        this response instead. A new owner stays inactive until its email
-        address is verified, and until then can only reach its own account.
+        Signing up accepts the current account terms, which are recorded. A new
+        owner stays inactive until its email address is verified, and until then
+        can only reach its own account. Signing up does not return an API key:
+        keys for scripts can be created once the address is verified.
 
         Args:
             terms_version: The `version` of the account terms accepted, as

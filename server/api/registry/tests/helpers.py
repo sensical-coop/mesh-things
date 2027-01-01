@@ -8,7 +8,7 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from registry import broker_hosts, data_store, decoder_state, emqx_client, kafka_publisher
-from registry.models import Owner, OwnerRole, TermsKind
+from registry.models import ApiKey, Owner, OwnerRole, TermsKind
 from registry.terms import VERSIONS
 
 # Signing up accepts the account terms, and a mesh on the default broker its mesh terms.
@@ -59,7 +59,7 @@ class RegistryTestCase(APITestCase):
     DEFAULT_PASSWORD = "Correct-Horse-Battery-42"
 
     def create_owner(self, name="Test Owner", email="owner@example.com", password=None) -> dict:
-        """Signs up then marks verified directly in the DB"""
+        """Signs up, then marks verified and issues an API key directly in the DB"""
         resp = self.client.post(
             "/owners",
             {**SIGNUP_TERMS, "name": name, "email": email, "password": password or self.DEFAULT_PASSWORD},
@@ -75,6 +75,7 @@ class RegistryTestCase(APITestCase):
         o.save(update_fields=["is_active", "email_verified_at"])
         body["is_active"] = True
         body["email_verified_at"] = o.email_verified_at.isoformat()
+        _, body["api_key"] = ApiKey.issue(o, "Test key")
         return body
 
     @staticmethod

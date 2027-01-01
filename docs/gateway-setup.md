@@ -4,8 +4,9 @@ Pasos para que un nodo Meshtastic publique su malla en Mesh Things por MQTT: cre
 
 ## 1. Cuenta
 
-1. Regístrate (`POST /owners`). La API key se muestra una sola vez: guárdala.
+1. Regístrate en la consola.
 2. Verifica el email. Sin verificar, la plataforma no entrega las credenciales del broker (`403`).
+3. Crea una API key en tu perfil. Se muestra una sola vez: guárdala.
 
 ## 2. Crear la malla en la consola
 

@@ -468,15 +468,6 @@ class PlanRequestAdminSerializer(PlanRequestSerializer):
         read_only_fields = fields
 
 
-class OwnerWithApiKeySerializer(OwnerReadSerializer):
-    """In POST /owners"""
-
-    api_key = serializers.CharField(read_only=True)
-
-    class Meta(OwnerReadSerializer.Meta):
-        fields = OwnerReadSerializer.Meta.fields + ["api_key"]
-
-
 API_KEY_LIFETIMES = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30), "never": None}
 
 

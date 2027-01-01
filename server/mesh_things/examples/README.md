@@ -19,7 +19,7 @@ The scripts read their settings from these environment variables, so you only ne
 | Variable | Description |
 |---|---|
 | `MESH_THINGS_URL` | The address of your instance. Defaults to `http://localhost`, a local stack started with `docker compose`. |
-| `MESH_THINGS_API_KEY` | Your API key. You receive it when you sign up with `registry_create_owner.py`, or create one with `registry_api_keys.py` or in the console. |
+| `MESH_THINGS_API_KEY` | Your API key. You create your first one in the console, in your profile, once your email address is verified. With a key that does not expire, you can create more with `registry_api_keys.py`. |
 | `SUPERUSER_API_KEY` | A superuser's key, only needed for the few scripts that manage the instance. |
 
 ## Reading data
@@ -116,6 +116,23 @@ python3 registry_api_keys.py --revoke <key id>
 
 A key that expires can do most of what your account can. It cannot create or revoke keys, change your email address or password, or issue credentials for a sink.
 
+### Your first key on a local stack
+
+The local stack does not include the console or send real emails, so you verify your address and create your first key with the API. Your instance writes the verification email to the registry's log, or to MailHog at `http://localhost:8025` if you set `REGISTRY__EMAIL_BACKEND` to the SMTP backend. Copy the token from the link in it, which is the part between `token=` and any `&`:
+
+```bash
+docker logs registry-api 2>&1 | grep 'token='
+curl "http://localhost/owners/verify-email?token=<token>"
+
+# Sign in, then create a key. It is shown once.
+curl -s -o /dev/null -c cookies.txt http://localhost/owners/csrf-cookie
+curl -s -b cookies.txt -c cookies.txt http://localhost/owners/login \
+  -H "Content-Type: application/json" -d '{"email": "alice@example.com", "password": "<password>"}'
+curl -s -b cookies.txt http://localhost/owners/me/api-keys \
+  -H "X-CSRFToken: $(awk '$6 == "csrftoken" {print $7}' cookies.txt)" \
+  -H "Content-Type: application/json" -d '{"name": "Local", "expires_in": "never"}'
+```
+
 ## Setting up a mesh
 
 A mesh holds the channel name and key that every device on your Meshtastic network shares. Each device on it is either a gateway, a node that relays traffic to the broker, or a regular node. The instance decodes a mesh's traffic once its gateway is registered. The other nodes appear on their own the first time one of their packets is decoded.
@@ -123,7 +140,9 @@ A mesh holds the channel name and key that every device on your Meshtastic netwo
 The channel key (`psk_b64`) and the devices' admin keys (`admin_keys_b64`) are only shown to the mesh's owner and to superusers.
 
 ```bash
-# 1. Create your account. This prints an API key to export.
+# 1. Create your account, and open the link that you receive by email. Then create an API key
+#    in the console, in your profile, and export it. On a local stack, which has no console,
+#    see "Your first key on a local stack" above.
 #    If your instance does not ask for terms, you can leave out --show-terms and --accept-terms.
 python3 registry_create_owner.py --show-terms
 python3 registry_create_owner.py --accept-terms --name "Alice" --email alice@example.com

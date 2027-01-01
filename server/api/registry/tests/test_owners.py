@@ -1,4 +1,4 @@
-from registry.models import Device
+from registry.models import ApiKey, Device
 
 from .helpers import SIGNUP_TERMS, RegistryTestCase
 
@@ -24,18 +24,14 @@ FULL_FIELDS = [
 
 
 class OwnerDirectoryTests(RegistryTestCase):
-    def test_signup_shows_the_key_once_and_refuses_a_taken_email(self):
-        owner = self.create_owner(name="Alice", email="alice@example.com")
-        self.assertGreater(len(owner["api_key"]), 20)
+    def test_signup_issues_no_api_key_and_refuses_a_taken_email(self):
+        body = {**SIGNUP_TERMS, "name": "Alice", "email": "alice@example.com", "password": self.DEFAULT_PASSWORD}
 
-        self.assertNotIn("api_key", self.client.get(f"/owners/{owner['id']}").json())
-        self.assertNotIn("api_key", self.client.get("/owners").json()[0])
-        resp = self.client.post(
-            "/owners",
-            {**SIGNUP_TERMS, "name": "Bob", "email": "alice@example.com", "password": self.DEFAULT_PASSWORD},
-            format="json",
-        )
-        self.assertEqual(resp.status_code, 409)
+        created = self.client.post("/owners", body, format="json")
+
+        self.assertEqual(sorted(created.json()), FULL_FIELDS)
+        self.assertFalse(ApiKey.objects.exists())
+        self.assertEqual(self.client.post("/owners", body, format="json").status_code, 409)
         self.assertEqual(self.client.get("/owners/00000000-0000-0000-0000-000000000000").status_code, 404)
 
     def test_each_caller_sees_the_shape_they_are_entitled_to(self):

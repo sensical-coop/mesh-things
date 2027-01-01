@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Create your account and receive your API key, after reading and accepting the account terms.
+"""Create your account, after reading and accepting the account terms.
 
-Please keep the API key it prints somewhere safe: it is shown only once. Read the
-terms first with --show-terms.
+Read the terms first with --show-terms. Once you have verified your email address, you can
+create an API key for the other examples in the console, in your profile.
 """
 import argparse
 import getpass
@@ -47,8 +47,9 @@ def main():
         "name": args.name, "email": args.email, "password": getpass.getpass("Password: "), **terms_fields(terms),
     })
     print(f"Created owner {owner['id']} ({owner['email']})")
-    print("Save this API key - it is never shown again. Export it for the other examples:")
-    print(f"  export MESH_THINGS_API_KEY={owner['api_key']}")
+    print("Please open the link we sent you by email. Then create an API key in the console, in your profile,")
+    print("and export it for the other examples:")
+    print("  export MESH_THINGS_API_KEY=...")
 
 
 if __name__ == "__main__":

@@ -27,8 +27,9 @@ class VerificationTestCase(RegistryTestCase):
     def verify(self, token):
         return self.client.get(f"/owners/verify-email?token={token}")
 
-    def resend(self, owner, **body):
-        return self.client.post("/owners/me/resend-verification", body, format="json", **self.auth_headers(owner))
+    def resend(self, **body):
+        """Uses the session that signing up opened."""
+        return self.client.post("/owners/me/resend-verification", body, format="json")
 
 
 class SignupVerificationTests(VerificationTestCase):
@@ -68,9 +69,8 @@ class SignupVerificationTests(VerificationTestCase):
 
 class VerifyEmailTests(VerificationTestCase):
     def test_verifying_opens_the_gated_routes_and_the_link_stays_valid(self):
-        owner = self.signup().json()
+        self.signup()
         token = _extract_token(mail.outbox[0])
-        headers = self.auth_headers(owner)
         mesh = {**MESH_TERMS, "channel_id": "X", "psk_b64": "AAAA"}
         gated = [
             ("post", "/meshes", mesh),
@@ -80,17 +80,17 @@ class VerifyEmailTests(VerificationTestCase):
         ]
         for method, url, body in gated:
             with self.subTest(f"{method} {url}"):
-                self.assertEqual(getattr(self.client, method)(url, body, format="json", **headers).status_code, 403)
+                self.assertEqual(getattr(self.client, method)(url, body, format="json").status_code, 403)
         # The routes an unverified owner needs stay open.
-        self.assertEqual(self.client.get("/owners/me", **headers).status_code, 200)
-        self.assertEqual(self.client.put("/owners/me", {"name": "Alice B"}, format="json", **headers).status_code, 200)
+        self.assertEqual(self.client.get("/owners/me").status_code, 200)
+        self.assertEqual(self.client.put("/owners/me", {"name": "Alice B"}, format="json").status_code, 200)
 
         self.assertEqual(self.verify(token).status_code, 200)
 
         owner_row = Owner.objects.get(email="alice@example.com")
         self.assertTrue(owner_row.is_active)
         self.assertIsNotNone(owner_row.email_verified_at)
-        self.assertEqual(self.client.post("/meshes", mesh, format="json", **headers).status_code, 201)
+        self.assertEqual(self.client.post("/meshes", mesh, format="json").status_code, 201)
         again = self.verify(token)
         self.assertEqual((again.status_code, again.json()["detail"]), (200, "Email already verified"))
 
@@ -107,34 +107,33 @@ class VerifyEmailTests(VerificationTestCase):
                 self.assertIsInstance(resp.json()["detail"], str)
 
     def test_an_unverified_owner_can_delete_their_account(self):
-        owner = self.signup().json()
+        self.signup()
 
-        self.assertEqual(self.client.delete("/owners/me", **self.auth_headers(owner)).status_code, 204)
+        self.assertEqual(self.client.delete("/owners/me").status_code, 204)
 
 
 class ResendVerificationTests(VerificationTestCase):
     def test_resending_replaces_the_token_and_does_nothing_once_verified(self):
-        owner = self.signup().json()
+        self.signup()
         old_token = _extract_token(mail.outbox[0])
-        self.client.logout()
 
-        self.assertEqual(self.resend(owner).status_code, 200)
+        self.assertEqual(self.resend().status_code, 200)
 
         new_token = _extract_token(mail.outbox[1])
         self.assertEqual(self.verify(old_token).status_code, 400)
         self.assertEqual(self.verify(new_token).status_code, 200)
-        self.assertEqual(self.resend(owner).status_code, 200)
+        self.assertEqual(self.resend().status_code, 200)
         self.assertEqual(len(mail.outbox), 2)
 
     def test_a_failed_email_is_a_502_and_resends_are_throttled(self):
-        owner = self.signup().json()
+        self.signup()
         with patch("registry.views.send_verification_email", side_effect=RuntimeError("smtp down")):
-            self.assertEqual(self.resend(owner).status_code, 502)
+            self.assertEqual(self.resend().status_code, 502)
         cache.clear()
 
         with patch.object(ResendVerificationThrottle, "rate", "2/hour", create=True):
             for status in (200, 200, 429):
-                self.assertEqual(self.resend(owner).status_code, status)
+                self.assertEqual(self.resend().status_code, status)
 
 
 class EmailChangeResetsVerificationTests(RegistryTestCase):
@@ -163,9 +162,9 @@ class ReturnPathTests(VerificationTestCase):
         self.assertNotIn("next", resp.json())
         self.assertIn("verify-email?next=%2Fstart&token=", mail.outbox[0].body)
         self.assertEqual(self.verify(_extract_token(mail.outbox[0])).status_code, 200)
-        owner = self.signup("b@example.com").json()
+        self.signup("b@example.com")
         mail.outbox.clear()
-        self.assertEqual(self.resend(owner, next="/start").status_code, 200)
+        self.assertEqual(self.resend(next="/start").status_code, 200)
         self.assertIn("verify-email?next=%2Fstart&token=", mail.outbox[0].body)
 
     def test_a_path_outside_the_allowlist_is_refused(self):
@@ -175,9 +174,9 @@ class ReturnPathTests(VerificationTestCase):
                 self.assertEqual(resp.status_code, 400)
                 self.assertIn("next", resp.json())
         self.assertEqual(len(mail.outbox), 0)
-        owner = self.signup("c@example.com").json()
+        self.signup("c@example.com")
         mail.outbox.clear()
-        self.assertEqual(self.resend(owner, next="https://evil.example").status_code, 400)
+        self.assertEqual(self.resend(next="https://evil.example").status_code, 400)
         self.assertEqual(len(mail.outbox), 0)
 
         with self.settings(FRONTEND_RETURN_PATHS=["/welcome"]):
