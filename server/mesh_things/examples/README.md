@@ -313,10 +313,10 @@ Each row keeps its decoded content in a `payload_json` column, since that conten
 
 ## Plans
 
-An instance can hold each account to a plan: how many meshes, active devices, sources and sinks it may have. Accounts start on Free, and you ask for a higher plan for a number of months, the way you ask for the operator role. Once a superuser approves it, you start it when you are ready: the months count from then, a started plan cannot be paused, and the account returns to Free when they run out. Any price is agreed with the cooperative directly.
+An instance can hold each account to a plan: how many meshes, active devices, sources and sinks it may have. Accounts start on Free, and you ask for a higher plan for a number of months, the way you ask for the operator role. Once a superuser approves it, you start it when you are ready: the months count from then, a started plan cannot be paused, and the account returns to Free when they run out. Each plan lists its price per month and per year, in euros and without VAT, or none where it is agreed with each account. Billing is arranged with the cooperative directly.
 
 ```bash
-# The plans and their limits
+# The plans, their limits and their prices
 python3 registry_plans.py --list
 
 # Your plan, and how much of each limit you use

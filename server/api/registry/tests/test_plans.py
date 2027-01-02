@@ -252,6 +252,16 @@ class PlanListTests(PlanTestCase):
             403,
         )
 
+    def test_everyone_reads_the_prices_a_superuser_sets(self):
+        self.client.patch(
+            "/plans/medium", {"monthly_price": "30.50", "yearly_price": None}, format="json", **self.auth_headers(self.admin)
+        )
+
+        prices = {p["code"]: (p["monthly_price"], p["yearly_price"]) for p in self.client.get("/plans").json()}
+        self.assertEqual(prices["medium"], ("30.50", None))
+        self.assertEqual(prices["free"], ("0.00", "0.00"))
+        self.assertEqual(prices["custom"], (None, None))
+
 
 class PlanRequestTests(PlanTestCase):
     def ask(self, plan="medium", reason="A community network in our town", months=6):
@@ -804,10 +814,11 @@ class PlanRetentionTests(PlanTestCase):
 
         self.assertEqual(data_lifecycle.enforce_plan_retention(timezone.now()), 1)
 
-    def test_values_too_large_to_compute_or_store_are_refused(self):
+    def test_values_that_cannot_be_computed_or_stored_are_refused(self):
         limits = ("max_meshes", "max_active_devices", "max_sources", "max_sinks")
         cases = [(self.client.patch, "/plans/free", {"retention_days": 1_000_000})]
         cases += [(self.client.patch, "/plans/free", {limit: 2**31}) for limit in limits]
+        cases += [(self.client.patch, "/plans/free", {"monthly_price": price}) for price in ("-1", "1000000", "1.999")]
         grant = f"/owners/{self.paying['id']}/plan"
         cases += [(self.client.put, grant, {"plan": "medium", limit: 2**31}) for limit in limits]
         for send, path, body in cases:

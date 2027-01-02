@@ -835,14 +835,14 @@ class PlanRequests:
 
 class Plans:
     def list(self) -> Any:
-        """List the plans an account can be on, and their limits, cheapest first.
+        """List the plans an account can be on, with their limits and prices, cheapest first.
 
-        Superusers also see the plans kept for grants only. Prices are agreed
-        with the cooperative, not listed here.
+        Prices are in euros, without VAT, and null where they are agreed with
+        each account. Superusers also see the plans kept for grants only.
         """
 
     def partial_update(self, plan_code: str, *, body: dict[str, Any] | None = None) -> Any:
-        """Change a plan's name, description or limits. Superusers only.
+        """Change a plan's name, description, limits or prices. Superusers only.
 
         The new limits apply to every account on the plan straight away, except
         where an account's grant sets its own. Nothing an account already holds
@@ -860,6 +860,13 @@ class Plans:
             max_sinks: Sinks per account. Null is unlimited.
             retention_days: Days of readings kept, deleted daily past that while
                 plans are enforced. Null keeps them for as long as the terms do.
+            monthly_price: Euros per month, without VAT. Null is agreed with
+                each account.
+            yearly_price: Euros for a year paid at once, without VAT. Null is
+                agreed with each account.
+            operator_monthly_price: Euros per month, without VAT, that the
+                operator role adds to the plan. Null where it is not offered at
+                a set price.
             is_public: Whether owners see the plan and can ask for it.
             sort_order: Position in the list, lowest first.
         """
@@ -2348,14 +2355,14 @@ class AsyncPlanRequests:
 
 class AsyncPlans:
     async def list(self) -> Any:
-        """List the plans an account can be on, and their limits, cheapest first.
+        """List the plans an account can be on, with their limits and prices, cheapest first.
 
-        Superusers also see the plans kept for grants only. Prices are agreed
-        with the cooperative, not listed here.
+        Prices are in euros, without VAT, and null where they are agreed with
+        each account. Superusers also see the plans kept for grants only.
         """
 
     async def partial_update(self, plan_code: str, *, body: dict[str, Any] | None = None) -> Any:
-        """Change a plan's name, description or limits. Superusers only.
+        """Change a plan's name, description, limits or prices. Superusers only.
 
         The new limits apply to every account on the plan straight away, except
         where an account's grant sets its own. Nothing an account already holds
@@ -2373,6 +2380,13 @@ class AsyncPlans:
             max_sinks: Sinks per account. Null is unlimited.
             retention_days: Days of readings kept, deleted daily past that while
                 plans are enforced. Null keeps them for as long as the terms do.
+            monthly_price: Euros per month, without VAT. Null is agreed with
+                each account.
+            yearly_price: Euros for a year paid at once, without VAT. Null is
+                agreed with each account.
+            operator_monthly_price: Euros per month, without VAT, that the
+                operator role adds to the plan. Null where it is not offered at
+                a set price.
             is_public: Whether owners see the plan and can ask for it.
             sort_order: Position in the list, lowest first.
         """

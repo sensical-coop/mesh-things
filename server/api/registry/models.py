@@ -242,7 +242,7 @@ class OperatorRequestStatus(models.TextChoices):
 
 
 class Plan(models.Model):
-    """A plan's limits per account. Null means unlimited. Prices are agreed and billed outside the platform."""
+    """A plan's limits per account and its prices. A null limit means unlimited. Billing happens outside the platform."""
 
     code = models.SlugField(max_length=32, primary_key=True)
     name = models.CharField(max_length=64)
@@ -254,6 +254,11 @@ class Plan(models.Model):
     # Readings older than this are deleted from its accounts' meshes; null keeps them for as
     # long as the terms do.
     retention_days = models.PositiveIntegerField(null=True, blank=True)
+    # In euros, without VAT; null is a price agreed with each account.
+    monthly_price = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
+    yearly_price = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
+    # What the operator role adds each month; null where the plan does not offer it at a set price.
+    operator_monthly_price = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
     # Shown in the public plan list, and open to requests; a plan kept for grants only is not.
     is_public = models.BooleanField(default=True)
     sort_order = models.PositiveSmallIntegerField(default=0)

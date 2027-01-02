@@ -2,8 +2,8 @@
 """See the plans, your own plan and usage, ask for a higher plan for some months, and start it once approved.
 
 With a superuser's key, also list and decide plan requests, grant or revoke an owner's
-plan, with limits of their own where agreed, and list the accounts held to a limit. Prices are agreed and billed with
-the cooperative directly; the API only records the plan.
+plan, with limits of their own where agreed, list the accounts held to a limit, and set a plan's price. Billing is
+arranged with the cooperative directly; the API only records the plan.
 """
 import argparse
 import os
@@ -36,7 +36,7 @@ def show_plan(plan: dict) -> None:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--api-key", default=os.environ.get("MESH_THINGS_API_KEY"))
-    parser.add_argument("--list", action="store_true", help="list the plans and their limits")
+    parser.add_argument("--list", action="store_true", help="list the plans, their limits and prices")
     parser.add_argument("--request", metavar="PLAN", help="ask for this plan (with --reason and --months)")
     parser.add_argument("--reason", help="what the plan is for, shown to superusers")
     parser.add_argument("--months", type=int, help="how long the plan lasts, 1 to 36; for --request, --approve or --grant")
@@ -49,6 +49,7 @@ def main():
     parser.add_argument("--owner-id", help="superusers: the owner to grant a plan to, or revoke it from")
     parser.add_argument("--grant", metavar="PLAN", help="superusers: put --owner-id on this plan")
     parser.add_argument("--max-devices", type=int, help="with --grant, active devices for this owner alone")
+    parser.add_argument("--set-price", nargs=2, metavar=("PLAN", "EUROS"), help="superusers: set a plan's monthly price")
     parser.add_argument("--revoke", action="store_true", help="superusers: return --owner-id to Free")
     args = parser.parse_args()
     if not args.api_key:
@@ -60,8 +61,12 @@ def main():
             limits = [plan[f"max_{k}"] for k in ("meshes", "active_devices", "sources", "sinks")]
             shown = ["unlimited" if v is None else v for v in limits]
             kept = f"{plan['retention_days']} days" if plan["retention_days"] else "as long as the terms"
-            print(f"{plan['code']:8} {plan['name']:8} meshes {shown[0]}, devices {shown[1]}, "
+            price = f"{plan['monthly_price']} euros a month" if plan["monthly_price"] else "by agreement"
+            print(f"{plan['code']:8} {plan['name']:8} {price}, meshes {shown[0]}, devices {shown[1]}, "
                   f"sources {shown[2]}, sinks {shown[3]}, readings kept {kept}")
+    elif args.set_price:
+        plan = api.plans.partial_update(args.set_price[0], body={"monthly_price": args.set_price[1]})
+        print(f"{plan['name']}: {plan['monthly_price']} euros a month")
     elif args.request:
         if not args.reason or not args.months:
             sys.exit("Pass --reason and --months with --request")

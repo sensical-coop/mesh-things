@@ -305,12 +305,27 @@ class PlanSerializer(serializers.ModelSerializer):
             "plan, in the time-series store and the archive. Null keeps them for as long as the terms do."
         ),
     )
+    monthly_price = serializers.DecimalField(
+        max_digits=8, decimal_places=2, min_value=0, allow_null=True, required=False,
+        help_text="Euros per month, without VAT. Null is agreed with each account.",
+    )
+    yearly_price = serializers.DecimalField(
+        max_digits=8, decimal_places=2, min_value=0, allow_null=True, required=False,
+        help_text="Euros for a year paid at once, without VAT. Null is agreed with each account.",
+    )
+    operator_monthly_price = serializers.DecimalField(
+        max_digits=8, decimal_places=2, min_value=0, allow_null=True, required=False,
+        help_text=(
+            "Euros per month, without VAT, that the operator role adds to the plan. Null where it is not "
+            "offered at a set price."
+        ),
+    )
 
     class Meta:
         model = Plan
         fields = [
             "code", "name", "description", "max_meshes", "max_active_devices", "max_sources", "max_sinks",
-            "retention_days",
+            "retention_days", "monthly_price", "yearly_price", "operator_monthly_price",
             "is_public", "sort_order",
         ]
         read_only_fields = ["code"]
