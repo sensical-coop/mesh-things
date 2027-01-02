@@ -15,7 +15,7 @@
 		header Content-Type application/json
 		respond `{
   "name": "Mesh Things",
-  "description": "Owners, meshes, devices, measurements, and readings",
+  "description": "Owners, meshes, devices, measurements, readings, and alarms",
   "schema": "/schema",
   "docs": "/docs",
   "health": "/health",
