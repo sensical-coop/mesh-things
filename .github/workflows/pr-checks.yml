@@ -26,6 +26,15 @@ jobs:
       - if: always()
         run: docker compose down -v
 
+  release-version:
+    name: The version is new
+    # Only the release pull request needs one.
+    if: github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/release-version.sh
+
   client-schema:
     runs-on: ubuntu-latest
     steps:

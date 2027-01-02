@@ -90,6 +90,18 @@ Only when the mesh-things version changes: tag `mesh-things-v<version>` once thi
 
 For stacked pull requests, open the comment by naming the pull request it builds on, and list only what this one adds. The last pull request in a stack can add a combined section for deploying the whole stack at once.
 
+## Versions
+
+The API, the pipeline and the quality worker share one version, in `VERSION`, which follows [Semantic Versioning](https://semver.org). Every release raises it. Do it in a pull request into `develop`, before you open the one into `main`, whose checks fail if that version is already released. The mesh-things package has a version of its own (see [Releasing mesh-things](#releasing-mesh-things)), and so do the web and the docs.
+
+| Raise | When | From 1.4.2 |
+| --- | --- | --- |
+| Major | Whoever runs or calls the API has to change something: an endpoint or a feature goes away, or a variable changes | 2.0.0 |
+| Minor | There is something new, and what was there still works | 1.5.0 |
+| Patch | Only fixes | 1.4.3 |
+
+After a release is deployed to production, each image gets four tags: `1.4.2`, which never changes, and `1.4`, `1` and `latest`, which move to the newest release. The commit gets the git tag `v1.4.2` and a GitHub release that lists its pull requests. `develop` is what staging runs.
+
 ## Deploying
 
 ### Production
@@ -98,7 +110,7 @@ A release is a merge of `develop` into `main`. It runs the Deploy production wor
 
 Before you approve it, go through the deploy comments of every pull request in the release: add their `.env` variables on the server, and run the commands that have to come first.
 
-Once it is approved, the deploy script on the server backs up the database, moves the checkout to the commit, runs its images, and checks `/health`. If the check fails, it goes back to the last release that passed. Migrations are not undone, so a change that needs a migration reversed is fixed forward, or restored from that backup.
+Once it is approved, the deploy script on the server backs up the database, moves the checkout to the commit, runs its images, and checks `/health`. If the check fails, it goes back to the last release that passed. If it passes, the workflow gives the images their version and creates the release on GitHub (see [Versions](#versions)). Migrations are not undone, so a change that needs a migration reversed is fixed forward, or restored from that backup.
 
 The first run on a server has no earlier release to go back to. Use it for the commit the server already runs.
 
