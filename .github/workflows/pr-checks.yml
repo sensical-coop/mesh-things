@@ -57,10 +57,11 @@ jobs:
               -e READINGS__SECRET_KEY=ci-test-secret \
               "$role" python manage.py check
           done
-      - name: Compose files are valid, base and dev overlay alike
+      - name: Compose files are valid, base and overlays alike
         run: |
           docker compose -f docker-compose.yml config --quiet
           docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet
+          docker compose -f docker-compose.yml -f compose/external-caddy.yml config --quiet
 
   images:
     runs-on: ubuntu-latest
