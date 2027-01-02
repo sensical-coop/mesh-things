@@ -1,3 +1,11 @@
+{
+	servers {
+		# Who may say, in X-Forwarded-*, who the visitor is and that they came over HTTPS.
+		# compose/behind-caddy.yml changes it.
+		trusted_proxies static {$CADDY_TRUSTED_PROXIES:127.0.0.1/32}
+	}
+}
+
 # The readings role owns /readings/*; the registry role serves everything else.
 {$CADDY_SITE_ADDRESS::80} {
 	# Both API roles answer through here, so neither compresses on its own. The
@@ -25,11 +33,16 @@
 	}
 
 	handle /readings/* {
-		reverse_proxy readings-api:8091
+		reverse_proxy readings-api:8091 {
+			# The API takes the last address as the visitor, so it gets only that one.
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	handle {
-		reverse_proxy registry-api:8090
+		reverse_proxy registry-api:8090 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 }
 

@@ -1,0 +1,18 @@
+# For a server where another Caddy owns ports 80 and 443 and the certificates, such as the `caddy`
+# stack of our `infra` repo. This one keeps the routes and the passwords in ./Caddyfile, and the other
+# passes each domain to one of its ports, through the network `caddy_net`, which it creates:
+#   mesh-things-caddy:80    the API
+#   mesh-things-caddy:8182  Kafka UI      :8183  InfluxDB      :8184  MinIO      :8185  S3
+# The CADDY_*_ADDRESS variables keep the values of env.example.
+services:
+  caddy:
+    container_name: mesh-things-caddy
+    ports: !reset []
+    environment:
+      # It has no ports on the host, so only containers reach it.
+      - CADDY_TRUSTED_PROXIES=private_ranges
+    networks: [default, caddy_net]
+
+networks:
+  caddy_net:
+    external: true
