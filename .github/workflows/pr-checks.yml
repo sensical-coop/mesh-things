@@ -61,7 +61,7 @@ jobs:
         run: |
           docker compose -f docker-compose.yml config --quiet
           docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet
-          docker compose -f docker-compose.yml -f compose/external-caddy.yml config --quiet
+          docker compose -f docker-compose.yml -f compose/behind-caddy.yml config --quiet
 
   images:
     runs-on: ubuntu-latest
