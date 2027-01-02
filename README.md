@@ -40,6 +40,26 @@ docker compose --profile full --profile minio up -d     # full, with the archive
 
 `env.example` is set up for local development: its `COMPOSE_FILE` adds the dev overlay `docker-compose.dev.yml`, which publishes the admin UI ports and switches Django to its `dev` settings. In production, delete the `COMPOSE_FILE` line so the base file runs alone, and set `COMPOSE_PROFILES` instead of passing `--profile`. Both API secret keys must be set before the APIs start.
 
+### Running a release
+
+The commands above build the images on your machine. To run a [release](https://github.com/sensical-coop/mesh-things/releases) instead, check out its tag, so the compose files match the images:
+
+```bash
+git checkout v1.0.0
+```
+
+and set its images in `.env`:
+
+```bash
+API_IMAGE=ghcr.io/sensical-coop/mesh-things-api:1.0.0
+PIPELINE_IMAGE=ghcr.io/sensical-coop/mesh-things-pipeline:1.0.0
+QUALITY_WORKER_IMAGE=ghcr.io/sensical-coop/mesh-things-quality-worker:1.0.0
+```
+
+Then start it with `docker compose up -d --no-build`. To update, read the release's notes, back up the database with `scripts/backup.sh postgres`, and do the same with the new version. Migrations run when the API starts, and going back to an earlier version does not undo them.
+
+The published images are for x86-64. On ARM, such as a Raspberry Pi, leave the three variables blank and build them with `docker compose up -d --build`.
+
 ## Work in progress
 
 This repository is still a work in progress. Documentation is ongoing.
