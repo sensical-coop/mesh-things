@@ -608,10 +608,10 @@ class PlanListView(APIView):
 
     @extend_schema(responses=PlanSerializer(many=True))
     def get(self, request):
-        """List the plans an account can be on, and their limits, cheapest first.
+        """List the plans an account can be on, with their limits and prices, cheapest first.
 
-        Superusers also see the plans kept for grants only. Prices are agreed
-        with the cooperative, not listed here.
+        Prices are in euros, without VAT, and null where they are agreed with
+        each account. Superusers also see the plans kept for grants only.
         """
         qs = Plan.objects.all()
         if not (request.user.is_authenticated and request.user.is_superuser):
@@ -624,7 +624,7 @@ class PlanDetailView(APIView):
 
     @extend_schema(request=PlanSerializer, responses=PlanSerializer)
     def patch(self, request, plan_code):
-        """Change a plan's name, description or limits. Superusers only.
+        """Change a plan's name, description, limits or prices. Superusers only.
 
         The new limits apply to every account on the plan straight away, except
         where an account's grant sets its own. Nothing an account already holds
@@ -642,6 +642,13 @@ class PlanDetailView(APIView):
             max_sinks: Sinks per account. Null is unlimited.
             retention_days: Days of readings kept, deleted daily past that while
                 plans are enforced. Null keeps them for as long as the terms do.
+            monthly_price: Euros per month, without VAT. Null is agreed with
+                each account.
+            yearly_price: Euros for a year paid at once, without VAT. Null is
+                agreed with each account.
+            operator_monthly_price: Euros per month, without VAT, that the
+                operator role adds to the plan. Null where it is not offered at
+                a set price.
             is_public: Whether owners see the plan and can ask for it.
             sort_order: Position in the list, lowest first.
         """
