@@ -104,20 +104,17 @@ The first run on a server has no earlier release to go back to. Use it for the c
 
 ### Staging
 
-Staging deploys itself, with the same script and without an approval or a backup. Every push to `develop` runs the Deploy staging workflow, for the `api` and `pipeline` images, the ones staging's lite profile runs.
+Staging deploys itself, without an approval or a backup. Every push to `develop` runs the Deploy staging workflow, which publishes the `api` and `pipeline` images, the ones staging's lite profile runs, and starts the deploy in [infra](https://github.com/sensical-coop/infra). infra moves the server's checkout to the commit of those images, writes its `.env`, runs them and checks `/health`. The run fails if the deploy does.
 
-A deploy comment still lists what staging needs beyond that, such as a new `.env` variable: set it in [infra](https://github.com/sensical-coop/infra), which writes staging's `.env`, before merging. A change made on the server is lost.
+Staging does not go back by itself. To go back, set the `version` of `mesh-things-api` in infra to an earlier commit of `develop`; new merges do not deploy until it is `develop` again. Nothing is published to PyPI from `develop`.
+
+A deploy comment still lists what staging needs beyond that, such as a new `.env` variable: set it in infra before merging. A change made on the server is lost.
 
 ### By hand
 
-To deploy a commit again, run its workflow by hand from the Actions tab. A commit whose compose files have no image settings, or one that GitHub cannot build, is built on the server. Blank image settings build there again:
+To deploy a branch again, run its workflow by hand from the Actions tab. On production, a commit whose compose files have no image settings, or one that GitHub cannot build, is built on the server. Blank image settings build there again:
 
 ```sh
-# Staging
-cd ~/mesh-things
-flock ~/.deploy-staging-api.lock sh -c 'git checkout <commit> && sed -i "s|^API_IMAGE=.*|API_IMAGE=|; s|^PIPELINE_IMAGE=.*|PIPELINE_IMAGE=|" .env && docker compose up -d --build'
-
-# Production
 cd ~/meshtastic-things
 ./scripts/backup.sh postgres
 flock ~/.deploy-production-api.lock sh -c 'git checkout <commit> && sed -i "s|^API_IMAGE=.*|API_IMAGE=|; s|^PIPELINE_IMAGE=.*|PIPELINE_IMAGE=|; s|^QUALITY_WORKER_IMAGE=.*|QUALITY_WORKER_IMAGE=|" .env && docker compose up -d --build'

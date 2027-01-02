@@ -1,10 +1,10 @@
 #!/bin/bash
-# Deploys one commit's images to staging or production, from the Deploy staging and Deploy
-# production workflows. Install it once on each server, outside the checkout it updates, as the
-# only command GitHub Actions' key may run:
+# Deploys one commit's images to production, from the Deploy production workflow. Staging is
+# deployed by the infra repo. Install it once on the server, outside the checkout it updates, as
+# the only command GitHub Actions' key may run:
 #
 #   install -m 755 scripts/deploy-api.sh ~/bin/deploy-api
-#   # in ~/.ssh/authorized_keys, on one line, with staging or production:
+#   # in ~/.ssh/authorized_keys, on one line:
 #   command="/home/deploy/bin/deploy-api production",restrict ssh-ed25519 AAAA... github-actions-production-api
 #
 # The workflow passes the commit to deploy as its command. The checkout moves to that commit,
@@ -21,27 +21,17 @@ if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
   exit 2
 fi
 
-# IMAGES and VARIABLES go in pairs: each published image, and the .env variable that names it.
-case "$SERVER" in
-  staging)
-    BRANCH=develop
-    REPO="${API_REPO:-$HOME/mesh-things}"
-    HEALTH="${API_HEALTH_URL:-https://api.staging.things.sensical.es/health}"
-    IMAGES=(api pipeline)
-    VARIABLES=(API_IMAGE PIPELINE_IMAGE)
-    ;;
-  production)
-    BRANCH=main
-    REPO="${API_REPO:-$HOME/meshtastic-things}"
-    HEALTH="${API_HEALTH_URL:-https://api.things.sensical.es/health}"
-    IMAGES=(api pipeline quality-worker)
-    VARIABLES=(API_IMAGE PIPELINE_IMAGE QUALITY_WORKER_IMAGE)
-    ;;
-  *)
-    echo "Expected staging or production, got: '$SERVER'" >&2
-    exit 2
-    ;;
-esac
+if [ "$SERVER" != production ]; then
+  echo "Expected production, got: '$SERVER'" >&2
+  exit 2
+fi
+
+BRANCH=main
+REPO="${API_REPO:-$HOME/meshtastic-things}"
+HEALTH="${API_HEALTH_URL:-https://api.things.sensical.es/health}"
+# In pairs: each published image, and the .env variable that names it.
+IMAGES=(api pipeline quality-worker)
+VARIABLES=(API_IMAGE PIPELINE_IMAGE QUALITY_WORKER_IMAGE)
 REGISTRY="ghcr.io/sensical-coop/mesh-things"
 # "<commit> <image@digest>...", in the order of IMAGES, of the last release whose check passed.
 VERIFIED="$HOME/.deploy-$SERVER-api.verified"
@@ -109,8 +99,8 @@ if ! prepare "$SHA" "${release[@]}"; then
   echo "$SHA was not deployed; ${SERVER} runs what it ran before" >&2
   exit 1
 fi
-# Migrations are not undone by going back, so production keeps a copy from before them.
-if [ "$SERVER" = production ] && ! scripts/backup.sh postgres; then
+# Migrations are not undone by going back, so keep a copy from before them.
+if ! scripts/backup.sh postgres; then
   echo "The backup failed, so $SHA was not deployed" >&2
   exit 1
 fi

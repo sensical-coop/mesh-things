@@ -1,7 +1,8 @@
 name: Deploy staging
 
 # Every push to develop builds, scans and publishes the api and pipeline images, the ones
-# staging's lite profile runs, then deploys them over SSH.
+# staging's lite profile runs, and asks infra to deploy them. Nothing goes to PyPI from here:
+# its releases follow production (release-mesh-things.yml).
 on:
   push:
     branches: [develop]
@@ -14,11 +15,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  api:
-    name: API to staging
+  publish:
+    name: Publish the API's images
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    environment: staging
     permissions:
       contents: read
       packages: write
@@ -34,17 +34,34 @@ jobs:
           branch: develop
           token: ${{ github.token }}
 
+  deploy:
+    name: API to staging
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+    permissions:
+      id-token: write # the GitHub App trusts this workflow, so there is no key to store
+    steps:
+      - name: Token to start workflows in infra
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DEPLOY_APP_CLIENT_ID }}
+          repositories: infra
+          permission-actions: write
+
       - name: Deploy
-        # The key can only run the deploy script on the server, which takes the commit to deploy,
-        # checks the API answers, and goes back to the previous images if it does not.
+        # infra runs Ansible, which takes the commit of `develop`'s images and checks the API
+        # answers. Its log is private.
         env:
-          SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
-          DEPLOY_HOST: ${{ secrets.STAGING_HOST }}
-          DEPLOY_USER: ${{ secrets.STAGING_USER }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/staging
-          chmod 600 ~/.ssh/staging
-          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-          ssh -i ~/.ssh/staging -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" "$GITHUB_SHA"
+          run=$(gh workflow run infra.yml --repo sensical-coop/infra --ref main -f stack=mesh-things-api)
+          echo "${run:?GitHub did not say which run it started}"
+          until [ "$(gh api "repos/sensical-coop/infra/actions/runs/${run##*/}" --jq .status)" = completed ]; do
+            sleep 10
+          done
+          result=$(gh api "repos/sensical-coop/infra/actions/runs/${run##*/}" --jq .conclusion)
+          echo "$result"
+          [ "$result" = success ]

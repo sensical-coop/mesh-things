@@ -6,7 +6,7 @@ inputs:
     description: The images to publish, among api, pipeline and quality-worker.
     required: true
   branch:
-    description: The branch whose name the images also get, when the run is from it.
+    description: The branch whose name the images also get, while their commit is its last one.
     required: true
   token:
     description: A token that may write packages.
@@ -62,13 +62,17 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
       run: |
         echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        # All of them under the commit first: infra reads the commit to deploy from the branch's name.
         for image in $IMAGES; do
-          name="ghcr.io/sensical-coop/mesh-things-$image"
-          docker push "$name:$GITHUB_SHA"
-          # A manual run from another branch publishes its commit, but never under this name.
-          if [ "$GITHUB_REF" = "refs/heads/$BRANCH" ]; then
+          docker push "ghcr.io/sensical-coop/mesh-things-$image:$GITHUB_SHA"
+        done
+        # An old run repeated, or one from another branch, never takes the branch's name.
+        tip=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" "refs/heads/$BRANCH" | cut -f1)
+        if [ "$GITHUB_SHA" = "$tip" ]; then
+          for image in $IMAGES; do
+            name="ghcr.io/sensical-coop/mesh-things-$image"
             docker tag "$name:$GITHUB_SHA" "$name:$BRANCH"
             docker push "$name:$BRANCH"
-          fi
-        done
+          done
+        fi
         docker logout ghcr.io

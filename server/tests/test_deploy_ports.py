@@ -351,7 +351,7 @@ def test_production_deploys_every_image_compose_can_take():
     compose = dict(re.findall(r"\$\{(\w+_IMAGE):-mesh-things/([\w-]+):latest\}", text))
     workflow = (ROOT / ".github/workflows/deploy-production.yml").read_text()
     published = re.search(r"images: (.+)", workflow).group(1).split()
-    script = (ROOT / "scripts/deploy-api.sh").read_text().split("production)", 1)[1]
+    script = (ROOT / "scripts/deploy-api.sh").read_text()
     images, variables = (re.search(rf"{name}=\((.+)\)", script).group(1).split() for name in ("IMAGES", "VARIABLES"))
 
     assert set(compose.values()) == built
