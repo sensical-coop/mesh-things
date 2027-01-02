@@ -7,6 +7,8 @@
 #   # in ~/.ssh/authorized_keys, on one line:
 #   command="/home/deploy/bin/deploy-api production",restrict ssh-ed25519 AAAA... github-actions-production-api
 #
+# From then on it replaces itself with the version in the commit it deploys.
+#
 # The workflow passes the commit to deploy as its command. The checkout moves to that commit,
 # so the compose files match the images. Once /health answers, the commit and the images'
 # digests are recorded as the last verified release; if it does not, that release goes back.
@@ -27,6 +29,7 @@ if [ "$SERVER" != production ]; then
 fi
 
 BRANCH=main
+SELF="$HOME/bin/deploy-api"
 REPO="${API_REPO:-$HOME/meshtastic-things}"
 HEALTH="${API_HEALTH_URL:-https://api.things.sensical.es/health}"
 # In pairs: each published image, and the .env variable that names it.
@@ -84,11 +87,12 @@ run() {
   done
   # Compose pulls whatever else is missing, and removes services the commit does not have.
   docker compose up -d --no-build --remove-orphans --wait --wait-timeout 300 || return 1
-  # Compose does not notice changes in this mounted file, and git replaces it, so the container
-  # keeps the old one: Caddy gets the new one on its input. An invalid one changes nothing.
-  docker exec -i caddy caddy reload --config - --adapter caddyfile < Caddyfile || return 1
   curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
-    --retry 10 --retry-all-errors --retry-delay 3 --retry-max-time 90 -o /dev/null "$HEALTH"
+    --retry 10 --retry-all-errors --retry-delay 3 --retry-max-time 90 -o /dev/null "$HEALTH" || return 1
+  # Compose does not notice changes in this mounted file, and git replaces it, so the container
+  # keeps the old one: Caddy gets the new one on its input. An invalid one changes nothing. It
+  # goes after the check, because a Caddy that Compose just replaced may not be listening before.
+  docker exec -i caddy caddy reload --config - --adapter caddyfile < Caddyfile
 }
 
 # Prints the digest an image can be pulled again by, or fails when it has none.
@@ -102,6 +106,14 @@ if ! prepare "$SHA" "${release[@]}"; then
   echo "$SHA was not deployed; ${SERVER} runs what it ran before" >&2
   exit 1
 fi
+# The commit is on main, so its version of this script is as reviewed as the rest of it.
+git show "$SHA:scripts/deploy-api.sh" > "$SELF.tmp"
+if ! cmp -s "$SELF.tmp" "$SELF"; then
+  chmod 755 "$SELF.tmp"
+  mv "$SELF.tmp" "$SELF"
+  exec "$SELF" "$SERVER" "$SHA"
+fi
+rm "$SELF.tmp"
 # Migrations are not undone by going back, so keep a copy from before them.
 if ! scripts/backup.sh postgres; then
   echo "The backup failed, so $SHA was not deployed" >&2
