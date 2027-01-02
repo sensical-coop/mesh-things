@@ -23,28 +23,36 @@ log = structlog.get_logger()
 ALARM_EMAIL_COOLDOWN_MIN_SECONDS = 0
 ALARM_EMAIL_COOLDOWN_MAX_SECONDS = 30 * 24 * 3600  # 30 days
 
-LOGO_PATH = Path(__file__).parent / "email_assets" / "mesh-things-logo.png"
-LOGO_CID = "mesh-things-logo"
+EMAIL_ASSETS = Path(__file__).parent / "email_assets"
+# Shown by the HTML layout as `cid:<name>`.
+LOGOS = ("mesh-things-logo", "snscl-logo")
+
+# The plain-text form of the HTML layout's last line.
+SIGNATURE = "--\nMesh Things is a project by Sensical SCCL in Barcelona.\nhttps://sensical.es\n"
 
 
 @cache
-def _logo_png() -> bytes:
-    return LOGO_PATH.read_bytes()
+def _logo_png(name: str) -> bytes:
+    return (EMAIL_ASSETS / f"{name}.png").read_bytes()
 
 
 class HtmlEmail(EmailMultiAlternatives):
-    """An email with a plain-text body and, once `attach_html` adds it, an HTML part showing the logo."""
+    """An email with a signed plain-text body and, once `attach_html` adds it, an HTML part showing the logos."""
+
+    def __init__(self, subject: str, body: str, *args, **kwargs):
+        super().__init__(subject, f"{body.rstrip()}\n\n{SIGNATURE}", *args, **kwargs)
 
     def attach_html(self, html: str) -> None:
-        """Add `html` as the HTML alternative, with the logo its header shows as `cid:mesh-things-logo`."""
+        """Add `html` as the HTML alternative, with the logos its layout shows."""
         self.attach_alternative(html, "text/html")
         # Sent inline rather than linked: Gmail and Outlook do not show SVG, and many clients
         # hold back remote images until the reader allows them.
         self.mixed_subtype = "related"
-        logo = MIMEImage(_logo_png(), "png")
-        logo.add_header("Content-ID", f"<{LOGO_CID}>")
-        logo.add_header("Content-Disposition", "inline", filename="mesh-things-logo.png")
-        self.attach(logo)
+        for name in LOGOS:
+            logo = MIMEImage(_logo_png(name), "png")
+            logo.add_header("Content-ID", f"<{name}>")
+            logo.add_header("Content-Disposition", "inline", filename=f"{name}.png")
+            self.attach(logo)
 
     def message(self):
         message = super().message()
