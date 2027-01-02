@@ -84,6 +84,9 @@ run() {
   done
   # Compose pulls whatever else is missing, and removes services the commit does not have.
   docker compose up -d --no-build --remove-orphans --wait --wait-timeout 300 || return 1
+  # Compose does not notice changes in this mounted file, and git replaces it, so the container
+  # keeps the old one: Caddy gets the new one on its input. An invalid one changes nothing.
+  docker exec -i caddy caddy reload --config - --adapter caddyfile < Caddyfile || return 1
   curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
     --retry 10 --retry-all-errors --retry-delay 3 --retry-max-time 90 -o /dev/null "$HEALTH"
 }
