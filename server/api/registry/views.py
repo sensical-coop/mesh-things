@@ -58,6 +58,7 @@ from mesh_things import node_ids, protocols
 from mesh_things.detectors import DETECTOR_SPECS, STREAM_DETECTORS
 from mesh_things.env import env_str
 
+from common import mesh_logins
 from common.algorithms import REGISTRY, discover
 from common.topology import distance_km, traceroute_paths
 
@@ -1127,6 +1128,10 @@ def _delete_owner_cascading(owner: Owner) -> None:
     except Exception as e:
         raise BadGateway(f"Failed to publish sink removal, owner NOT removed: {e}")
     try:
+        _revoke_broker_logins(owner.meshes.all())
+    except Exception as e:
+        raise BadGateway(f"Failed to revoke the meshes' broker logins, owner NOT removed: {e}")
+    try:
         # Last, since the broker cannot give a revoked password back.
         other_meshes, other_devices = sinks.revoke_owner_sinks(owner)
     except Exception as e:
@@ -1651,8 +1656,8 @@ class MeshDetailView(APIView):
     def delete(self, request, mesh_id):
         """Delete a mesh and every device registered on it.
 
-        Its gateways are deregistered from the decoder first, and nothing is
-        removed if that fails. The mesh's stored readings are deleted after the
+        Its gateways are deregistered from the decoder and its broker login is
+        revoked first, and nothing is removed if that fails. The mesh's stored readings are deleted after the
         grace period, so export them first if they are needed.
         """
         mesh = _get_mesh_or_404(mesh_id)
@@ -1675,6 +1680,10 @@ class MeshDetailView(APIView):
             sinks.unpublish_meshes([mesh])
         except Exception as e:
             raise BadGateway(f"Failed to publish sink removal, mesh NOT removed: {e}")
+        try:
+            _revoke_broker_logins(Mesh.objects.filter(pk=mesh.pk))
+        except Exception as e:
+            raise BadGateway(f"Failed to revoke the broker login, mesh NOT removed: {e}")
         processed = list(mesh.devices.filter(postprocessings__isnull=False).distinct())
         with transaction.atomic():
             mesh_id, source_id = mesh.id, mesh.source_id
@@ -1684,6 +1693,96 @@ class MeshDetailView(APIView):
             )
         postprocessing.unpublish_devices(processed)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _revoke_broker_logins(meshes) -> None:
+    """Remove the broker logins of the given meshes. Raises on failure."""
+    if not emqx_client.emqx_configured():
+        return
+    for mesh in meshes.filter(broker_password__isnull=False):
+        get_emqx_client().delete_mesh_login(str(mesh.id))
+
+
+def _gateway_broker_data(mesh: Mesh) -> dict:
+    return GatewayBrokerSerializer(
+        {
+            "host": settings.GATEWAY_BROKER_HOST,
+            "port": settings.GATEWAY_BROKER_PORT,
+            "tls": settings.GATEWAY_BROKER_TLS,
+            "username": mesh_logins.username(mesh.id),
+            "password": mesh.broker_password,
+        }
+    ).data
+
+
+class MeshGatewayBrokerView(APIView):
+    permission_classes = [IsVerifiedOwner]
+
+    def _mesh(self, request, mesh_id) -> Mesh:
+        mesh = _get_mesh_or_404(mesh_id)
+        _require_mesh_visible(mesh, request.user)
+        _require_mesh_ownership(mesh, request.user)
+        if not (settings.GATEWAY_BROKER_HOST and emqx_client.emqx_configured()):
+            raise NotFound("This instance has no broker for gateways")
+        return mesh
+
+    @extend_schema(
+        responses={200: GatewayBrokerSerializer, 404: OpenApiResponse(description="No login, or no broker for gateways.")}
+    )
+    def get(self, request, mesh_id):
+        """Return the MQTT broker and the login this mesh's gateways connect with.
+
+        Only the mesh's owner and superusers can read it. Answers `404` until a
+        login has been created, while the mesh takes its traffic from a source,
+        and when this instance has no broker for gateways.
+        """
+        mesh = self._mesh(request, mesh_id)
+        if mesh.broker_password is None or mesh.source_id is not None:
+            raise NotFound("This mesh has no broker login")
+        return Response(_gateway_broker_data(mesh))
+
+    @extend_schema(
+        request=None,
+        responses={
+            201: GatewayBrokerSerializer,
+            404: OpenApiResponse(description="No broker for gateways."),
+            409: OpenApiResponse(description="The mesh takes its traffic from a source."),
+        },
+    )
+    def post(self, request, mesh_id):
+        """Create this mesh's broker login, or replace its password.
+
+        Every gateway of the mesh uses the same login, which may only publish
+        that gateway's own Meshtastic traffic. Replacing the password disconnects
+        the mesh's gateways until the new one is entered on each of them. The
+        current password is kept if the broker cannot be told. Refused to an API
+        key that expires, and with `409` while the mesh takes its traffic from a
+        source.
+        """
+        mesh = self._mesh(request, mesh_id)
+        _require_lasting_access(request)
+        if mesh.source_id is not None:
+            raise Conflict("This mesh takes its traffic from a source, so its gateways do not use this broker")
+        client = get_emqx_client()
+        _require_broker_authorization(client)
+        replacing = mesh.broker_password is not None
+        # The firmware keeps at most 31 characters of an MQTT password.
+        password = secrets.token_urlsafe(18)
+        with transaction.atomic():
+            # Two requests at once must leave the broker and the registry with the same password.
+            mesh = Mesh.objects.select_for_update().get(pk=mesh.pk)
+            try:
+                client.apply_mesh_login(str(mesh.id), password)
+            except Exception as e:
+                raise BadGateway(f"Failed to set the login on the broker, login NOT changed: {e}")
+            mesh.broker_password = password
+            mesh.save(update_fields=["broker_password"])
+        if replacing:
+            try:
+                client.kick_mesh_gateways(str(mesh.id))
+            except Exception as e:
+                log.warning("mesh_gateways_kick_failed", mesh_id=str(mesh.id), error=str(e))
+        return Response(_gateway_broker_data(mesh), status=status.HTTP_201_CREATED)
 
 
 def _with_sort_keys(devices):
@@ -3534,14 +3633,14 @@ def _sink_read_data(sink: Sink, connections: dict[str, int] | None = None, passw
     return SinkCredentialsSerializer(sink).data
 
 
-def _require_sink_authorization(client) -> None:
-    """Refuse while the broker would let other clients read or write sink topics."""
+def _require_broker_authorization(client) -> None:
+    """Refuse while the broker would not apply the rules the registry writes for a login."""
     try:
         problem = client.authorization_problem()
     except Exception as e:
         raise BadGateway(f"Failed to check the broker's authorization: {e}")
     if problem:
-        raise BadGateway(f"The broker does not protect sinks yet: {problem}")
+        raise BadGateway(f"The broker does not apply the registry's rules yet: {problem}")
 
 
 def _link_sink(sink: Sink, mesh_ids, device_ids) -> None:
@@ -3679,7 +3778,7 @@ class SinkListCreateView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         client = get_emqx_client()
-        _require_sink_authorization(client)
+        _require_broker_authorization(client)
         password = secrets.token_urlsafe(24)
         sink = Sink.objects.create(
             label=data.get("label") or None, streams=data.get("streams") or ["decoded"], created_by=request.user

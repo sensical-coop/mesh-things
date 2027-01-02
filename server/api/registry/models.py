@@ -545,6 +545,8 @@ class Mesh(models.Model):
     )
     # The last deprecation reminder sent, as "<version>:<status>", so each goes out once.
     protocol_notice = models.CharField(max_length=32, null=True, blank=True)
+    # The mesh's own broker login, null until its owner asks for one. Kept so they can set up another gateway.
+    broker_password = models.TextField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -395,3 +395,37 @@ class EmqxSinkTests(SimpleTestCase):
         self.client.discard_session("c/1")
 
         self.assertEqual(self.calls, [("DELETE", "/clients/c%2F1", None)])
+
+
+MESH_ID = "1e2d3c4b-5a69-4788-9a0b-c1d2e3f4a5b6"
+MESH_USER = f"mt-sources-mesh-{MESH_ID}"
+
+
+@patch.dict("os.environ", {"MQTT_CONNECTORS__NAMESPACE": ""})
+class EmqxMeshLoginTests(SimpleTestCase):
+    setUp = EmqxClientTests.setUp
+
+    def test_a_login_gets_its_rules_before_its_user(self):
+        self.client.apply_mesh_login(MESH_ID, "pw")
+
+        self.assertEqual(
+            [(m, p) for m, p, _ in self.calls], [("PUT", f"{AUTHZ_USERS}/{MESH_USER}"), ("POST", AUTHN_USERS)]
+        )
+        rules = self.calls[0][2]["rules"]
+        allowed = [rule for rule in rules if rule["permission"] == "allow"]
+        self.assertTrue(all(rule["action"] == "publish" for rule in allowed))
+        self.assertTrue(all(rule["topic"].endswith(("/2/e/+/${clientid}", "/2/map/")) for rule in allowed))
+        # PKI topics match an allowed filter too, so their rules must come first.
+        self.assertTrue(all("PKI" in rule["topic"] for rule in rules[:4]))
+        self.assertEqual(rules[-1], {"topic": "#", "permission": "deny", "action": "all"})
+
+    def test_ids_come_from_this_namespaces_users_and_rules(self):
+        query = "mt-sources-mesh-&limit=10000"
+        self.responses[("GET", f"{AUTHN_USERS}?like_user_id={query}")] = _response(
+            body={"data": [{"user_id": MESH_USER}, {"user_id": f"dev-{MESH_USER}"}]}
+        )
+        self.responses[("GET", f"{AUTHZ_USERS}?like_username={query}")] = _response(
+            body={"data": [{"username": "mt-sources-mesh-orphan"}]}
+        )
+
+        self.assertEqual(self.client.managed_mesh_ids(), ({MESH_ID}, {"orphan"}))

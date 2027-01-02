@@ -49,6 +49,7 @@ class MeshAdmin(admin.ModelAdmin):
     list_display = ("channel_id", "label", "owner", "source", "is_public", "created_at")
     list_select_related = ("owner", "source")
     list_filter = ("is_public",)
+    exclude = ("broker_password",)
     # A new key here would not reach the decoder; use PUT /meshes/{id}.
     readonly_fields = ("id", "psk_b64", "created_at", "updated_at")
     search_fields = ("channel_id", "label")

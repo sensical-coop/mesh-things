@@ -39,6 +39,7 @@ urlpatterns = [
     path("meshes", views.MeshListCreateView.as_view()),
     path("meshes/terms", views.MeshTermsView.as_view()),
     path("meshes/<uuid:mesh_id>", views.MeshDetailView.as_view()),
+    path("meshes/<uuid:mesh_id>/gateway-broker", views.MeshGatewayBrokerView.as_view()),
     path("meshes/<uuid:mesh_id>/devices", views.MeshDevicesView.as_view()),
     path("meshes/<uuid:mesh_id>/alarm-rules", views.MeshAlarmRulesView.as_view()),
     path("meshes/<uuid:mesh_id>/links", views.MeshLinksView.as_view()),

@@ -1977,5 +1977,5 @@ class GatewayBrokerSerializer(serializers.Serializer):
     host = serializers.CharField(help_text="Broker host name, for the gateway's MQTT server address.")
     port = serializers.IntegerField(help_text="Broker port.")
     tls = serializers.BooleanField(help_text="Whether the gateway must connect with TLS.")
-    username = serializers.CharField(help_text="Login shared by every gateway.")
-    password = serializers.CharField(help_text="Password of the shared login.")
+    username = serializers.CharField(help_text="Login the gateway connects with.")
+    password = serializers.CharField(help_text="Password of that login.")

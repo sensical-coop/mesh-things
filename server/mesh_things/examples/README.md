@@ -164,6 +164,10 @@ python3 registry_discover_gateways.py $MESH_ID --on --wait 300
 #    You can also turn a registered node into a gateway, or back into a node with --node.
 python3 registry_device_role.py --device-uuid <device uuid>
 
+#    See what to enter in the gateway's MQTT settings. --create gives the mesh a broker
+#    login of its own; running it again replaces the password and disconnects its gateways.
+python3 registry_gateway_broker.py --mesh-id $MESH_ID --create --show-password
+
 # 4. Change the mesh. Only the values you pass are changed. A new key is sent to every
 #    gateway on the mesh.
 python3 registry_update_mesh.py $MESH_ID --label "home mesh"
