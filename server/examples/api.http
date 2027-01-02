@@ -166,7 +166,7 @@ Authorization: Bearer {{apiKey}}
 ### ================= Plans =================
 # An instance can leave its plans without effect: limits_enabled is then false.
 
-### The plans and their limits
+### The plans, their limits and their prices
 GET {{registryUrl}}/plans
 Authorization: Bearer {{apiKey}}
 
@@ -219,6 +219,17 @@ Authorization: Bearer {{superuserApiKey}}
   "max_active_devices": 80,
   "note": "Agreed by email",
   "months": 12
+}
+
+### Set a plan's prices, in euros without VAT (superuser key)
+PATCH {{registryUrl}}/plans/medium
+Content-Type: application/json
+Authorization: Bearer {{superuserApiKey}}
+
+{
+  "monthly_price": "25.00",
+  "yearly_price": "250.00",
+  "operator_monthly_price": "49.00"
 }
 
 ### Accounts that reached a limit of their plan (superuser key)
