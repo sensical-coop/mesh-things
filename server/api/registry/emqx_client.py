@@ -15,7 +15,7 @@ import structlog
 
 from mesh_things.env import env_str
 
-from common import sinks, sources
+from common import mesh_logins, sinks, sources
 
 log = structlog.get_logger()
 
@@ -25,6 +25,16 @@ AUTHZ_DB = f"{AUTHZ_SOURCES}/built_in_database"
 AUTHZ_USERS = f"{AUTHZ_DB}/rules/users"
 AUTHZ_ALL = f"{AUTHZ_DB}/rules/all"
 LIST_LIMIT = 10000
+# Where a gateway's packets and map reports go: under `msh/`, or up to three region levels below it.
+GATEWAY_ROOTS = ("msh/2", "msh/+/2", "msh/+/+/2", "msh/+/+/+/2")
+# What a mesh's login may do. The firmware connects with its node id as client id, so each gateway
+# publishes only its own packets. Never PKI topics, which only the platform uses.
+MESH_LOGIN_RULES = [
+    *({"topic": f"{root}/e/PKI/#", "permission": "deny", "action": "publish"} for root in GATEWAY_ROOTS),
+    *({"topic": f"{root}/e/+/${{clientid}}", "permission": "allow", "action": "publish"} for root in GATEWAY_ROOTS),
+    *({"topic": f"{root}/map/", "permission": "allow", "action": "publish"} for root in GATEWAY_ROOTS),
+    {"topic": "#", "permission": "deny", "action": "all"},
+]
 # Writes of a shared rule list, read back each time, before giving up on a concurrent writer.
 RULE_WRITE_ATTEMPTS = 3
 
@@ -145,7 +155,6 @@ class EmqxClient:
         found.update(item.get("id", "") for item in resp.json().get("data", []))
         return {sid for sid in map(sources.source_id_from_resource_name, found) if sid}
 
-
     def _put_user_rules(self, username: str, rules: list[dict]) -> None:
         body = {"username": username, "rules": rules}
         resp = self._request("PUT", f"{AUTHZ_USERS}/{quote(username, safe='')}", json=body)
@@ -153,14 +162,48 @@ class EmqxClient:
             resp = self._request("POST", AUTHZ_USERS, json=[body])
         resp.raise_for_status()
 
+    def _put_user(self, username: str, password: str) -> None:
+        resp = self._request("POST", AUTHN_USERS, json={"user_id": username, "password": password})
+        if resp.status_code == 409:
+            resp = self._request("PUT", f"{AUTHN_USERS}/{quote(username, safe='')}", json={"password": password})
+        resp.raise_for_status()
+
+    def _delete_user(self, username: str) -> None:
+        """Remove a user and its rules, then disconnect whoever is still using them."""
+        quoted = quote(username, safe="")
+        self._delete(f"{AUTHN_USERS}/{quoted}")
+        self._delete(f"{AUTHZ_USERS}/{quoted}")
+        self._kick_user(username)
+
+    def _kick_user(self, username: str) -> None:
+        for client in self._user_clients(username):
+            if client.get("username") == username:
+                self._delete(f"/clients/{quote(client['clientid'], safe='')}")
+
+    def apply_mesh_login(self, mesh_id: str, password: str) -> None:
+        """Create or update a mesh's login. Its rules go first, so it never connects without them."""
+        username = mesh_logins.username(mesh_id)
+        self._put_user_rules(username, MESH_LOGIN_RULES)
+        self._put_user(username, password)
+        log.info("Applied EMQX mesh login", mesh_id=mesh_id)
+
+    def kick_mesh_gateways(self, mesh_id: str) -> None:
+        """EMQX checks a password on connect only, so gateways using a replaced one must be disconnected."""
+        self._kick_user(mesh_logins.username(mesh_id))
+
+    def delete_mesh_login(self, mesh_id: str) -> None:
+        self._delete_user(mesh_logins.username(mesh_id))
+        log.info("Deleted EMQX mesh login", mesh_id=mesh_id)
+
+    def managed_mesh_ids(self) -> tuple[set[str], set[str]]:
+        """Ids of the meshes with a user, and of those with rules, in this instance's namespace."""
+        return self._managed_ids(mesh_logins.username(""), mesh_logins.mesh_id_from_username)
+
     def apply_sink(self, sink_id: str, password: str | None = None) -> None:
         """Create or update a sink's user and rules. The password is set only when given."""
         username = sinks.username(sink_id)
         if password is not None:
-            resp = self._request("POST", AUTHN_USERS, json={"user_id": username, "password": password})
-            if resp.status_code == 409:
-                resp = self._request("PUT", f"{AUTHN_USERS}/{quote(username, safe='')}", json={"password": password})
-            resp.raise_for_status()
+            self._put_user(username, password)
         self._put_user_rules(
             username,
             [
@@ -184,28 +227,22 @@ class EmqxClient:
 
     def delete_sink(self, sink_id: str) -> None:
         """Remove a sink's user and rules, then disconnect whoever is still using them."""
-        username = quote(sinks.username(sink_id), safe="")
-        self._delete(f"{AUTHN_USERS}/{username}")
-        self._delete(f"{AUTHZ_USERS}/{username}")
-        self.kick_sink_clients(sink_id)
+        self._delete_user(sinks.username(sink_id))
         log.info("Deleted EMQX sink", sink_id=sink_id)
 
-    def _sink_clients(self, username_like: str) -> list[dict]:
+    def _user_clients(self, username_like: str) -> list[dict]:
         resp = self._request("GET", f"/clients?like_username={quote(username_like, safe='')}&limit={LIST_LIMIT}")
         resp.raise_for_status()
         return resp.json().get("data", [])
 
     def kick_sink_clients(self, sink_id: str) -> None:
         """EMQX checks rules on subscribe, not on delivery, so a revoked consumer must be disconnected."""
-        username = sinks.username(sink_id)
-        for client in self._sink_clients(username):
-            if client.get("username") == username:
-                self._delete(f"/clients/{quote(client['clientid'], safe='')}")
+        self._kick_user(sinks.username(sink_id))
 
     def sink_sessions(self) -> list[dict]:
         """Every session, connected or not, of a sink consumer in this instance's namespace."""
         return [
-            client for client in self._sink_clients(sinks.username(""))
+            client for client in self._user_clients(sinks.username(""))
             if sinks.id_from_username(client.get("username") or "")
         ]
 
@@ -216,7 +253,7 @@ class EmqxClient:
     def sink_connections(self) -> dict[str, int]:
         """Connected clients per sink in this instance's namespace, in one call."""
         counts: dict[str, int] = {}
-        for client in self._sink_clients(sinks.username("")):
+        for client in self._user_clients(sinks.username("")):
             sink_id = sinks.id_from_username(client.get("username") or "")
             if sink_id and client.get("connected", True):
                 counts[sink_id] = counts.get(sink_id, 0) + 1
@@ -224,17 +261,20 @@ class EmqxClient:
 
     def managed_sink_ids(self) -> tuple[set[str], set[str]]:
         """Ids of the sinks with a user, and of those with rules, in this instance's namespace."""
-        prefix = quote(sinks.username(""), safe="")
+        return self._managed_ids(sinks.username(""), sinks.id_from_username)
+
+    def _managed_ids(self, username_prefix: str, id_from_username) -> tuple[set[str], set[str]]:
+        prefix = quote(username_prefix, safe="")
         resp = self._request("GET", f"{AUTHN_USERS}?like_user_id={prefix}&limit={LIST_LIMIT}")
         resp.raise_for_status()
-        users = {sinks.id_from_username(item.get("user_id", "")) for item in resp.json().get("data", [])}
+        users = {id_from_username(item.get("user_id", "")) for item in resp.json().get("data", [])}
         resp = self._request("GET", f"{AUTHZ_USERS}?like_username={prefix}&limit={LIST_LIMIT}")
         # 404 until the built-in authorization database is installed.
         if resp.status_code == 404:
             rules = set()
         else:
             resp.raise_for_status()
-            rules = {sinks.id_from_username(item.get("username", "")) for item in resp.json().get("data", [])}
+            rules = {id_from_username(item.get("username", "")) for item in resp.json().get("data", [])}
         return users - {None}, rules - {None}
 
     def _get_rules(self, path: str) -> list[dict]:

@@ -329,8 +329,8 @@ class Meshes:
     def delete(self, mesh_id: str) -> Any:
         """Delete a mesh and every device registered on it.
 
-        Its gateways are deregistered from the decoder first, and nothing is
-        removed if that fails. The mesh's stored readings are deleted after the
+        Its gateways are deregistered from the decoder and its broker login is
+        revoked first, and nothing is removed if that fails. The mesh's stored readings are deleted after the
         grace period, so export them first if they are needed.
         """
 
@@ -340,6 +340,25 @@ class Meshes:
         A public mesh's devices are readable without credentials. Rejected
         registrations and admin keys are shown only to the mesh's owner. The
         list is always complete, for maps that need every device at once.
+        """
+
+    def gateway_broker_create(self, mesh_id: str) -> Any:
+        """Create this mesh's broker login, or replace its password.
+
+        Every gateway of the mesh uses the same login, which may only publish
+        that gateway's own Meshtastic traffic. Replacing the password disconnects
+        the mesh's gateways until the new one is entered on each of them. The
+        current password is kept if the broker cannot be told. Refused to an API
+        key that expires, and with `409` while the mesh takes its traffic from a
+        source.
+        """
+
+    def gateway_broker_get(self, mesh_id: str) -> Any:
+        """Return the MQTT broker and the login this mesh's gateways connect with.
+
+        Only the mesh's owner and superusers can read it. Answers `404` until a
+        login has been created, while the mesh takes its traffic from a source,
+        and when this instance has no broker for gateways.
         """
 
     def get(self, mesh_id: str) -> Any:
@@ -1849,8 +1868,8 @@ class AsyncMeshes:
     async def delete(self, mesh_id: str) -> Any:
         """Delete a mesh and every device registered on it.
 
-        Its gateways are deregistered from the decoder first, and nothing is
-        removed if that fails. The mesh's stored readings are deleted after the
+        Its gateways are deregistered from the decoder and its broker login is
+        revoked first, and nothing is removed if that fails. The mesh's stored readings are deleted after the
         grace period, so export them first if they are needed.
         """
 
@@ -1860,6 +1879,25 @@ class AsyncMeshes:
         A public mesh's devices are readable without credentials. Rejected
         registrations and admin keys are shown only to the mesh's owner. The
         list is always complete, for maps that need every device at once.
+        """
+
+    async def gateway_broker_create(self, mesh_id: str) -> Any:
+        """Create this mesh's broker login, or replace its password.
+
+        Every gateway of the mesh uses the same login, which may only publish
+        that gateway's own Meshtastic traffic. Replacing the password disconnects
+        the mesh's gateways until the new one is entered on each of them. The
+        current password is kept if the broker cannot be told. Refused to an API
+        key that expires, and with `409` while the mesh takes its traffic from a
+        source.
+        """
+
+    async def gateway_broker_get(self, mesh_id: str) -> Any:
+        """Return the MQTT broker and the login this mesh's gateways connect with.
+
+        Only the mesh's owner and superusers can read it. Answers `404` until a
+        login has been created, while the mesh takes its traffic from a source,
+        and when this instance has no broker for gateways.
         """
 
     async def get(self, mesh_id: str) -> Any:

@@ -478,8 +478,16 @@ Authorization: Bearer {{apiKey}}
 # Two allowed gateways cannot share a node number: see how to move one below. Only the
 # owner of the mesh can register a gateway.
 
-### The broker and login a gateway sends its traffic with. 404 when the instance has none
+### The broker and the login every gateway shares. 404 when the instance has none
 GET {{registryUrl}}/owners/me/gateway-broker
+Authorization: Bearer {{apiKey}}
+
+### Create a login for the mesh above, or replace its password and disconnect its gateways
+POST {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}/gateway-broker
+Authorization: Bearer {{apiKey}}
+
+### The login of the mesh's gateways. 404 until one has been created
+GET {{registryUrl}}/meshes/{{createMesh.response.body.$.id}}/gateway-broker
 Authorization: Bearer {{apiKey}}
 
 ### Register a gateway on the mesh above. Its traffic is decoded from then on

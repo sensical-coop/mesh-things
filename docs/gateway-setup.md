@@ -39,20 +39,22 @@ Mientras el gateway no esté registrado en ninguna malla, sus paquetes no se gua
 
 ## 3. Credenciales del broker
 
-Todos los gateways comparten un login que solo puede publicar en `msh/#`. La consola web no lo muestra; se pide a la API con tu API key:
+Cada malla puede tener su propio login, que usan todos sus gateways. Con él, cada gateway solo puede publicar sus propios paquetes. La consola web no lo muestra; se crea en la API con tu API key y el ID de la malla:
 
 ```bash
-curl -H "Authorization: Bearer <api-key>" https://<instancia>/owners/me/gateway-broker
+curl -X POST -H "Authorization: Bearer <api-key>" https://<instancia>/meshes/<id de la malla>/gateway-broker
 ```
+
+La misma dirección con `GET` lo devuelve de nuevo. Otro `POST` cambia la contraseña y desconecta los gateways de la malla hasta que pongas la nueva en cada uno.
 
 O con el cliente Python:
 
 ```bash
 MESH_THINGS_URL=https://<instancia> MESH_THINGS_API_KEY=<api-key> \
-  python server/mesh_things/examples/registry_gateway_broker.py --show-password
+  python server/mesh_things/examples/registry_gateway_broker.py --mesh-id <id de la malla> --create --show-password
 ```
 
-Devuelve host, puerto, TLS, usuario y contraseña. Un `404` significa que la instancia no tiene broker para gateways: el administrador debe rellenar `REGISTRY__GATEWAY_BROKER_USERNAME` y `REGISTRY__GATEWAY_BROKER_PASSWORD`, con `MQTT_BRIDGE__BROKER` apuntando a un hostname público.
+Devuelve host, puerto, TLS, usuario y contraseña. Si al crearlo recibes un `404`, la instancia no tiene broker para gateways: el administrador debe rellenar `REGISTRY__EMQX_API_URL` y su clave, con `MQTT_BRIDGE__BROKER` apuntando a un hostname público. Un `409` significa que la malla llega desde una fuente, así que sus gateways no usan este broker.
 
 ## 4. Configurar el nodo en la app de Meshtastic
 

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mesh Things API",
-    "version": "0.14.0"
+    "version": "0.15.0"
   },
   "paths": {
     "/algorithms": {
@@ -1868,7 +1868,7 @@
       },
       "delete": {
         "operationId": "meshes_destroy",
-        "description": "Delete a mesh and every device registered on it.\n\nIts gateways are deregistered from the decoder first, and nothing is\nremoved if that fails. The mesh's stored readings are deleted after the\ngrace period, so export them first if they are needed.",
+        "description": "Delete a mesh and every device registered on it.\n\nIts gateways are deregistered from the decoder and its broker login is\nrevoked first, and nothing is removed if that fails. The mesh's stored readings are deleted after the\ngrace period, so export them first if they are needed.",
         "parameters": [
           {
             "in": "path",
@@ -2023,6 +2023,93 @@
               }
             },
             "description": ""
+          }
+        }
+      }
+    },
+    "/meshes/{mesh_id}/gateway-broker": {
+      "get": {
+        "operationId": "meshes_gateway_broker_retrieve",
+        "description": "Return the MQTT broker and the login this mesh's gateways connect with.\n\nOnly the mesh's owner and superusers can read it. Answers `404` until a\nlogin has been created, while the mesh takes its traffic from a source,\nand when this instance has no broker for gateways.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mesh_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "meshes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBroker"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "description": "No login, or no broker for gateways."
+          }
+        }
+      },
+      "post": {
+        "operationId": "meshes_gateway_broker_create",
+        "description": "Create this mesh's broker login, or replace its password.\n\nEvery gateway of the mesh uses the same login, which may only publish\nthat gateway's own Meshtastic traffic. Replacing the password disconnects\nthe mesh's gateways until the new one is entered on each of them. The\ncurrent password is kept if the broker cannot be told. Refused to an API\nkey that expires, and with `409` while the mesh takes its traffic from a\nsource.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mesh_id",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "tags": [
+          "meshes"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBroker"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "description": "No broker for gateways."
+          },
+          "409": {
+            "description": "The mesh takes its traffic from a source."
           }
         }
       }
@@ -8602,11 +8689,11 @@
           },
           "username": {
             "type": "string",
-            "description": "Login shared by every gateway."
+            "description": "Login the gateway connects with."
           },
           "password": {
             "type": "string",
-            "description": "Password of the shared login."
+            "description": "Password of that login."
           }
         },
         "required": [
