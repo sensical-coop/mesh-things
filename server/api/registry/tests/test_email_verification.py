@@ -45,20 +45,28 @@ class SignupVerificationTests(VerificationTestCase):
         self.assertEqual(mimetype, "text/html")
         self.assertIn(f'href="{link}"', html)
 
-    def test_the_html_email_carries_the_logo_inline_for_its_header(self):
+    def test_the_html_email_carries_the_logos_it_shows_inline(self):
         self.signup()
 
         [message] = mail.outbox
-        self.assertIn('src="cid:mesh-things-logo"', message.alternatives[0][0])
+        shown = re.findall(r'src="cid:([^"]+)"', message.alternatives[0][0])
         sent = message.message()
         # RFC 2387: the related part names its root, the plain-text and HTML alternatives.
         self.assertEqual((sent.get_content_type(), sent.get_param("type")), ("multipart/related", "multipart/alternative"))
-        root, logo_part = sent.get_payload()
+        root, *logos = sent.get_payload()
         self.assertEqual([p.get_content_type() for p in root.get_payload()], ["text/plain", "text/html"])
-        self.assertEqual(logo_part.get_content_type(), "image/png")
-        self.assertEqual(logo_part["Content-ID"], "<mesh-things-logo>")
-        self.assertTrue(logo_part["Content-Disposition"].startswith("inline"))
-        self.assertTrue(logo_part.get_payload(decode=True).startswith(b"\x89PNG"))
+        self.assertEqual([logo["Content-ID"] for logo in logos], [f"<{name}>" for name in shown])
+        for logo in logos:
+            self.assertEqual(logo.get_content_type(), "image/png")
+            self.assertTrue(logo["Content-Disposition"].startswith("inline"))
+            self.assertTrue(logo.get_payload(decode=True).startswith(b"\x89PNG"))
+
+    def test_both_parts_say_whose_project_mesh_things_is(self):
+        self.signup()
+
+        [message] = mail.outbox
+        for part in (message.body, re.sub(r"<[^>]+>", "", message.alternatives[0][0])):
+            self.assertIn("Mesh Things is a project by Sensical SCCL in Barcelona.", part)
 
     def test_a_failed_email_keeps_the_account(self):
         with patch("registry.views.send_verification_email", side_effect=RuntimeError("smtp down")):
